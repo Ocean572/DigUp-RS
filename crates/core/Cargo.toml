@@ -24,6 +24,7 @@ walkdir = { workspace = true }
 encoding_rs = { workspace = true }
 flate2 = { workspace = true }
 regex = { workspace = true }
+cfb = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
