@@ -494,3 +494,106 @@ fn the_commit_swap_replaces_the_rows_in_one_transaction() {
         "search answers the swapped moments"
     );
 }
+
+/// #116's other half (measured in the contract suite, 2026-11-28): the rows stay live DURING
+/// the job, and a run that ends DECLINED (skipped/failed) ends with the file's media rows —
+/// `delete_segments` and the terminal state land in ONE transaction (the indexer's commit
+/// law). A file the engine refuses must not keep answering as searchable frames whose file
+/// info (duration!) is gone — the shape the hiking pin caught as a KeyError on the suite.
+#[test]
+fn a_video_that_declines_at_reindex_loses_its_old_moments() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let fixture = fixture(folder.path());
+    let store = &fixture.store;
+
+    // Re-queue the clip: rows live, state pending (the #116 promise).
+    store
+        .requeue_as(
+            fixture.video,
+            &Candidate {
+                path: folder
+                    .path()
+                    .join("video-clip.mp4")
+                    .to_string_lossy()
+                    .into_owned(),
+                kind: FileKind::Video,
+                size: 2048,
+                mtime: 1_700_000_100.0,
+                inode: 2,
+                device: 1,
+            },
+        )
+        .expect("requeue");
+    let mut before = 0;
+    store
+        .db
+        .query(
+            "SELECT count(*) FROM segments WHERE file = ? AND kind = 'frame'",
+            [Sql::Int(fixture.video)],
+            |row| {
+                before = row.int(0);
+                Ok(())
+            },
+        )
+        .expect("count");
+    assert_eq!(before, 4, "the kept-live rows answer mid-job");
+
+    // The new run declines: the terminal commit (finish `skipped`) swaps the rows OUT in the
+    // same transaction — exactly the indexer's decline path.
+    store
+        .db
+        .transaction(|| {
+            store.delete_segments(fixture.video, true)?;
+            store.finish(
+                fixture.video,
+                "skipped",
+                Some("no frames or sound"),
+                HashMap::new(),
+            )
+        })
+        .expect("the decline commit");
+
+    let mut frames = -1;
+    store
+        .db
+        .query(
+            "SELECT count(*) FROM segments WHERE file = ? AND kind = 'frame'",
+            [Sql::Int(fixture.video)],
+            |row| {
+                frames = row.int(0);
+                Ok(())
+            },
+        )
+        .expect("count");
+    assert_eq!(
+        frames, 0,
+        "a declined clip's old moments leave with the terminal state"
+    );
+
+    let mut names = -1;
+    store
+        .db
+        .query(
+            "SELECT count(*) FROM segments WHERE file = ? AND kind = 'name'",
+            [Sql::Int(fixture.video)],
+            |row| {
+                names = row.int(0);
+                Ok(())
+            },
+        )
+        .expect("count");
+    assert_eq!(names, 1, "the name row rides the decline (keeping_name)");
+
+    // And the ghost shape the suite caught is gone: no frame row answers for the declined file.
+    let hits = search(&fixture, 20);
+    assert!(
+        locs_of(&hits, "video-clip.mp4").is_empty(),
+        "the declined clip answers no moments: {hits:?}"
+    );
+    // The engine's scope law rides the decline: a `skipped` file is not searchable (the
+    // status op counts searchable = done + partial), so its name row answers nothing either.
+    assert!(
+        !hits.iter().any(|hit| hit.path.ends_with("video-clip.mp4")),
+        "a declined clip is out of the search scope whole: {hits:?}"
+    );
+}

@@ -1223,13 +1223,25 @@ impl Indexer {
         let mut results: Vec<(String, Option<String>)> =
             vec![("failed".to_string(), None); batch.len()];
         for (slot, outcome) in &prepared.outcomes {
+            let file = &batch[*slot];
+            // #116's other half: a VIDEO/AUDIO file that ends the run DECLINED (skipped/
+            // failed) leaves with nothing to show — its kept-live rows go with the terminal
+            // state, in the same transaction (name rows kept). The rows stay live DURING the
+            // job (that is the promise); a file the engine refuses must not keep answering
+            // as searchable frames with no file behind them.
             self.store
-                .finish(
-                    batch[*slot].id,
-                    &outcome.state,
-                    outcome.detail.as_deref(),
-                    HashMap::new(),
-                )
+                .db
+                .transaction(|| {
+                    if matches!(file.kind, FileKind::Video | FileKind::Audio) {
+                        self.store.delete_segments(file.id, true)?;
+                    }
+                    self.store.finish(
+                        file.id,
+                        &outcome.state,
+                        outcome.detail.as_deref(),
+                        HashMap::new(),
+                    )
+                })
                 .map_err(Error::from)?;
             results[*slot] = (outcome.state.clone(), outcome.detail.clone());
         }
