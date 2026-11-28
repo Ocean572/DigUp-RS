@@ -1168,7 +1168,7 @@ impl Indexer {
             })(),
             FileKind::Video => (|| -> std::result::Result<(), ExtractError> {
                 let (frames, duration, has_audio) =
-                    media::keyframes(&url, options.frame_interval, 1024, 1200, folder)?;
+                    media::sample_moments(&url, options.frame_interval, 1024, 1200, folder)?;
                 let sound = if has_audio {
                     media::windows(&url, options.audio_window, options.audio_hop, 2.0, folder)?.0
                 } else {
@@ -1809,6 +1809,8 @@ impl Indexer {
                     .collect::<Vec<String>>(),
             )?;
         self.store.db.transaction(|| {
+            // #116: the atomic swap (the video rule — see IndexStore::requeue_as).
+            self.store.delete_segments(file.id, true)?;
             for (piece, embedding) in pieces.iter().zip(vectors.iter()) {
                 self.store.add_segment(
                     file.id,
@@ -1876,6 +1878,9 @@ impl Indexer {
                     .collect::<Vec<String>>(),
             )?;
         self.store.db.transaction(|| {
+            // #116: the atomic swap — the old live rows go and the new ones land inside
+            // this one transaction, so a search never sees the file between the two.
+            self.store.delete_segments(file.id, true)?;
             for (frame, embedding) in frames.iter().zip(frame_vectors.iter()) {
                 self.store.add_segment(
                     file.id,

@@ -105,6 +105,16 @@ const ANSWER_ROOT: &str = "/fixtures/suite-corpus";
 ///
 /// Installed before the stores open, so the pool statistics the search reads are computed over the
 /// same bytes the answers were measured on.
+///
+/// The #102/#118 sampling bar (2026-11-28): the engine's own video sampler (`media::sample_moments`)
+/// answers a denser grid than the pinned relay's `keyframes`, so a store built by THIS engine carries
+/// frame rows the vendored dump never claims. Those rows are the sampler's output, not the pipeline's,
+/// and this gate is the pipeline over the pinned row set — so the frame rows the dump does not claim
+/// leave the scoring pool: they are deleted from the suite's store, COUNTED and printed (the same
+/// shape as the `ANSWER_FFMPEG` bar). Every other row must be claimed by a vendored row, byte for
+/// byte; a frame row the dump DOES claim installs and compares like any other. The sampler's laws are
+/// pinned in `crates/native/tests/moments.rs`, the multi-moment answer law in
+/// `crates/runtime/tests/moments.rs`.
 fn install_pinned_vectors(index: &Path, tag: &str, root: &str) -> (usize, usize, usize) {
     let dump = fixture_path(&format!("index-{tag}-answers.dump"));
     let lines: Vec<String> = std::fs::read_to_string(&dump)
@@ -136,6 +146,11 @@ fn install_pinned_vectors(index: &Path, tag: &str, root: &str) -> (usize, usize,
         .expect("the store's vector rows") as usize;
     let mut installed = 0usize;
     let mut unmatched = 0usize;
+    // The (file, loc) of every frame row the dump claims — the sampling bar's keep set. The loc
+    // key is the second rounded to a millisecond: the timestamps the store keeps and the dump
+    // spells are the same numbers, and a float is not a hash key.
+    let loc_key = |loc: f64| (loc * 1000.0).round() as i64;
+    let mut claimed_frames: HashSet<(i64, i64)> = HashSet::new();
     for line in &lines {
         let parts: Vec<&str> = line.split('|').collect();
         // SEGMENTS|segment id|file id|kind|modality|loc|loc_end|excerpt|vec|name|body|original
@@ -198,14 +213,53 @@ fn install_pinned_vectors(index: &Path, tag: &str, root: &str) -> (usize, usize,
         .expect("install a vendored vector");
         if rows == 1 {
             installed += 1;
+            if parts[3] == "frame" {
+                claimed_frames.insert((file_id, loc_key(parts[5].parse::<f64>().expect("a loc"))));
+            }
         } else {
             unmatched += 1;
         }
     }
+
+    // The sampling bar (#102/#118, the header above): frame rows the dump does not claim are
+    // this engine's sampler's own output — they leave the scoring pool, counted and named.
+    let frames: Vec<(i64, i64, f64)> = db
+        .prepare("SELECT id, file, loc FROM segments WHERE kind = 'frame' AND vec IS NOT NULL")
+        .expect("the store's frame rows")
+        .query_map([], |row: &rusqlite::Row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, f64>(2)?,
+            ))
+        })
+        .expect("the store's frame rows")
+        .collect::<rusqlite::Result<Vec<(i64, i64, f64)>>>()
+        .expect("the store's frame rows");
+    let mut sampler_rows = 0usize;
+    for (id, _, _) in frames
+        .iter()
+        .filter(|(_, file, loc)| !claimed_frames.contains(&(*file, loc_key(*loc))))
+    {
+        db.execute("DELETE FROM segments WHERE id = ?1", rusqlite::params![id])
+            .expect("drop the sampler's unclaimed frame row");
+        sampler_rows += 1;
+    }
+    let leftovers = vector_rows - installed - sampler_rows;
     assert_eq!(
-        installed, vector_rows,
-        "⑩c {tag}: the vendored dump claims {installed} of the store's {vector_rows} vector rows          — {unmatched} vendored row(s) matched nothing here, so the corpus and the store do not          agree on the row set this suite is scoring"
+        leftovers, 0,
+        "⑩c {tag}: the vendored dump claims {installed} of the store's {vector_rows} vector rows \
+         and {sampler_rows} frame row(s) left under the #102/#118 sampling bar — {unmatched} \
+         vendored row(s) matched nothing here, so the corpus and the store do not agree on the \
+         row set this suite is scoring"
     );
+    if sampler_rows > 0 {
+        println!(
+            "⑩c {tag}: {sampler_rows} frame row(s) are this engine's sampler's own (#102/#118), \
+             out of the scoring pool; the dump claims {} frame row(s)",
+            claimed_frames.len()
+        );
+    }
     (installed, vector_rows, unmatched)
 }
 
@@ -338,6 +392,42 @@ fn normalize(mut value: Value, root: &str) -> Value {
 /// too — measured on s339: scenes.mp4/scenes.ts (identical frame vectors) swapped ranks.
 /// The RANKS are pinned as a multiset per answer, their row assignment on tied rows is
 /// not; tied rows' content (path, kind, segment, loc, scores) stays digit-for-digit.
+/// The #102/#118 sampling bar on the ANSWER side (see `install_pinned_vectors`' bar, and the
+/// ⑨ suite's `drop_sampling_rows`/`drop_frame_counts`): a video's `info` carries the frame
+/// COUNT (the sampler's output, not the pipeline's), and a frame row's `loc_end` is the stretch
+/// the sampler gave that moment (the next kept frame's start — the pinned relay's one-frame
+/// clip says the whole clip). Both leave BOTH sides, counted and named; the counts must line up
+/// per answer (a video the two sides answer with a DIFFERENT number of frame rows is a real
+/// disagreement, not the bar). `kind`/`path`/`segment`/`loc`/scores stay digit-for-digit, and
+/// the sampler's own laws are pinned in `crates/native/tests/moments.rs`, the multi-moment
+/// answer law in `crates/runtime/tests/moments.rs`.
+fn drop_sampler_answer_fields(value: &mut Value) -> (usize, usize) {
+    let (mut frames, mut ends) = (0usize, 0usize);
+    let hits = match value {
+        Value::Object(map) => map.get_mut("hits").and_then(Value::as_array_mut),
+        _ => None,
+    };
+    for hit in hits.into_iter().flatten() {
+        let Value::Object(row) = hit else { continue };
+        if row.get("kind").and_then(Value::as_str) != Some("video") {
+            continue;
+        }
+        if let Some(info) = row.get_mut("info").and_then(Value::as_object_mut) {
+            if info.contains_key("frames") {
+                info.insert("frames".into(), Value::String("K".into()));
+                frames += 1;
+            }
+        }
+        if row.get("segment").and_then(Value::as_str) == Some("frame")
+            && row.contains_key("loc_end")
+        {
+            row.insert("loc_end".into(), Value::String("K".into()));
+            ends += 1;
+        }
+    }
+    (frames, ends)
+}
+
 fn canonicalize_hits(value: &mut Value, root: &str) {
     // FTS tokenizes a path on `/` and `_` (dots and hyphens survive inside tokens), so
     // a name segment's excerpt carries the corpus root as WORDS: the root prefix is
@@ -744,6 +834,23 @@ fn search_answers_match_the_engine() {
         let (mut a, mut b) = (a, b);
         canonicalize_hits(&mut a, ANSWER_ROOT);
         canonicalize_hits(&mut b, root);
+        // The sampling bar (#102/#118, `drop_sampler_answer_fields`): the frame counts and the
+        // frame rows' stretches the sampler decides leave both sides — counted, and their
+        // NUMBERS must line up per answer (the hit sets themselves still compare exactly).
+        let (pinned_frames, pinned_ends) = drop_sampler_answer_fields(&mut a);
+        let (rust_frames, rust_ends) = drop_sampler_answer_fields(&mut b);
+        assert_eq!(
+            (pinned_frames, pinned_ends),
+            (rust_frames, rust_ends),
+            "⑩c {id}: the frame-count facts the sampler decides must line up in number \
+             (pinned {pinned_frames} counts + {pinned_ends} stretches, rust {rust_frames} + {rust_ends})"
+        );
+        if rust_frames > 0 {
+            println!(
+                "⑩c {id}: {rust_frames} frame counts and {rust_ends} frame stretches rode out of \
+                 both sides — the video sampler is the engine's own (#102/#118)"
+            );
+        }
         let mut diffs = Vec::new();
         answer_diff(&a, &b, id, &mut diffs, &mut drift);
         if !diffs.is_empty() {

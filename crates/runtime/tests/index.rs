@@ -979,6 +979,69 @@ fn crawl_line_matches() {
     compare_events("crawl+sync", &lines, &vendored);
 }
 
+/// The #102/#118 sampling bar (2026-11-28). The engine's video sampler (`media::sample_moments`,
+/// `crates/native/src/media.rs`) is the ENGINE's own: a 3×-denser grid, the coverage anchor that
+/// keeps a static shot searchable end to end (#102), the change-aware keeps (#118). The Swift
+/// relay's `keyframes` stays byte-identical — the media suite pins its 143 answers — and this gate
+/// covers every fact the port means to reproduce byte-for-byte. A video's FRAME rows, the SEGCOUNTS
+/// lines that count them, the per-file frame count inside the FILES info and the "N frames" note
+/// counts are the sampler's output, so they leave BOTH sides — counted and named out loud, the same
+/// shape as the `ANSWER_FFMPEG` bar above. Every other row, event and counter compares byte-exact;
+/// the sampler's own laws are pinned in `crates/native/tests/moments.rs`, the multi-moment answer
+/// law in `crates/runtime/tests/moments.rs`. Returns (rows dropped, counts normalized).
+fn drop_sampling_rows(lines: &mut Vec<String>) -> (usize, usize) {
+    let before = lines.len();
+    lines.retain(|line| {
+        let parts: Vec<&str> = line.split('|').collect();
+        parts.first().copied() != Some("SEGCOUNTS")
+            && !(parts.first().copied() == Some("SEGMENTS")
+                && parts.get(3).copied() == Some("frame"))
+    });
+    let rows = before - lines.len();
+    const MARK: &str = "\"frames\": \"";
+    let mut counts = 0;
+    for line in lines.iter_mut() {
+        if !line.starts_with("FILES|") {
+            continue;
+        }
+        let Some(at) = line.find(MARK) else { continue };
+        let rest = &line[at + MARK.len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            continue;
+        }
+        *line = format!("{}K{}", &line[..at + MARK.len()], &rest[digits.len()..]);
+        counts += 1;
+    }
+    (rows, counts)
+}
+
+/// The same bar on the event lines: a video's finish note spells its frame count ("1 frames,
+/// 1 sound windows, 18 s"). The count leaves, the rest of the sentence compares.
+fn drop_frame_counts(events: &mut [Value]) -> usize {
+    let mut counts = 0;
+    for event in events.iter_mut() {
+        let Value::Object(map) = event else { continue };
+        let Some(note) = map
+            .get("note")
+            .and_then(|note| note.as_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let digits: String = note.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() || !note[digits.len()..].starts_with(" frames,") {
+            continue;
+        }
+        map.insert(
+            "note".to_string(),
+            Value::String(format!("K{}", &note[digits.len()..])),
+        );
+        counts += 1;
+    }
+    counts
+}
+
 #[test]
 fn cross_engine_index_build() {
     let Some(models) = models_or_skip() else {
@@ -1043,8 +1106,20 @@ fn cross_engine_index_build() {
                 ANSWER_FFMPEG
             );
         }
+        // The sampling bar (#102/#118, see `drop_sampling_rows`): the frame counts the engine's
+        // own sampler decides leave both sides, counted and named.
+        let from_rust = drop_frame_counts(&mut got);
+        let from_pinned = drop_frame_counts(&mut vendored);
+        assert_eq!(
+            from_rust, from_pinned,
+            "events {tag}: the frame-count notes must line up in number \
+             (rust {from_rust}, pinned {from_pinned})"
+        );
+        println!(
+            "events {tag}: {from_rust} frame-count notes rode out of both sides — the video sampler \
+             is the engine's own (#102/#118)"
+        );
         compare_events(&format!("events {tag}"), &got, &vendored);
-
         // dump.py writes `"\n".join(records)`: bodies with newlines expand into multiple
         // physical lines. Both sides compare physical lines — identical bodies expand
         // identically (the gate's rule, measured byte-exact at the 2026-11-12 run).
@@ -1066,6 +1141,23 @@ fn cross_engine_index_build() {
                 println!("dump {tag}: {from_rust} ffmpeg statuses rode out of both sides' rows",);
             }
         }
+        let (from_rust, from_rust_counts) = drop_sampling_rows(&mut got);
+        let (from_pinned, from_pinned_counts) = drop_sampling_rows(&mut vendored);
+        assert_eq!(
+            from_rust_counts, from_pinned_counts,
+            "dump {tag}: the per-file frame counts must line up in number \
+             (rust {from_rust_counts}, pinned {from_pinned_counts})"
+        );
+        assert!(
+            from_rust >= from_pinned,
+            "dump {tag}: the denser sampler answers at least as many rows as the pinned relay's \
+             ({from_rust} against {from_pinned})"
+        );
+        println!(
+            "dump {tag}: {from_rust} sampler rows (frame rows + SEGCOUNTS) and {from_rust_counts} \
+             frame counts rode out of both sides — the video sampler is the engine's own \
+             (#102/#118); the pinned side carried {from_pinned} rows"
+        );
         compare_answers(&format!("dump {tag}"), &got, &vendored, !recorded, &mut bar);
     }
 }

@@ -114,6 +114,33 @@ describe("search-controller — selection bookkeeping", () => {
   });
 });
 
+// #117 (2026-11-28): a standing-out video answers up to THREE moments — three hit rows
+// sharing ONE path. The server mints a media_id per hit row, so the rows are distinct by
+// construction; this pins that the UI machinery keeps them separate (ids, selection,
+// the hitsById lookup) instead of collapsing on the shared path.
+describe("search-controller — one video, three moments (#117)", () => {
+  const moments = [
+    { media_id: "m1", kind: "video", path: "/f/ride.mp4", segment: "frame", segment_id: 41, loc: 1.0 },
+    { media_id: "m2", kind: "video", path: "/f/ride.mp4", segment: "frame", segment_id: 42, loc: 20.0 },
+    { media_id: "m3", kind: "video", path: "/f/ride.mp4", segment: "frame", segment_id: 43, loc: 31.0 },
+  ];
+
+  it("the moments are three rows, walked and resolved one by one", async () => {
+    const store = createStore({ results: initial(), filters, isCode: false, text: "", navigated: false });
+    const c = createSearchController({ api: async () => ({ hits: moments, strong: 3, meaning: true, ms: {} }), store });
+    c.queryChanged("ride", filters);
+    await vi.waitFor(() => store.get().results.selection);
+    expect(c.rowIDs()).toEqual(["m1", "m2", "m3"]);
+    expect(store.get().results.groups[0].rows).toHaveLength(3);
+    expect(store.get().results.selection).toBe("m1");
+    c.move(1);
+    expect(c.selectedHit().segment_id).toBe(42);
+    c.select("m3");
+    expect(c.selectedHit().loc).toBe(31.0);
+    expect(store.get().results.hitsById.size).toBe(3, "one entry per moment, not one per file");
+  });
+});
+
 // "name: …" — the engine's own prefix (Searcher parses it inside `search`, and SearchService
 // skips the encoder for it), so the query carries it as TEXT. Issue #190's review round: the
 // server's UI shows the box, and the controller composes the prefix exactly once.

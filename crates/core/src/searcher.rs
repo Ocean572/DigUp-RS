@@ -873,6 +873,9 @@ impl<'a> Searcher<'a> {
 
         // Meaning: every vector scored on this query's scale, each file's best segment kept.
         let mut best: HashMap<i64, (f64, f64, usize)> = HashMap::new();
+        // #117 (2026-11-28): the per-row z for VIDEO files, kept so the answer can carry
+        // several temporally distinct moments of the same clip, not just its best second.
+        let mut video_rows: HashMap<i64, Vec<(f64, f64, usize)>> = HashMap::new();
         if let Some(query) = &query_vector {
             if query.len() == DIMENSION && !self.row_file.is_empty() {
                 let scores = self.score(query);
@@ -904,6 +907,13 @@ impl<'a> Searcher<'a> {
                         .unwrap_or(f64::NEG_INFINITY)
                     {
                         best.insert(self.row_file[row], (z, f64::from(scores[row]), row));
+                    }
+                    if self.file_kind.get(&self.row_file[row]) == Some(&FileKind::Video) {
+                        video_rows.entry(self.row_file[row]).or_default().push((
+                            z,
+                            f64::from(scores[row]),
+                            row,
+                        ));
                     }
                 }
             }
@@ -1070,6 +1080,7 @@ impl<'a> Searcher<'a> {
         });
 
         let mut hits: Vec<SearchHit> = Vec::new();
+        let mut hit_files: Vec<i64> = Vec::new();
         for (file, score) in scored.into_iter().take(opts.limit) {
             let rank = hits.len();
             let semantic = best.get(&file).copied();
@@ -1199,6 +1210,104 @@ impl<'a> Searcher<'a> {
                 info,
                 focus,
             });
+            hit_files.push(file);
+        }
+
+        // #117 (2026-11-28): a video that stands out answers with up to TWO more moments,
+        // not just its best second. Frame and audio rows over the z-gate, each at least
+        // MOMENT_GAP seconds from every moment already picked (the dedup of nearby
+        // adjacent samples the issue asks for), in timeline order right after the file's
+        // hit. The result limit stays the cap: extra moments ride in a bounded budget
+        // (limit/4) and the list is truncated to the limit.
+        const MOMENT_GAP: f64 = 8.0;
+        const MAX_MOMENTS: usize = 3;
+        let mut moment_budget = opts.limit / 4;
+        if moment_budget > 0 && !video_rows.is_empty() {
+            let mut with_moments: Vec<SearchHit> = Vec::with_capacity(hits.len() + moment_budget);
+            for (index, hit) in hits.into_iter().enumerate() {
+                let file = hit_files[index];
+                with_moments.push(hit.clone());
+                if moment_budget == 0 || hit.kind != FileKind::Video {
+                    continue;
+                }
+                if hit.z.unwrap_or(f64::NEG_INFINITY) < opts.z_gate {
+                    continue;
+                }
+                let rows = match video_rows.get(&file) {
+                    Some(rows) => rows.clone(),
+                    None => continue,
+                };
+                // The second of every scored row of this clip.
+                let mut times: HashMap<i64, f64> = HashMap::new();
+                self.store.db.query(
+                    "SELECT id, loc FROM segments WHERE file = ? AND loc IS NOT NULL",
+                    [Sql::Int(file)],
+                    |row| {
+                        times.insert(row.int(0), row.double(1));
+                        Ok(())
+                    },
+                )?;
+                let main_time = hit.loc.unwrap_or(0.0);
+                let mut rows = rows;
+                rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+                let mut picked: Vec<(f64, i64, f64, f64)> = Vec::new();
+                for (z, cosine, row) in rows {
+                    let segment_id = self.row_segment[row];
+                    if segment_id == hit.segment_id {
+                        continue;
+                    }
+                    if z < opts.z_gate || picked.len() + 1 >= MAX_MOMENTS {
+                        continue;
+                    }
+                    let loc = match times.get(&segment_id) {
+                        Some(loc) => *loc,
+                        None => continue,
+                    };
+                    if (loc - main_time).abs() < MOMENT_GAP
+                        || picked
+                            .iter()
+                            .any(|(_, _, _, at)| (loc - *at).abs() < MOMENT_GAP)
+                    {
+                        continue;
+                    }
+                    picked.push((z, segment_id, cosine, loc));
+                }
+                picked.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(Ordering::Equal));
+                for (z, segment_id, cosine, loc) in picked {
+                    if moment_budget == 0 {
+                        break;
+                    }
+                    moment_budget -= 1;
+                    let mut segment = SegmentKind::Frame;
+                    let mut loc_end: Option<f64> = None;
+                    let mut stored_excerpt: Option<String> = None;
+                    self.store.db.query(
+                        "SELECT kind, loc_end, excerpt FROM segments WHERE id = ?",
+                        [Sql::Int(segment_id)],
+                        |row| {
+                            segment = SegmentKind::parse(&row.text(0).unwrap_or_default())
+                                .unwrap_or(SegmentKind::Frame);
+                            loc_end = (!row.is_null(1)).then(|| row.double(1));
+                            stored_excerpt = row.text(2);
+                            Ok(())
+                        },
+                    )?;
+                    with_moments.push(SearchHit {
+                        segment,
+                        segment_id,
+                        z: Some(z),
+                        cosine: Some(cosine),
+                        keyword_rank: None,
+                        loc: Some(loc),
+                        loc_end,
+                        excerpt: stored_excerpt,
+                        focus: None,
+                        ..hit.clone()
+                    });
+                }
+            }
+            hits = with_moments;
+            hits.truncate(opts.limit);
         }
         Ok(hits)
     }
