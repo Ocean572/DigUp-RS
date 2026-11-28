@@ -35,7 +35,7 @@ const state = {
   weaker: [],
   groups: [],
   showWeaker: false,
-  selection: null,       // a result's path, or WEAKER
+  selection: null,       // a result row's key (rowKey below), or WEAKER
   navigated: false,      // the arrow keys moved the selection since the last edit
   encoder: "stopped",
   height: FIELD_HEIGHT,
@@ -116,14 +116,23 @@ function failed(error) {
 
 function rowIDs() {
   return [
-    ...state.groups.flatMap((group) => group.rows.map((hit) => hit.path)),
+    ...state.groups.flatMap((group) => group.rows.map(rowKey)),
     ...(state.weaker.length ? [WEAKER] : []),
-    ...(state.showWeaker ? state.weaker.map((hit) => hit.path) : []),
+    ...(state.showWeaker ? state.weaker.map(rowKey) : []),
   ];
 }
 
+/// A result row's identity: the file, plus the segment and moment it points at when the
+/// answer names one (#117: a video answers up to three moments — same path, three rows;
+/// keyed on the path alone they collapse to one row and the selection lands on the first).
+function rowKey(hit) {
+  return hit.segment_id == null ? hit.path
+       : hit.loc == null ? `${hit.path}#${hit.segment_id}`
+       : `${hit.path}#${hit.segment_id}@${hit.loc}`;
+}
+
 function selectedHit() {
-  return [...state.strong, ...state.weaker].find((hit) => hit.path === state.selection) ?? null;
+  return [...state.strong, ...state.weaker].find((hit) => rowKey(hit) === state.selection) ?? null;
 }
 
 function move(step) {
@@ -220,7 +229,7 @@ function renderList() {
 }
 
 function row(hit) {
-  const item = element("div", "row" + (state.selection === hit.path ? " selected" : ""));
+  const item = element("div", "row" + (state.selection === rowKey(hit) ? " selected" : ""));
   item.setAttribute("role", "option");
   item.append(thumbnail(hit));
   const text = element("div", "row-text");
@@ -235,7 +244,7 @@ function row(hit) {
   text.append(title, sub);
   item.append(text);
   item.onclick = () => {
-    state.selection = hit.path;
+    state.selection = rowKey(hit);
     state.navigated = true;
     render();
   };
@@ -585,7 +594,8 @@ function report() {
         phase: state.phase,
         groups: state.groups.map((group) => ({ title: group.title, rows: group.rows.map((hit) => nameOf(hit.path)) })),
         weaker: state.weaker.length,
-        selected: state.selection && nameOf(state.selection),
+        selected: state.selection === WEAKER ? "weaker matches"
+                  : selectedHit() && nameOf(selectedHit().path),
         preview: big && {
           tag: big.tagName.toLowerCase(),
           loaded: big.tagName === "IMG" ? big.complete && big.naturalWidth > 0 : media ? big.readyState >= 1 : null,

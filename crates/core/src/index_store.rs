@@ -1456,10 +1456,20 @@ PRAGMA user_version = 5;"
     /// The file changed on disk: drop what was extracted from it and queue it again
     /// (`requeue(_:as:)`, IndexStore.swift:634) — kind/size/date/inode/device ride the new
     /// reading; the name row stays.
+    ///
+    /// #116 (2026-11-28): for VIDEO and AUDIO files the extracted rows stay live while the
+    /// file is re-indexed — search keeps answering the old moments until the new embeddings
+    /// commit. The swap itself is atomic: the video/audio commit transactions delete the old
+    /// rows and insert the new ones inside ONE transaction, so a result never disappears
+    /// mid-job and never mixes old with new. Text/code/PDF keep the old rule (their rows
+    /// stream incrementally across commits — a kept old row would double up).
     pub fn requeue_as(&self, id: i64, file: &Candidate) -> Result<()> {
         self.write_guard()?;
+        let live_segments = matches!(file.kind, FileKind::Video | FileKind::Audio);
         self.db.transaction(|| {
-            self.delete_segments(id, true)?;
+            if !live_segments {
+                self.delete_segments(id, true)?;
+            }
             self.db.run(
                 "UPDATE files SET kind = ?, size = ?, mtime = ?, inode = ?, device = ?, state = 'pending', detail = NULL,
                     info = NULL, indexed_at = NULL WHERE id = ?",
@@ -1548,15 +1558,20 @@ PRAGMA user_version = 5;"
     }
 
     /// Queues every file again and forgets the fingerprint (after the model/settings changed).
+    /// #116 (2026-11-28): the frame/audio rows SURVIVE the reset — a re-index on new settings
+    /// keeps the old moments searchable; the video/audio commit transactions swap them out
+    /// atomically as each file's new embeddings land.
     pub fn reset_all(&self) -> Result<()> {
         self.write_guard()?;
         self.db.transaction(|| {
             self.db.run(
-                "DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE kind != 'name')",
+                "DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE kind != 'name' AND kind NOT IN ('frame', 'audio'))",
                 vec![],
             )?;
-            self.db
-                .run("DELETE FROM segments WHERE kind != 'name'", vec![])?;
+            self.db.run(
+                "DELETE FROM segments WHERE kind != 'name' AND kind NOT IN ('frame', 'audio')",
+                vec![],
+            )?;
             self.db.run(
                 "UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL",
                 vec![],
@@ -1815,7 +1830,10 @@ PRAGMA user_version = 5;"
         })
     }
 
-    fn delete_segments(&self, file: i64, keeping_name: bool) -> Result<()> {
+    /// Drop a file's extracted rows (fts + segments), keeping the name row when asked.
+    /// Public for the #116 atomic swap: the video/audio commit transactions delete the old
+    /// live rows and insert the new embeddings inside ONE transaction.
+    pub fn delete_segments(&self, file: i64, keeping_name: bool) -> Result<()> {
         let filter = if keeping_name {
             "AND kind != 'name'"
         } else {

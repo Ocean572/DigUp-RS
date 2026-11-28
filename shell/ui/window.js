@@ -42,7 +42,7 @@ const state = {
   meaning: true,        // the results matched by meaning too (false: words only)
   hasResults: false,    // the results of the query in the field are in
   codePhase: null,      // "hint": "code:" alone; "off": no code folders
-  selection: null,      // a result's path
+  selection: null,      // a result row's key (rowKey below), or null
   showWeaker: false,
   showsPreview: true,
   navigated: false,     // the selection was moved by the arrow keys or a click since the last edit: ← → move it then
@@ -112,7 +112,7 @@ function run() {
       const weaker = shown.hits.slice(shown.strong);
       Object.assign(state, { counts, text, meaning: shown.meaning, hasResults: true, showWeaker: false,
                              ranked, weaker });
-      if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+      if (!rows().some((hit) => rowKey(hit) === state.selection)) state.selection = rowKey(rows()[0] ?? {}) ?? null;
       render();
       if (debugPending) report();
     } catch (error) {
@@ -238,9 +238,18 @@ function rows() {
   return [...state.ranked, ...(state.showWeaker ? state.weaker : [])];
 }
 
+/// A result row's identity: the file, plus the segment and moment it points at when the
+/// answer names one (#117: a video answers up to three moments — same path, three rows;
+/// keyed on the path alone they collapse to one row and the arrows land on the first).
+function rowKey(hit) {
+  return hit.segment_id == null ? hit.path
+       : hit.loc == null ? `${hit.path}#${hit.segment_id}`
+       : `${hit.path}#${hit.segment_id}@${hit.loc}`;
+}
+
 function selectedHit() {
   const shown = rows();
-  return shown.find((hit) => hit.path === state.selection) ?? shown[0] ?? null;
+  return shown.find((hit) => rowKey(hit) === state.selection) ?? shown[0] ?? null;
 }
 
 // MARK: Drawing
@@ -346,8 +355,9 @@ function cells(hits, className) {
 /// A result in the grid: its picture in a fixed box (a picture's own shape never sizes the cell), what kind it is,
 /// the page or moment that matched, its name and folder.
 function cell(hit) {
-  const item = element("div", "cell" + (hit.path === state.selection ? " selected" : ""));
-  item.dataset.path = hit.path;
+  const item = element("div", "cell" + (rowKey(hit) === state.selection ? " selected" : ""));
+  item.dataset.path = hit.path;   // the file the render and the drag-out use
+  item.dataset.key = rowKey(hit);      // the row the selection marks (#117: one file, several moments)
   item.setAttribute("role", "option");
   item.setAttribute("aria-label", `${KIND_TITLE[hit.kind] || "File"}, ${nameOf(hit.path)}, ${reasonOf(hit)}`);
   const picture = element("div", "picture");
@@ -440,7 +450,7 @@ function weakerToggle() {
   toggle.onmousedown = (event) => event.preventDefault();
   toggle.onclick = () => {
     state.showWeaker = !state.showWeaker;
-    if (!rows().some((hit) => hit.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+    if (!rows().some((hit) => rowKey(hit) === state.selection)) state.selection = rowKey(rows()[0] ?? {}) ?? null;
     const scroll = $content.scrollTop;
     renderContent();
     $content.scrollTop = scroll;
@@ -461,8 +471,9 @@ function codeList() {
 }
 
 function codeRow(hit, weaker) {
-  const item = element("div", "row" + (hit.path === state.selection ? " selected" : "") + (weaker ? " weaker-results" : ""));
+  const item = element("div", "row" + (rowKey(hit) === state.selection ? " selected" : "") + (weaker ? " weaker-results" : ""));
   item.dataset.path = hit.path;
+  item.dataset.key = rowKey(hit);
   item.setAttribute("role", "option");
   const icon = element("div", "icon");
   icon.innerHTML = ICONS.code;
@@ -514,11 +525,11 @@ function wire(item, hit) {
     window.addEventListener("mousemove", moved);
     window.addEventListener("mouseup", done);
   };
-  item.onclick = () => select(hit.path);
+  item.onclick = () => select(rowKey(hit));
   item.ondblclick = () => open(hit);
   item.oncontextmenu = (event) => {
     event.preventDefault();
-    select(hit.path);
+    select(rowKey(hit));
     showMenu(event.clientX, event.clientY, [
       ["Open", () => open(hit)],
       [`Show in ${FILE_MANAGER}`, () => reveal(hit)],
@@ -534,10 +545,10 @@ function wire(item, hit) {
   };
 }
 
-function select(path) {
-  state.selection = path;
+function select(key) {
+  state.selection = key;
   state.navigated = true;
-  for (const item of $content.querySelectorAll("[data-path]")) item.classList.toggle("selected", item.dataset.path === path);
+  for (const item of $content.querySelectorAll("[data-key]")) item.classList.toggle("selected", item.dataset.key === key);
   $content.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
   renderSide();
   if (!$big.hidden) renderBig();
@@ -547,8 +558,8 @@ function select(path) {
 function move(step) {
   const shown = rows();
   if (!shown.length) return;
-  const index = shown.findIndex((hit) => hit.path === state.selection);
-  select(shown[Math.max(0, Math.min(shown.length - 1, (index < 0 ? -1 : index) + step))].path);
+  const index = shown.findIndex((hit) => rowKey(hit) === state.selection);
+  select(rowKey(shown[Math.max(0, Math.min(shown.length - 1, (index < 0 ? -1 : index) + step))]));
 }
 
 /// The grid's columns right now (↑ ↓ move by a row); a list has one.
@@ -603,7 +614,7 @@ async function findLike(hit) {
                            findFrom: shown.found_from || { path: hit.path, kind: hit.kind },
                            warning: shown.warning || null });
     state.selection = null;
-    if (!rows().some((row) => row.path === state.selection)) state.selection = rows()[0]?.path ?? null;
+    if (!rows().some((row) => rowKey(row) === state.selection)) state.selection = rowKey(rows()[0] ?? {}) ?? null;
     render();
   } catch (error) {
     if (generation !== state.generation) return;
@@ -1456,7 +1467,7 @@ function report() {
         results: state.ranked.map((hit) => nameOf(hit.path)),
         weaker: state.weaker.length,
         columns: columns(),
-        selected: state.selection && nameOf(state.selection),
+        selected: selectedHit() && nameOf(selectedHit().path),
         thumbnails: `${thumbs.filter((image) => image.complete && image.naturalWidth > 0).length} of ${thumbs.length} drawn`,
         preview: big && {
           what: big.className || big.tagName.toLowerCase(),

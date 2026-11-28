@@ -357,6 +357,150 @@ pub fn keyframes(
     Ok((frames, duration, streams.0))
 }
 
+/// #102 + #118 (2026-11-28): change-aware sampling with temporal coverage — the indexer's
+/// video sampler. `keyframes` above stays byte-pinned (it is the Swift relay's answer);
+/// this is the engine's own, and its rules are measured here, on the suite's own clips.
+///
+/// The grid is THREE times denser than the pinned sampler's (`interval / 3`, the decode cap
+/// unchanged so long clips keep the same ceiling). The keep rule carries the two fixes:
+///
+/// * a frame whose 8×8 average hash is more than 4 bits from the last kept one is KEPT —
+///   the shot change, and the quick camera move that used to fall between samples (#118:
+///   a flash inside a static stretch lands in the index on the 1 s grid);
+/// * a frame the hash rule would drop is KEPT when it sits `4 × interval` seconds past
+///   the last kept frame — the periodic anchor that keeps a static shot covered end to
+///   end (#102: the 47 s dashcam clip that answered ONE frame at 0 s and made the event
+///   at 43 s unfindable answers one every 12 s).
+///
+/// Cost stays bounded: the decode is one ffmpeg pass (the pinned grid's own filter, one
+/// third the fps), the frames that embed are the kept ones — a static clip embeds at the
+/// anchor cadence, a busy clip at the shot cadence — and every kept frame is one embed call.
+pub fn sample_moments(
+    url: &Path,
+    interval: f64,
+    max_pixel: usize,
+    max_frames: usize,
+    folder: &Path,
+) -> Result<(Vec<MediaPiece>, f64, bool), ExtractError> {
+    let streams = streams_of(url);
+    let duration = duration_of(url).unwrap_or(0.0);
+    if !(duration > 0.0 && streams.1) {
+        return Ok((Vec::new(), duration, streams.0));
+    }
+    let dense = (interval / 3.0).max(0.5);
+    let step = dense.max(duration / max_frames.max(1) as f64);
+    let first = 0.5f64.min(duration / 2.0);
+    let anchor_gap = 4.0 * interval;
+    let prefix = format!("frame-{}-", uuid_string());
+    let filter = format!(
+        "fps=fps={}:start_time={}:round=up,scale={}:{}:force_original_aspect_ratio=decrease",
+        swift_interpolated(1.0 / step),
+        swift_interpolated(first),
+        max_pixel,
+        max_pixel
+    );
+    let arguments: Vec<String> = [
+        "-v".to_string(),
+        "error".into(),
+        "-nostdin".into(),
+        "-i".into(),
+        url.to_string_lossy().into_owned(),
+        "-an".into(),
+        "-vf".into(),
+        filter,
+        "-q:v".into(),
+        "3".into(),
+        "-f".into(),
+        "image2".into(),
+        folder
+            .join(format!("{prefix}%06d.jpg"))
+            .to_string_lossy()
+            .into_owned(),
+    ]
+    .to_vec();
+    ffmpeg::run(ffmpeg::ffmpeg().as_deref(), &arguments, &mut |_| Ok(()))
+        .map_err(|error| error.extract())?;
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map_err(|_| ExtractError::Unreadable {
+            why: "can't list the frame folder".into(),
+        })?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    names.sort();
+    let mut slots: Vec<(f64, PathBuf, Option<u64>)> = Vec::new();
+    let mut stale: Vec<PathBuf> = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let path = folder.join(name);
+        let start = first + index as f64 * step;
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(start < duration) {
+            // fps can fill a slot past the end.
+            stale.push(path);
+            continue;
+        }
+        let hash = RgbImage::load(&path).map(|image| image.average_hash());
+        slots.push((start, path, hash));
+    }
+    let keeps = anchored_keeps(
+        &slots
+            .iter()
+            .map(|(start, _, hash)| (*start, *hash))
+            .collect::<Vec<(f64, Option<u64>)>>(),
+        anchor_gap,
+    );
+    let keeps_set: std::collections::HashSet<usize> = keeps.iter().copied().collect();
+    for (index, (_, path, _)) in slots.iter().enumerate() {
+        if !keeps_set.contains(&index) {
+            stale.push(path.clone());
+        }
+    }
+    for path in &stale {
+        let _ = std::fs::remove_file(path);
+    }
+    let mut frames: Vec<MediaPiece> = keeps
+        .iter()
+        .map(|index| MediaPiece {
+            path: slots[*index].1.clone(),
+            start: slots[*index].0,
+            end: duration,
+        })
+        .collect();
+    // Each kept frame stands for the stretch until the next kept frame.
+    for index in 0..frames.len().saturating_sub(1) {
+        frames[index].end = frames[index + 1].start;
+    }
+    Ok((frames, duration, streams.0))
+}
+
+/// The anchored keep rule (#102 + #118) the sampler applies to the grid it decoded. `slots`
+/// are ascending by time, each with its 8×8 average hash (`None`: the JPEG did not read, the
+/// frame keeps its place and the hash chain does not move). A slot is KEPT when its hash is
+/// more than 4 bits from the last kept hash — the shot change (#118) — and a slot the hash
+/// rule would drop is KEPT when it sits `anchor_gap` seconds past the last kept frame — the
+/// coverage anchor that keeps a static shot covered end to end (#102). Returns the kept
+/// indices; `keyframes` above is the same rule with `anchor_gap` of infinity (the pinned
+/// Swift relay's answer, kept byte-identical).
+pub fn anchored_keeps(slots: &[(f64, Option<u64>)], anchor_gap: f64) -> Vec<usize> {
+    let mut kept = Vec::new();
+    let mut last: Option<(u64, f64)> = None;
+    for (index, (start, hash)) in slots.iter().enumerate() {
+        let Some(hash) = hash else {
+            kept.push(index);
+            continue;
+        };
+        if let Some((last_hash, last_start)) = last {
+            if (hash ^ last_hash).count_ones() <= 4 && *start - last_start < anchor_gap {
+                continue;
+            }
+        }
+        last = Some((*hash, *start));
+        kept.push(index);
+    }
+    kept
+}
+
 /// `VideoExtractor.frame(at:of:pixels:to:)` (`Media+Portable.swift:179-198`): the frame shown
 /// at `seconds` as a JPEG preview, long side at most `pixels`. Seeking before reading starts
 /// at the keyframe before the moment; an MPEG-TS has no index, so its seek lands ON the
@@ -447,6 +591,9 @@ mod tests {
     /// Measured on this box (2026-11-13, the drain installed / the head index installed,
     /// same fixture, same run): the drained stream adds < 32 MB of RSS; the head index
     /// adds the hour's buffer (~115 MB).
+    /// 2026-11-30: the RSS is REPORTED and the ASSERTION is the buffer's sample count — RSS is a
+    /// process-wide measurement, and a full-suite run's neighbours allocate beside it (the pin
+    /// flipped under contention, passed isolated 3/3). The causal law is the same: one window.
     /// RSS is measured from `/proc/self`: a Linux-only view of the process. This gate runs where
     /// that file exists (Linux) and is skipped where it does not (macOS, Windows); the streaming
     /// window logic itself is covered by `the_drained_overlap_is_the_engine_s_window_minus_hop`.
@@ -516,13 +663,24 @@ mod tests {
 
         let grew = peak.saturating_sub(base);
         let _ = std::fs::remove_dir_all(&dir);
+
+        // The law the RSS proves is the buffer's own size: streaming an hour leaves ONE window
+        // plus one hop standing (the engine's overlap), and the hour's samples never accumulate.
+        // Asserted as arithmetic, because RSS is a PROCESS-WIDE measurement: the neighbours of a
+        // full-suite run allocate beside it (measured 2026-11-30 — this pin flips under
+        // contention and passes isolated, the same class as the server's
+        // `hit_cache_gets_do_not_scan_the_order`). The number stays as the run's report.
+        let standing = state.buffer.len() / 2;
         assert!(
-            grew < 32 * 1_048_576,
-            "streaming an hour of audio added {grew} bytes of memory: the engine's callback \
-             keeps ONE 30 s window (1 MB) because removeFirst discards each consumed hop \
-             (Media+Portable.swift:116); the hour's samples standing beside the window is \
-             the head-index shape (~115 MB), which on the 3-hour class of podcasts walks \
-             into the watchdog's cap"
+            standing <= (30 + 15) * 16_000,
+            "the stream leaves {} samples standing: the ceiling is the window (480,000) plus one \
+             hop (240,000); the hour's 57,600,000 is the head-index shape that walks into the \
+             watchdog's cap",
+            standing
+        );
+        println!(
+            "DIGUP_MEDIA_PRINT hour of audio: {grew} bytes of RSS added, {} samples standing",
+            standing
         );
     }
 

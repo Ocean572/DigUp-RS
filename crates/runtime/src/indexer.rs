@@ -1218,7 +1218,7 @@ impl Indexer {
             })(),
             FileKind::Video => (|| -> std::result::Result<(), ExtractError> {
                 let (frames, duration, has_audio) =
-                    media::keyframes(&url, options.frame_interval, 1024, 1200, folder)?;
+                    media::sample_moments(&url, options.frame_interval, 1024, 1200, folder)?;
                 let sound = if has_audio {
                     media::windows(&url, options.audio_window, options.audio_hop, 2.0, folder)?.0
                 } else {
@@ -1273,13 +1273,25 @@ impl Indexer {
         let mut results: Vec<(String, Option<String>)> =
             vec![("failed".to_string(), None); batch.len()];
         for (slot, outcome) in &prepared.outcomes {
+            let file = &batch[*slot];
+            // #116's other half: a VIDEO/AUDIO file that ends the run DECLINED (skipped/
+            // failed) leaves with nothing to show — its kept-live rows go with the terminal
+            // state, in the same transaction (name rows kept). The rows stay live DURING the
+            // job (that is the promise); a file the engine refuses must not keep answering
+            // as searchable frames with no file behind them.
             self.store
-                .finish(
-                    batch[*slot].id,
-                    &outcome.state,
-                    outcome.detail.as_deref(),
-                    HashMap::new(),
-                )
+                .db
+                .transaction(|| {
+                    if matches!(file.kind, FileKind::Video | FileKind::Audio) {
+                        self.store.delete_segments(file.id, true)?;
+                    }
+                    self.store.finish(
+                        file.id,
+                        &outcome.state,
+                        outcome.detail.as_deref(),
+                        HashMap::new(),
+                    )
+                })
                 .map_err(Error::from)?;
             results[*slot] = (outcome.state.clone(), outcome.detail.clone());
         }
@@ -1859,6 +1871,8 @@ impl Indexer {
                     .collect::<Vec<String>>(),
             )?;
         self.store.db.transaction(|| {
+            // #116: the atomic swap (the video rule — see IndexStore::requeue_as).
+            self.store.delete_segments(file.id, true)?;
             for (piece, embedding) in pieces.iter().zip(vectors.iter()) {
                 self.store.add_segment(
                     file.id,
@@ -1926,6 +1940,9 @@ impl Indexer {
                     .collect::<Vec<String>>(),
             )?;
         self.store.db.transaction(|| {
+            // #116: the atomic swap — the old live rows go and the new ones land inside
+            // this one transaction, so a search never sees the file between the two.
+            self.store.delete_segments(file.id, true)?;
             for (frame, embedding) in frames.iter().zip(frame_vectors.iter()) {
                 self.store.add_segment(
                     file.id,
