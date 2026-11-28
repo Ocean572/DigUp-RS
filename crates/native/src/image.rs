@@ -18,6 +18,7 @@ use crate::exif;
 use crate::ffmpeg;
 use crate::rgb::RgbImage;
 use crate::stb;
+use crate::svg;
 
 /// `ImageExtractor.drawsVectorPictures` on this platform: stb and ffmpeg don't draw vector
 /// pictures, so an `.svg` is never read here.
@@ -126,6 +127,15 @@ pub fn prepare(
         image = decoded.oriented(orientation);
         width = stored_width;
         height = stored_height;
+    } else if svg::supported(&lower_extension(path)) {
+        // Feature C: SVG renders through resvg at its natural size (the vector's own size
+        // as shown); `prepare`'s scale-down below caps it at max_pixel like every picture.
+        image = svg::decode(path)?;
+        width = image.width as i64;
+        height = image.height as i64;
+        if width.max(height) < min_side {
+            return Err(ExtractError::TooSmall { width, height });
+        }
     } else {
         if let Some(note) = not_read_yet(&lower_extension(path)) {
             return Err(ExtractError::Unreadable { why: note });

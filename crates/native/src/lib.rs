@@ -17,3 +17,4 @@ pub mod media;
 pub mod pdf;
 pub mod rgb;
 pub mod stb;
+pub mod svg;

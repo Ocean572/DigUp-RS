@@ -164,10 +164,14 @@ pub const PACKAGE_EXTENSIONS: [&str; 19] = [
     "dmg",
 ];
 
-/// RAW pictures, which nothing here decodes yet, are still images: they fail with a note.
-pub const IMAGE_EXTENSIONS: [&str; 25] = [
+/// RAW pictures and SVGs are images, read on every platform by the Rust-only readers: camera
+/// RAW through the pure-Rust decoder (#152, `crates/native/src/raw.rs` — the user law of
+/// 2026-11-28 is pure Rust, so no C RAW library is vendored) and vector pictures through resvg
+/// (Feature C). A file the reader declines carries `notReadYet`'s note.
+pub const IMAGE_EXTENSIONS: [&str; 26] = [
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
     "avif", "psd", "tga", "pnm", "ppm", "pgm", "cr2", "nef", "arw", "dng", "raf", "orf", "rw2",
+    "svg",
 ];
 
 pub const AUDIO_EXTENSIONS: [&str; 16] = [
