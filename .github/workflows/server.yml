@@ -249,9 +249,11 @@ jobs:
           kill "$sampler" 2>/dev/null || true
           echo "== disk at suite end =="; df -h / /home/runner
           echo "== disk trajectory (20 s samples) =="; tail -40 "$RUNNER_TEMP/disk.log" || true
-          echo "== runner memory + the kernel's OOM lines (a killed process leaves no log) =="
+          echo "== runner memory + the kernel's own words (an OOM kill, a segfault, a seccomp
+               refusal: the deaths that leave no log in the container) =="
           free -m || true
-          sudo dmesg 2>/dev/null | grep -iE "out of memory|killed process|oom-kill|memory cgroup" | tail -15 || echo "(no kernel access)"
+          sudo dmesg 2>/dev/null | grep -iE "out of memory|killed process|oom-kill|memory cgroup|segfault|general protection|seccomp|audit:|CPU: .* pid" | tail -25 || echo "(no kernel access)"
+          sudo dmesg 2>/dev/null | tail -25 || true
           if [ "$rc" -ne 0 ]; then
             # The crash's witness: every fixture's FULL server.log, the config folders the run
             # left on the work disk. A tail ending at the PREVIOUS request with no shutdown line
