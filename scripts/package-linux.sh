@@ -23,7 +23,10 @@ scripts/build-ffmpeg.sh
 # (the CUDA payload flow builds it in the CUDA devel container first — glibc-
 # matched, linked against the CUDA-flavored llama — and this script only bundles).
 if [ "${DIGUP_SKIP_BUILD:-0}" != 1 ]; then
-cargo build --release -p digup-cli --features digup-cli/faces
+# F-A OCR: the payload ships the text producer (`ocr`): pure Rust on CPU, no C runtime binary, and
+# its two weights enter a machine only through `digup download-model --ocr`. Built without it the
+# engine answers the portable engine's answer — screenshots keep their picture and their name.
+cargo build --release -p digup-cli --features digup-cli/faces,digup-cli/ocr
 fi
 
 # What the packages carry beside the shell (shell/src-tauri/helper): the helper finds llama.cpp's backends and ffmpeg

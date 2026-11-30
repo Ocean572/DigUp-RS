@@ -593,7 +593,7 @@ fn startup(state: &Serve) -> Result<(), String> {
         .main
         .indexer
         .store
-        .read_again_once()
+        .read_again_once(digup_runtime::ocr::available())
         .map_err(|e| e.to_string())?;
     if again > 0 {
         event(serde_json::json!({"event": "rescan", "files": again}));

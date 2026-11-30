@@ -28,6 +28,35 @@ pub const Z_GATE: f64 = 2.0;
 /// `Searcher.wordWeight`: how much finding the query's words counts against meaning.
 pub const WORD_WEIGHT: f64 = 2.0;
 
+/// The screenshot-OCR nudge (F-A, A4): a file whose query words came out of an `ocr` segment —
+/// words no other modality of that file carries — counts a little higher.
+///
+/// The unit is the z-scale the fusion runs on: clearing the 2.0σ gate is worth 2.0, a standout is
+/// 3–6, all the query's words are worth 2.0 (`WORD_WEIGHT`), and the kind hint ("screenshot of…")
+/// is +1.0 (`Searcher.swift:443`, the soft boost). 0.4 sits under all three on purpose: it breaks
+/// near-ties toward the screenshot and cannot overtake a real semantic standout, and an explicit
+/// "screenshot of…" still outranks an implicit preference for one.
+pub const OCR_NUDGE: f64 = 0.4;
+
+/// The exact-word bonus (F-A, A4, OCR-only): the `ocr` segment's own text holds every one of the
+/// query's words as a whole word. The engine's keyword channel cannot tell this to the fusion
+/// from its side: bm25 sees the prefix-starred patterns (`searcher.rs`'s stem rule appends `*` to
+/// a word no file holds as typed), so "wakeboar*" scoring a "wakeboard" row and an exact
+/// "wakeboard" row look alike. `search_text::matches` knows the difference, and an `ocr` row's
+/// text is a screenshot's words — tens of characters, not a document — so the test is affordable
+/// where it is worth paying for.
+///
+/// Contained on purpose (the user's 2026-11-29 decision): the bonus is keyed on `kind = 'ocr'`
+/// rows alone, not on every file with an exact word hit. The fused score is what `--strong` cuts
+/// on (`scoring.rs`'s `strong_count(scores, 0.5)`, cli main.swift's `--strong`), so a bonus every
+/// query pays would shrink the `strong` relay engine-wide; the OCR-only shape moves it where OCR
+/// text is the evidence, and `digup eval` measures how much.
+///
+/// The constants are not round numbers: the fusion's ties fall to `keyword_rank` and then to file
+/// id, and file ids follow crawl order (the s316/s339 tie law — readdir order, seeded per
+/// directory). A boost that lands exactly on integers manufactures ties out of nothing.
+pub const OCR_EXACT_BONUS: f64 = 1.7;
+
 /// The stored vectors (`VectorStorage`): `rows × 768` float16 in mmap'd anonymous memory, plus
 /// room to turn `BLOCK_ROWS` of them into float32 at a time.
 pub struct VectorMatrix {

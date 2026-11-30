@@ -32,7 +32,14 @@
 //! on 4.4.2 (the Ubuntu 22.04 container's `/usr/bin/ffmpeg`), and the pin `scripts/build-ffmpeg.sh`
 //! ships today is 9.0.2 — so the suite names the build it ran on, and what that build decides
 //! (an `ffmpeg failed (N)` status: 1 on 4.4.2, 183 and 234 on 9.0.2) leaves both sides, counted
-//! and printed: `ANSWER_FFMPEG`. Run it pinned:
+//! and printed: `ANSWER_FFMPEG`. F-A is the same shape for a producer the twin does not have:
+//! the answers are a Swift run ON LINUX, where `OCR.isAvailable` is false
+//! (`Images+Portable.swift:98-103`), so this suite sets `DIGUP_OCR=0` (`ocr::available()`'s
+//! switch) and its bars are the guard that the producer really did ride out — `META|scans_ocr`
+//! rows and `ocr` SEGMENTS rows leave the Rust side (asserted 0 on the pinned side, the row count
+//! cross-checked against the files whose `info` says it read characters), and the counts a
+//! producer decides (`ocr N chars` notes, `ocr_chars` info, `SEGCOUNTS` numbers,
+//! ", N read by OCR" details) leave BOTH sides as `N`, counted per side. Run it pinned:
 //! `DIGUP_MODELS=… DIGUP_BACKENDS=…/Vendor/llama/lib LD_LIBRARY_PATH=…
 //! DIGUP_FFMPEG=<the pinned ffmpeg build the repo ships> cargo test -p digup-runtime --test index`.
 //!
@@ -155,6 +162,168 @@ fn drop_dump_ffmpeg_statuses(lines: &mut [String]) -> usize {
             *line = note;
             tally += 1;
         }
+    }
+    tally
+}
+
+// MARK: The producer's answer (F-A) — the named, counted bars
+
+/// `ocr N chars` — the screenshot event's note (`Indexer.swift:565`) and the file's
+/// `ocr_chars` info: the number is what a producer read, and the vendored record was made by
+/// the Swift twin **on Linux**, where the engine's portable OCR is unavailable
+/// (`Images+Portable.swift:98-103`: `isAvailable = false`, `text(ofImageAt:) = ""`). Its counts
+/// are therefore 0 where this build's are what the screenshots yielded, and the difference is
+/// the producer, not the engine: the digits leave both sides as `N`, counted per side, and
+/// every other field of the line — the path, the state, the height and width, the whole event —
+/// compares as text. The same shape the ffmpeg statuses ride (`drop_ffmpeg_statuses`).
+fn ocr_note(text: &str) -> Option<String> {
+    const MARKER: &str = "ocr ";
+    let at = text.find(MARKER)?;
+    let tail = &text[at + MARKER.len()..];
+    let digits = tail.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || !tail[digits..].starts_with(" chars") {
+        return None;
+    }
+    Some(format!(
+        "{}N{}",
+        &text[..at + MARKER.len()],
+        &tail[digits..]
+    ))
+}
+
+fn drop_ocr_notes(values: &mut [Value]) -> usize {
+    fn walk(value: &mut Value, tally: &mut usize) {
+        match value {
+            Value::Object(map) => {
+                for (_key, field) in map.iter_mut() {
+                    match field.as_str().and_then(ocr_note) {
+                        Some(note) => {
+                            *tally += 1;
+                            *field = json!(note);
+                        }
+                        None => walk(field, tally),
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    walk(item, tally);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut tally = 0usize;
+    for value in values.iter_mut() {
+        walk(value, &mut tally);
+    }
+    tally
+}
+
+/// `ocr_chars` inside a FILES row's `info` (canonical JSON: `"key": "value"`, sorted).
+fn drop_ocr_chars(lines: &mut [String]) -> usize {
+    const KEY: &str = "\"ocr_chars\": \"";
+    let mut tally = 0usize;
+    for line in lines.iter_mut() {
+        let mut changed = false;
+        let mut out = std::mem::take(line);
+        while let Some(at) = out.find(KEY) {
+            let tail = &out[at + KEY.len()..];
+            let digits = tail.chars().take_while(|c| c.is_ascii_digit()).count();
+            if digits == 0 || !tail[digits..].starts_with('"') {
+                break;
+            }
+            out.replace_range(at + KEY.len()..at + KEY.len() + digits, "N");
+            changed = true;
+        }
+        if changed {
+            tally += 1;
+        }
+        *line = out;
+    }
+    tally
+}
+
+/// The FILES rows whose `ocr_chars` is a real reading (any digit other than 0): the bar this
+/// side's `ocr` segment rows are checked against — every row belongs to a file that says it
+/// read some characters, counted in the same run.
+fn ocr_files_with_text(lines: &[String]) -> usize {
+    const KEY: &str = "\"ocr_chars\": \"";
+    lines
+        .iter()
+        .filter(|line| {
+            line.starts_with("FILES|")
+                && line.match_indices(KEY).any(|(at, _)| {
+                    let tail = &line[at + KEY.len()..];
+                    tail.starts_with(|c: char| c.is_ascii_digit()) && !tail.starts_with('0')
+                })
+        })
+        .count()
+}
+
+/// The `ocr` segment rows (`SEGMENTS|id|file|ocr|…`), and the `scans_ocr` backfill stamp
+/// (`META|scans_ocr|1`): rows the vendored side cannot have, because the twin that recorded it
+/// had no producer. They leave the Rust side, counted, and the count is checked against the
+/// files whose info carries the text — the same files, measured twice.
+fn drop_ocr_segments(lines: &mut Vec<String>) -> usize {
+    let before = lines.len();
+    lines.retain(|line| !(line.starts_with("SEGMENTS|") && line.split('|').nth(3) == Some("ocr")));
+    before - lines.len()
+}
+
+fn drop_scans_ocr(lines: &mut Vec<String>) -> usize {
+    let before = lines.len();
+    lines.retain(|line| !line.starts_with("META|scans_ocr|"));
+    before - lines.len()
+}
+
+/// `SEGCOUNTS|bucket|a|b`: segment counts per folder, and an `ocr` row is a segment. The
+/// counts ride out as `N`, counted per side; the bucket list — which folders, in the engine's
+/// own order — compares.
+fn drop_segcount_numbers(lines: &mut [String]) -> usize {
+    let mut tally = 0usize;
+    for line in lines.iter_mut() {
+        if !line.starts_with("SEGCOUNTS|") {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').collect();
+        if cells.len() < 4 {
+            continue;
+        }
+        *line = format!("{}|N|N", cells[..3].join("|"));
+        tally += 1;
+    }
+    tally
+}
+
+/// `", N read by OCR"` — the scanned page's words in a PDF's `detail`
+/// (`Indexer.swift:623-625`): the count is the producer's answer, so the sentence leaves both
+/// sides, counted.
+fn drop_ocr_detail(lines: &mut [String]) -> usize {
+    let mut tally = 0usize;
+    for line in lines.iter_mut() {
+        let mut out = std::mem::take(line);
+        let mut cut = 0usize;
+        // The shape is `, N read by OCR` with digits between the comma and the sentence; the
+        // digits leave as `N`. A detail that earned no reading has no such sentence at all.
+        let marker = " read by OCR";
+        while let Some(at) = out.find(marker) {
+            let head = &out[..at];
+            let digits = head
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            if digits == 0 || !head[..at - digits].ends_with(", ") {
+                break;
+            }
+            out.replace_range(at - digits..at, "N");
+            cut += 1;
+        }
+        if cut > 0 {
+            tally += 1;
+        }
+        *line = out;
     }
     tally
 }
@@ -984,6 +1153,13 @@ fn cross_engine_index_build() {
     let Some(models) = models_or_skip() else {
         return;
     };
+    // F-A: the producer rides out of this run BY NAME. The answers below are the Swift twin's
+    // record made ON LINUX, where the engine's portable OCR is unavailable
+    // (`Images+Portable.swift:100`), and a parity gate measures the engine, not a producer the
+    // other side does not have (`ocr::available()`'s `DIGUP_OCR=0` switch). The bars below are
+    // the guard that it really did: they count on both sides, and a non-zero Rust-side count is
+    // the gate saying so.
+    std::env::set_var("DIGUP_OCR", "0");
     // The build the seam indexes media with, named out loud: the answers are pinned to 4.4.2.
     let seam = seam_ffmpeg_version();
     let recorded = seam.as_deref() == Some(ANSWER_FFMPEG);
@@ -1025,6 +1201,19 @@ fn cross_engine_index_build() {
                 .collect();
         let mut vendored = vendored;
         order_by_paths(&mut vendored, &vendored_files);
+        // F-A: the producer's char counts leave both sides' notes, counted per side
+        // (`ocr_note`). The vendored record is the Swift twin's run ON LINUX, where the engine's
+        // portable OCR is unavailable, so its notes read `ocr 0 chars` and this build's notes
+        // read what the screenshots yielded. The count is the producer, not the engine.
+        let from_rust = drop_ocr_notes(&mut got);
+        let from_pinned = drop_ocr_notes(&mut vendored);
+        assert_eq!(
+            from_rust, from_pinned,
+            "events {tag}: the ocr notes must line up on both sides (rust {from_rust}, pinned {from_pinned})"
+        );
+        if from_rust > 0 {
+            println!("events {tag}: {from_rust} ocr char counts rode out of both sides' notes");
+        }
         if !recorded {
             // The tool's own answer, out of both sides: `ffmpeg failed (1)` is 4.4.2's status for
             // these trap files, 183 and 234 are the 9.0.2 pin's. The count is the check — a media
@@ -1054,6 +1243,74 @@ fn cross_engine_index_build() {
             .collect();
         let mut vendored = normalize_dump(&vendored_dump);
         let mut bar = MediaBar::default();
+        // F-A (the producer's answer, named and counted — `drop_ocr_segments`): the Rust side
+        // carries `ocr` segment rows and the `scans_ocr` stamp where the vendored side cannot
+        // have any (the twin recorded it with no producer available), so they leave the Rust
+        // side; the counts are checked against each other in this same run — every `ocr` row
+        // belongs to a file whose `info` says it read characters, and the stamp is one meta row
+        // per index. The counts (`ocr_chars`, `SEGCOUNTS`, ", N read by OCR") leave BOTH sides
+        // as `N`, counted per side, like the ffmpeg statuses.
+        let stamped = drop_scans_ocr(&mut got);
+        let stamped_pinned = drop_scans_ocr(&mut vendored);
+        let with_text = ocr_files_with_text(&got);
+        let ocr_rows = drop_ocr_segments(&mut got);
+        let ocr_rows_pinned = drop_ocr_segments(&mut vendored);
+        assert_eq!(
+            stamped, stamped_pinned,
+            "dump {tag}: the scans_ocr stamp is stamped once per index on both sides \
+             (rust {stamped}, pinned {stamped_pinned})"
+        );
+        assert_eq!(
+            ocr_rows_pinned, 0,
+            "dump {tag}: the vendored record ran where OCR is unavailable (no `ocr` rows there)"
+        );
+        assert_eq!(
+            ocr_rows, with_text,
+            "dump {tag}: every `ocr` segment row belongs to a file whose info carries the text \
+             it read ({ocr_rows} rows, {with_text} files)"
+        );
+        let chars_rust = drop_ocr_chars(&mut got);
+        let chars_pinned = drop_ocr_chars(&mut vendored);
+        assert_eq!(
+            chars_rust, chars_pinned,
+            "dump {tag}: the ocr_chars counts must line up on both sides (rust {chars_rust}, \
+             pinned {chars_pinned})"
+        );
+        let pages_rust = drop_ocr_detail(&mut got);
+        let pages_pinned = drop_ocr_detail(&mut vendored);
+        assert_eq!(
+            pages_rust, pages_pinned,
+            "dump {tag}: the \"N read by OCR\" details must line up on both sides (rust \
+             {pages_rust}, pinned {pages_pinned})"
+        );
+        let seg_rust = drop_segcount_numbers(&mut got);
+        let seg_pinned = drop_segcount_numbers(&mut vendored);
+        if seg_rust != seg_pinned {
+            // The bar names the rows it is counting, so a mismatch is legible in the log.
+            let show = |lines: &[String]| -> String {
+                lines
+                    .iter()
+                    .filter(|line| line.starts_with("SEGCOUNTS|"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n              ")
+            };
+            println!(
+                "dump {tag}: SEGCOUNTS rust {seg_rust} pinned {seg_pinned}\n              rust:\n              {}\n              pinned:\n              {}",
+                show(&got),
+                show(&vendored)
+            );
+        }
+        assert_eq!(
+            seg_rust, seg_pinned,
+            "dump {tag}: the SEGCOUNTS lines must line up on both sides (rust {seg_rust}, \
+             pinned {seg_pinned})"
+        );
+        println!(
+            "dump {tag}: the producer's bar — {ocr_rows} ocr segments out of the rust side \
+             ({with_text} files read text), {stamped} scans_ocr stamp, {chars_rust} ocr_chars \
+             counts, {pages_rust} OCR page details, {seg_rust} SEGCOUNTS lines as N|N"
+        );
         if !recorded {
             let from_rust = drop_dump_ffmpeg_statuses(&mut got);
             let from_pinned = drop_dump_ffmpeg_statuses(&mut vendored);

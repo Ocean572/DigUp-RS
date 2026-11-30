@@ -21,9 +21,16 @@ unicode-segmentation = { workspace = true }
 # Faces (FACES.md): the tract ONNX engine behind the `faces` feature — CPU-only inference,
 # zero C runtime binaries (the payload stays lean). Default payload builds never enable it.
 tract-onnx = { workspace = true, optional = true }
+# F-A OCR: ocrs + its rten runtime, behind the `ocr` feature. Same posture as `faces`: a feature
+# a payload chooses, CPU-only, no C runtime binary. The engine's own decoded RGB reaches ocrs as
+# packed row-major bytes (`RgbImage` → `ImageSource::from_bytes`), so no tensor type is in the
+# engine's way and no image codec joins the payload.
+ocrs = { workspace = true, optional = true }
+rten = { workspace = true, optional = true }
 
 [features]
 faces = ["dep:tract-onnx"]
+ocr = ["dep:ocrs", "dep:rten"]
 
 [build-dependencies]
 bindgen = { workspace = true }
@@ -52,7 +59,19 @@ half = { workspace = true }
 [[example]]
 name = "face_spike"
 required-features = ["faces"]
-
 [[example]]
 name = "face_embed_crops"
 required-features = ["faces"]
+
+# F-A: the producer's measurement probe (`ocr::sample_screen`, the fixtures' ocr_chars bars).
+# `required-features` keeps a feature-less `--all-targets` gate from compiling it, as the face
+# examples' entries do.
+[[example]]
+name = "ocr_probe"
+required-features = ["ocr"]
+
+# F-A A3: the scanned page's yield at the engine's render budgets (`pdf::render_preview` +
+# `ocr::text_of`), the number the backfill wave's value is measured on.
+[[example]]
+name = "ocr_pages"
+required-features = ["ocr"]

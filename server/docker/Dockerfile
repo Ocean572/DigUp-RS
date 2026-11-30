@@ -120,7 +120,9 @@ RUN --mount=type=cache,target=/src/Vendor,id=rust-vendor \
       echo "build-ffmpeg: attempt $tries failed; retrying in 30 s"; sleep 30; done; \
     tries=0; until scripts/build-llama.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
       echo "build-llama: attempt $tries failed; retrying in 30 s"; sleep 30; done; \
-    cargo build --release -p digup-cli -p digup-server --features digup-cli/faces; \
+    # F-A OCR: the builder and the payload build with the SAME feature set (see
+    # rust-engine-payload below for why `digup-cli/ocr` is on).
+    cargo build --release -p digup-cli -p digup-server --features digup-cli/faces,digup-cli/ocr; \
     # The engine answers with the C libraries beside Vendor/ (the payload's own $ORIGIN
     # shape is gated in rust-engine-payload below). PIPEFAIL is the point: the usage is
     # CAPTURED and checked non-empty, because `./digup --help | sed -n '2p'` reports SED's
@@ -143,7 +145,13 @@ RUN --mount=type=cache,target=/src/Vendor,id=rust-vendor \
     --mount=type=cache,target=/src/target \
     --mount=type=cache,target=/root/.cargo/registry \
     set -euxo pipefail; \
-    cargo build --release -p digup-cli -p digup-server --features digup-cli/faces; \
+    # F-A OCR: the image's payload carries the text producer (`digup-cli/ocr`) — pure Rust on
+    # CPU, no C runtime binary added. Index parity is the reason it is ON here and not optional:
+    # the shell app indexes with it, and an index the server builds must answer the same as one
+    # the app builds, screenshot text included. Weights are user-supplied (`download-model
+    # --ocr`), so a deployment without them indexes exactly as it did before (`ocr::available()`
+    # false → the portable engine's own answer).
+    cargo build --release -p digup-cli -p digup-server --features digup-cli/faces,digup-cli/ocr; \
     mkdir -p /out; \
     cp /src/target/release/digup /src/target/release/digup-server \
        /src/Vendor/pdfium/lib/libpdfium.so \

@@ -276,13 +276,26 @@ use crate::db::Sql;
 use crate::index_store::{IndexStore, CODE_FILE};
 use crate::model::{Modality, NameQuery, SegmentKind};
 use crate::options::IndexOptions;
-use crate::scoring::{self, VectorMatrix, WORD_WEIGHT, Z_GATE};
-use crate::search_text::{snippet, trim_whitespaces_newlines};
+use crate::scoring::{self, VectorMatrix, OCR_EXACT_BONUS, OCR_NUDGE, WORD_WEIGHT, Z_GATE};
+use crate::search_text::{matches, snippet, trim_whitespaces_newlines};
 use crate::vectors::DIMENSION;
 
 /// `Searcher.codeWordWeight`: code's words count for less than a prose index's (they
 /// are everywhere in code — the measured evals in Searcher.swift:103).
 pub const CODE_WORD_WEIGHT: f64 = 1.0;
+
+/// One keyword row as the scan fetches it: the file, the segment it matched, the snippet SQLite
+/// built, the segment's text as written when the normalization changed it (`fts.original`, NULL
+/// when it didn't), the segment's kind, and — `ocr` rows only — the words as the keyword index
+/// holds them (`fts.body`, the exactness evidence F-A's bonus is keyed on).
+type KeywordRow = (
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// One search result (Searcher.swift:3): the file, the segment to point at, the
 /// engine's own numbers (score, z, cosine) relayed verbatim, and what the app opens on.
@@ -689,6 +702,36 @@ impl<'a> Searcher<'a> {
 
     /// `codePlace` (Searcher.swift:263): the stretch to point at and the line to open at.
     /// A looked-up name points at the stretch that DEFINES it, when one does.
+    /// The query words this file's OCR text has to account for (F-A, A4). The engine's keyword
+    /// channel matches the FOLDER words as readily as the typed ones: `digup search <folder>
+    /// <words>` puts the folder in the search text, and a name row's FTS tokens ARE the path's
+    /// words (the s343 law — an excerpt quotes `var tmp digup-check …`). Asking a picture to
+    /// contain "tmp" and "corpus" would ask the screenshot to repeat the folder it lives in, and
+    /// the exact-word bonus would never fire on a real search at all (measured on this box
+    /// 2026-11-29: the CLI's terms for a 3-word query in a 5-folder path are 8 terms, 5 of them
+    /// the path). So a word the file carries in its own name row is dropped from the
+    /// requirement: the bonus is about the words the person typed being legible in the picture.
+    fn required_of(
+        &self,
+        file: i64,
+        terms: &[String],
+        cache: &mut HashMap<i64, std::collections::HashSet<String>>,
+    ) -> Vec<String> {
+        let words = cache.entry(file).or_insert_with(|| {
+            let path = self.file_path.get(&file).map(String::as_str).unwrap_or("");
+            simple_lowercase(&normalized(path))
+                .split(|c: char| !is_alphanumeric_scalar(c))
+                .filter(|part| !part.is_empty())
+                .map(String::from)
+                .collect()
+        });
+        terms
+            .iter()
+            .filter(|term| !words.contains(term.as_str()))
+            .cloned()
+            .collect()
+    }
+
     fn code_place(
         &self,
         file: i64,
@@ -920,6 +963,17 @@ impl<'a> Searcher<'a> {
         };
         let mut words: Vec<(i64, i64, Option<String>)> = Vec::new();
         let mut coverage: HashMap<i64, f64> = HashMap::new();
+        // F-A (A4): which files got their words from an `ocr` segment, and which of those read
+        // every one of the query's words as a whole word. Recorded from the window the keyword
+        // scan already fetched — no extra scan, no change to bm25's order, so `keyword_rank`,
+        // the snippet, the segment the app points at and the 1000-row window all stay the
+        // answers they are. The record runs BEFORE the cap / kind filter / first-sighting
+        // filters below: the policy is about where a file's words came from, and every matching
+        // `ocr` row of the window is evidence, not only the row the file ends up represented by.
+        let mut ocr_files: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut ocr_exact: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        // The folder words a file's own NAME row carries, cached per file (the helper below).
+        let mut path_words: HashMap<i64, std::collections::HashSet<String>> = HashMap::new();
         let mut patterns: Vec<String> = match &identifier {
             Some(id) => vec![code_lookup::phrase(id)],
             None => patterns(&terms, opts.prefix_last),
@@ -956,23 +1010,57 @@ impl<'a> Searcher<'a> {
                     format!(" AND s.file IN ({files})")
                 }
             };
+            // `fts.original` is stored only where the keyword normalization CHANGED the text
+            // (`keyword_text`'s law: "Text that normalizing changed is quoted as it's written"),
+            // so it is NULL for ordinary Latin text — the common case. The exactness test needs
+            // the row's words, and the column that always has them is `fts.body` (the normalized
+            // text bm25 itself indexes; `search_text::matches` normalizes again, idempotently).
+            // It is fetched by CASE, `ocr` rows only: a window of 1000 document chunks is
+            // megabytes of text, and the fusion never asks for it.
             let sql =
                 format!(
-                "SELECT s.file, s.id, snippet(fts, {}, '«', '»', '…', 12), fts.original FROM fts \
+                "SELECT s.file, s.id, snippet(fts, {}, '«', '»', '…', 12), fts.original, s.kind, \
+                 CASE WHEN s.kind = 'ocr' THEN fts.body END FROM fts \
                  JOIN segments s ON s.id = fts.rowid WHERE fts MATCH ?{}{} \
                  ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000",
                 if names_only { 0 } else { 1 },
                 if names_only { " AND s.kind = 'name'" } else { "" },
                 file_filter
             );
-            let mut rows: Vec<(i64, i64, Option<String>, Option<String>)> = Vec::new();
+            let mut rows: Vec<KeywordRow> = Vec::new();
             self.store
                 .db
                 .query(&sql, [Sql::Text(patterns.join(" OR "))], |row| {
-                    rows.push((row.int(0), row.int(1), row.text(2), row.text(3)));
+                    rows.push((
+                        row.int(0),
+                        row.int(1),
+                        row.text(2),
+                        row.text(3),
+                        row.text(4),
+                        row.text(5),
+                    ));
                     Ok(())
                 })?;
-            for (file, segment, sql_snippet, original) in rows {
+            for (file, segment, sql_snippet, original, kind, body) in rows {
+                if kind.as_deref() == Some("ocr") {
+                    ocr_files.insert(file);
+                    // The exactness test on the row's own words, as the keyword index holds them.
+                    // `matches` is the engine's whole-word rule (SearchText.swift:62: a whole
+                    // word, and for a language that attaches endings the whole word it starts),
+                    // so a bm25 hit that only matched the start of a longer word is not an exact
+                    // hit here. No `ocr` body, no evidence: the nudge stands, the bonus stays
+                    // unearned.
+                    if !ocr_exact.contains(&file) {
+                        let words = self.required_of(file, &terms, &mut path_words);
+                        if !words.is_empty()
+                            && words.iter().all(|term| {
+                                !matches(term, body.as_deref().unwrap_or("")).is_empty()
+                            })
+                        {
+                            ocr_exact.insert(file);
+                        }
+                    }
+                }
                 if words.len() >= 100 {
                     continue;
                 }
@@ -1046,6 +1134,26 @@ impl<'a> Searcher<'a> {
                 if hinted.contains(kind) {
                     score += 1.0;
                 }
+            }
+            // F-A (A4): the screenshot-OCR boosts, and they ride exactly here — after
+            // qualification (`candidates` is built from the 2.0σ gate and the half-the-words
+            // rule above), and only on the fused score. So the hit SET is the set the engine
+            // already answers: the boosts reorder, they never admit or drop a file, and the
+            // relayed numbers a hit carries (`z`, `cosine`, `keyword_rank`) are untouched
+            // numbers. `strong` is not untouched: it is `strong_count` over the fused scores
+            // cut at 0.5× the top (cli main.swift's `--strong`), so lifting the top lifts the
+            // cut — the magnitudes are small on purpose (0.4 and 1.7 against a 2.0-wide gate)
+            // and the delta is a measured bar in `digup eval`, not an assumption.
+            //
+            // Inert where it must be: `name:` queries scan `s.kind = 'name'` rows only, the
+            // code index has no `ocr` segment at all, and a scope (`under:`, `person_files:`)
+            // is applied before this loop — so an out-of-scope file can neither earn a boost
+            // nor hand one to a file inside it.
+            if ocr_files.contains(file) {
+                score += OCR_NUDGE;
+            }
+            if ocr_exact.contains(file) {
+                score += OCR_EXACT_BONUS;
             }
             scored.push((*file, score));
         }

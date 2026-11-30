@@ -1072,13 +1072,23 @@ impl Indexer {
                         screenshot,
                     ) {
                         Ok(image) => {
-                            // No text recognition on this platform (`OCR.isAvailable == false`):
-                            // screenshots have their picture vector and their name.
-                            ready.push(ReadyImage {
-                                slot,
-                                image,
-                                ocr: String::new(),
-                            });
+                            // `OCR.text(ofImageAt: url)` (`Indexer.swift:420`), and the
+                            // screenshot-only rule the same line spells: `screenshot ? OCR.text(…)
+                            // : ""`. The file's FULL resolution is what gets read — Swift's Vision
+                            // producer runs on `fullImage(url)`, not on the ≤1536 copy it just
+                            // wrote for the vision encoder, because small UI text is what
+                            // screenshots are full of (`Extractors+Apple.swift:119-121`). An engine
+                            // built without a producer answers "" (`ocr::available() == false`),
+                            // which is the portable engine's own `OCR.isAvailable == false` shape:
+                            // the screenshot keeps its picture vector and its name. A recognition
+                            // that fails mid-run answers "" the same way, so the file indexes:
+                            // Swift's `try? VNImageRequestHandler(…).perform(…)`.
+                            let ocr = if screenshot {
+                                crate::ocr::text_of(url)
+                            } else {
+                                String::new()
+                            };
+                            ready.push(ReadyImage { slot, image, ocr });
                         }
                         Err(error) => {
                             let state = if matches!(error, ExtractError::TooSmall { .. }) {
@@ -1126,7 +1136,47 @@ impl Indexer {
                     1400,
                     folder,
                 ) {
-                    Ok((pages, total, title)) => {
+                    Ok((mut pages, total, title)) => {
+                        // A3 (F-A): the scanned page's words, read from the picture the run just
+                        // rendered (`Extractors+Apple.swift:186-190`). The engine's accept rule is
+                        // the whole policy: keep OCR's reading only where it says MORE than the
+                        // page's own text layer does — `if read.count > text.count`, grapheme
+                        // clusters both sides, Swift's `String.count`. A page with a real text
+                        // layer can only win by losing: a longer reading is a page that had no
+                        // words to lose, and a garbled layer that OCR reads worse stays.
+                        //
+                        // `garbled == nil` is Swift's second gate, and it is a language gate:
+                        // a page whose text layer came out in glyph order (Bengali, Hindi) is
+                        // never read by OCR — Apple's OCR can't read Bengali
+                        // (`Extractors+Apple.swift:153-155`), and ocrs reads the Latin alphabet
+                        // only. Same gate, same answer, for the Arabic repair too: Vision's
+                        // `lostLetters` re-read runs `if OCR.readsArabic` first
+                        // (`Extractors+Apple.swift:163-170`), and `ocr::reads_arabic()` is false
+                        // here, so the probe never runs and a lost-letters page keeps the layer a
+                        // portable run keeps. No special case for this producer: the engine's own
+                        // acceptance tests are what keep a weaker producer from replacing real
+                        // text with a worse guess.
+                        //
+                        // Where the words go: a rendered page's segment is `page_image` (the
+                        // picture's vector, `text` as its words — `indexer.rs:1529-1544`), and the
+                        // `ocr` stamp on the page is the engine's record of where those words came
+                        // from: `", N read by OCR"` in the file's detail (`Indexer.swift:623-625`).
+                        // `scans_ocr` in `meta` is what queued these files for this re-read in the
+                        // first place (`index_store.rs:1980`).
+                        if crate::ocr::available() {
+                            for page in pages.iter_mut() {
+                                let (Some(path), None) = (&page.image_path, &page.garbled) else {
+                                    continue;
+                                };
+                                let read = crate::ocr::text_of(Path::new(path)).trim().to_string();
+                                if digup_core::xmlscan::grapheme_len(&read)
+                                    > digup_core::xmlscan::grapheme_len(&page.text)
+                                {
+                                    page.text = read;
+                                    page.ocr = true;
+                                }
+                            }
+                        }
                         let read = clamped(wanted, total.min(options.max_pages as usize));
                         prepared.payload = Payload::Pdf {
                             pages,

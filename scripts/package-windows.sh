@@ -15,7 +15,10 @@ TAURI_CLI=2.12.2
 # Faces (FACES.md): the shell's People tab spawns `digup faces-service`, so the shipped helper compiles the faces
 # verbs in — the flag ships code, never weights: the face packs stay user-supplied, the consent record gates every
 # verb. A helper built without it answers faces-service with the usage text and exit 2.
-cargo build --release -p digup-cli --features digup-cli/faces
+# F-A OCR: the payload ships the text producer (`ocr`): pure Rust on CPU, no C runtime binary, and
+# its two weights enter a machine only through `digup download-model --ocr`. Built without it the
+# engine answers the portable engine's answer — screenshots keep their picture and their name.
+cargo build --release -p digup-cli --features digup-cli/faces,digup-cli/ocr
 
 # What the installer puts beside DigUp.exe, in helper\ ("DigUp.exe" and "digup.exe" can't share a folder): the helper
 # finds the DLLs, llama.cpp's backends and ffmpeg in its own folder. The C++ runtime goes with them, so nothing needs

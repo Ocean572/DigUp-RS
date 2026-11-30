@@ -54,7 +54,10 @@ for arch in aarch64 x86_64; do
   # Faces (FACES.md): the desktop People tab needs the faces verbs compiled in —
   # the flag ships code, never weights: the face packs stay user-supplied, the
   # consent record gates every verb (what the UI gates, the engine gates).
-  cargo build --release --target "$target" -p digup-cli -p digup-server --features digup-cli/faces
+  # F-A OCR: the payload ships the text producer (`ocr`): pure Rust on CPU, no C runtime binary, and
+# its two weights enter a machine only through `digup download-model --ocr`. Built without it the
+# engine answers the portable engine's answer — screenshots keep their picture and their name.
+cargo build --release --target "$target" -p digup-cli -p digup-server --features digup-cli/faces,digup-cli/ocr
   targets+=("$target")
 done
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

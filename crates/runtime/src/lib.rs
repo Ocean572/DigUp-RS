@@ -17,7 +17,11 @@
 
 pub mod image_sizing;
 pub mod indexer;
+// F-A: text recognition for the `ocr` segments. The module compiles on every build; without the
+// `ocr` cargo feature its producer answers the portable engine's answer (`OCR.isAvailable ==
+// false`: empty text), so the indexer's call site needs no cfg.
 pub mod models;
+pub mod ocr;
 pub mod prompts;
 pub mod worker;
 

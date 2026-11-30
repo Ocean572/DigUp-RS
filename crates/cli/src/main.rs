@@ -574,6 +574,29 @@ fn speed(args: &Arguments) -> Result<(), String> {
     }
     println!("no speed check here (no Metal): the fixed costs stand in until indexing has measured this machine's");
     let folder = args.index_folder();
+    // F-A (A2): the multiplies are Metal's and the model is `speed --model`'s, but the text
+    // recognition a screenshot's indexing costs can be timed on every platform, so it is timed
+    // here — the engine's own sample screen, warm-up then the best of two
+    // (`Speed+Apple.swift:76-82`'s shape), against the M4 Pro's published time for that screen
+    // (`baseline.ocr = 0.43`). `MeasuredCosts.expected` reads `ocr` only where `kinds` isn't
+    // there, and the screenshot cost takes `max(embedding, ocr)`: OCR runs beside the model and
+    // usually sets the pace (`MeasuredCosts.swift:115`). No new relay field — this verb's lines
+    // are the CLI's own words, and `speed --model --json` is untouched.
+    if let Some(seconds) = digup_runtime::ocr::measure() {
+        let factor = seconds / digup_runtime::ocr::BASELINE_SECONDS;
+        let mut speed = MeasuredCosts::load(&folder)
+            .speed
+            .clone()
+            .unwrap_or_default();
+        speed.ocr = factor;
+        MeasuredCosts::set_speed(speed, &folder, false);
+        println!(
+            "  ocr {:.3} s (M4 Pro {:.3} s, ×{:.1})",
+            seconds,
+            digup_runtime::ocr::BASELINE_SECONDS,
+            factor
+        );
+    }
     let measured = MeasuredCosts::load(&folder);
     let home = std::env::var("HOME").unwrap_or_default();
     let line = format!(
@@ -950,7 +973,13 @@ fn index(args: &Arguments) -> Result<(), String> {
         Indexer::new(store, args.options(), make_embedder).map_err(|e| e.to_string())?;
     indexer.costs_folder = Some(index_folder.clone());
     indexer.embedder_source = Some(digup_runtime::model_info().vector_source());
-    indexer.store.read_again_once().map_err(|e| e.to_string())?;
+    // The engine's "read what older indexes couldn't" pass (IndexStore.swift:810). The OCR
+    // capability rides in from the producer: on a build with the `ocr` feature and both pinned
+    // weights in the models folder, this is where a scan-only index gets its pages read.
+    indexer
+        .store
+        .read_again_once(digup_runtime::ocr::available())
+        .map_err(|e| e.to_string())?;
     indexer.check_model().map_err(|e| e.to_string())?;
     let sync = indexer
         // #110: the index verb rides the gated sync — full crawl (and snapshot fill)
@@ -2993,10 +3022,15 @@ struct Pin<'a> {
 }
 
 fn download_model(args: &Arguments) -> i32 {
-    use digup_runtime::models::{FaceModelFiles, ModelFiles};
+    use digup_runtime::models::{FaceModelFiles, ModelFiles, OcrModelFiles};
     use std::time::Duration;
 
     let faces = args.flag("--faces");
+    // F-A: the two ocrs weights ride the same hash-gated loop as the face packs — pinned URL,
+    // pinned sha256, `.partial` then rename, "arrived damaged, three times". They ship in no
+    // payload tile: the code is Apache-2.0 and the models train on HierText (CC-BY-SA 4.0), so
+    // the weights are user-initiated, as `OcrModelFiles` records.
+    let ocr = args.flag("--ocr");
     let folder = match args.value("--to") {
         Some(dir) => folder_url(dir),
         None => ModelFiles::installed(),
@@ -3007,6 +3041,17 @@ fn download_model(args: &Arguments) -> i32 {
     }
     let pins: Vec<Pin> = if faces {
         FaceModelFiles::missing(&folder)
+            .into_iter()
+            .map(|file| Pin {
+                name: file.name,
+                bytes: file.bytes,
+                sha256: file.sha256,
+                url: file.url.to_string(),
+                cache: None,
+            })
+            .collect()
+    } else if ocr {
+        OcrModelFiles::missing(&folder)
             .into_iter()
             .map(|file| Pin {
                 name: file.name,
@@ -3030,6 +3075,8 @@ fn download_model(args: &Arguments) -> i32 {
     };
     let all_total = if faces {
         FaceModelFiles::total_bytes()
+    } else if ocr {
+        OcrModelFiles::total_bytes()
     } else {
         ModelFiles::total_bytes()
     };

@@ -1969,12 +1969,22 @@ PRAGMA user_version = 5;"
     /// What older indexes couldn't read the first time — a scanned page's words (once OCR
     /// exists) and a small vector picture (once the system can draw it) — queued once,
     /// each capability stamped in `meta` so the pass happens only once per index
-    /// (`readAgainOnce`, IndexStore.swift:810). Both capabilities are Apple-only today:
-    /// the portable `OCR.isAvailable` and `ImageExtractor.drawsVectorPictures` are false,
-    /// so on this platform the answer is 0 by the engine's own reading.
-    pub fn read_again_once(&self) -> Result<i64> {
+    /// (`readAgainOnce`, IndexStore.swift:810).
+    ///
+    /// `ocr_available` rides IN as an argument, where the engine reads it from its own platform
+    /// layer (`IndexStore.swift:812`'s `if OCR.isAvailable`): the producer lives in
+    /// `digup-runtime`, and the dependency graph runs the other way, so the binary and the
+    /// daemon hand the answer over (`digup_runtime::ocr::available()`). `false` is the engine's
+    /// own portable reading (`Images+Portable.swift:100`), and it is what a build without the
+    /// `ocr` cargo feature, or a machine whose models folder lacks the two pinned weights,
+    /// answers: the pass queues nobody and the index is untouched.
+    ///
+    /// What it does queue is the engine's point about old indexes: every file with a `page_image`
+    /// segment — a page a scan-only run rendered as a picture and never read. On a big index
+    /// that is the backfill wave, and it fires once (the `scans_ocr` stamp).
+    pub fn read_again_once(&self, ocr_available: bool) -> Result<i64> {
         self.write_guard()?;
-        let (ocr_available, draws_pictures) = (false, false);
+        let draws_pictures = false;
         let mut files: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let mut flags: Vec<&str> = Vec::new();
         if ocr_available && self.meta("scans_ocr")?.is_none() {
