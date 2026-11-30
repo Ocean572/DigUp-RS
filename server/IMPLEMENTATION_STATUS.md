@@ -5276,13 +5276,17 @@ harness change and re-ran it: **188 passed / 0 failed / 0 skipped in 274.85 s**.
 workspace suite at the same tip: `cargo test --workspace` **54 test binaries, 340 passed / 0
 failed / 0 ignored**, rc=0.
 
-**CI truth (the gate that was red for ten runs).** `server.yml`'s `server` job — tip `fc2c053`,
-run 46367111749 — answered **success** with the witness in place. The run before it, at the fix
-tip (`7d483d5`), answered `1 failed, 187 passed` and proved a second CI law: the witness block
-never printed, because **Actions runs every step with `-e -o pipefail`, so a red suite ENDS the
-step at the pytest line** — `| tee … || true` keeps pytest's code readable off `PIPESTATUS`
-(the Run #68 law, a red suite must report red) while the step continues to the diagnostics
-(`8e854b6`).
+**CI truth (the gate that was red for ten runs).** `server.yml`'s `server` job at tip `fc2c053`
+(run 46367111749) answered **188 passed / 0 failed / 0 skipped, 2 deselected in 640.47 s**, with
+the witness in place: `df -h / /home/runner` sampled every 20 s from suite start to suite end read
+**47 % used / 78 G free** the whole way (the runner's disk never moved), and `free -m` reported
+14,809 MB available with no OOM, segfault, seccomp or `killed process` line in the kernel's words.
+So the runner's death is not a disk death and not a runner OOM, and it did not recur in that run.
+The run before it, at the fix tip (`7d483d5`), answered `1 failed, 187 passed` and proved a second
+CI law: the witness block never printed, because **Actions runs every step with `-e -o pipefail`,
+so a red suite ENDS the step at the pytest line** — `| tee … || true` keeps pytest's code readable
+off `PIPESTATUS` (the Run #68 law, a red suite must report red) while the step continues to the
+diagnostics (`8e854b6`).
 
 **The CI witness (the law a log pytest deletes cannot teach).** `server.yml`'s contract step now
 sets `TMPDIR=/host-tmp` on a `chmod 777` host bind — every fixture's **full** `server.log`
@@ -5292,3 +5296,19 @@ is sampled every 20 s, `free -m` and the runner's kernel words for every silent 
 the kernel's last 25 lines) are printed, and the harness names the signal in the exception. The
 dispatch-only crash probe (`01aa177`, PR #22) is retired with it: the gate now carries the
 instrumentation the probe was built to provide, so the next red run names the death itself.
+
+**An engine pin that was box state, not code: `the_vector_load_peaks_at_the_matrix`.** `ci.yml`
+run 46367111707 (tip `fc2c053`) went red on it — `46 passed; 1 failed` — with the streamed child
+costing **36,916 kB** against the floor of **36,864 kB** the test measured on ai-ubuntu-computer.
+The same shape on this box the same day measured **36,460 kB**: the floor it had been passing by
+3.6 MB had 404 kB of room left. The rerun of that run passed (4m15s), so the gate is noise, not a
+regression: the vectors are read through the 1 GiB mmap, so touching the file's pages lands in RSS
+(page-cache state), and kernels with transparent huge pages report RSS in coarser steps.
+The pin is now **differential**, with a coarse ceiling beside it: a second `--ignored` child
+(`stages_every_vector_row_before_the_matrix`) reproduces `audit-base`'s loader — every row held in
+owned memory while the matrix loads — and the gate asks that the staged shape cost at least 1 kB
+per row more than the streamed one, in the same environment on the same fixture. Measured on this
+box: streamed 36,388–36,544 kB, staged 50,096–50,228 kB, difference 13,684–13,796 kB
+(1.67 kB per row) against the 8,192 kB the gate asks for, ceiling 40,960 kB; the test prints its
+gate line so a red box is compared to numbers. Heap allocation is what staging costs, and no
+page-cache warmth removes it, so the difference is stable where the absolute floor was not.
