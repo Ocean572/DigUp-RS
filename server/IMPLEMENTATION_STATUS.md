@@ -5197,7 +5197,7 @@ runner (0-skip gate, corpus clip present, model-pin drift guard, the compose sha
 `DIGUP_DECODE_FIXTURES` unset, the F-E seam's own note — in 274.56 s; the ffmpeg seam named
 8.0.1 against the 4.4.2 the pinned events ride, and its counted drop matched on both sides).
 
-## 2026-11-30 — the admin-key `POST /index` crash: the mechanism, the fix, and the CI witness
+## 2026-11-30 — the admin-key `POST /index` crash: a proven crash class, the fix, and the CI witness
 
 **The signature** (ten red `server.yml` runs across the last releases):
 `httpx.RemoteProtocolError: Server disconnected without sending a response`, the fixture's
@@ -5208,21 +5208,39 @@ with a read token) and
 `test_an_admin_only_deployment_leaves_search_open_to_the_shared_clients` (dies on `POST /api/v1/index`
 with the admin bearer — the request that answers 202).
 
-**The mechanism is the server's print path.** `println!` panics when the write fails (a full
-filesystem, a closed pipe); the panic message is written to the same unwritable stream, so
-printing panics *during the panic* and the runtime aborts **inside the print**: no shutdown line,
-no panic line, and the pending request is answered by a socket closed without a response.
-Measured on ai-ubuntu-computer: the shipping binary with `stdout=/dev/full` — the ENOSPC shape
-that needs no privileges and no filesystem to fill, present in the contract container — **dies at
-boot with exit 101**, a Rust panic. The CI-only part: a fixture's `server.log` lives in its
-config dir under pytest's basetemp, and `server.yml` runs the suite with the container's root
-layer (the runner's smallest disk) as that basetemp — while the probe, which pinned basetemp on
-a host bind, answered 187/0/0 and 0 deaths in 24 fixture shapes.
+**What is proven: a crash class in the server's print path, fixed and pinned here.** `println!`
+PANICS when the write fails (a full filesystem, a closed pipe); the panic message is written to
+the same unwritable stream, so printing panics *during the panic* and the runtime aborts
+**inside the print**: no shutdown line, no panic line, and the pending request is answered by a
+socket closed without a response. Measured on ai-ubuntu-computer: the shipping binary with
+`stdout=/dev/full` — the ENOSPC shape that needs no privileges and no filesystem to fill, present
+in the contract container — **dies at boot with exit 101**, a Rust panic. The fixed binary, same
+seam, answers everything and stops 143 (below). That is a real deployment exposure (a full disk
+used to kill the API) and it is closed.
 
-**Not an OOM, measured:** the probe's suite job recorded container memory peak **993 MB** with
-cgroup `memory.max = max` (no limit), server RSS ~11 MB; the container's `ulimit -a` is
+**What the runner's death is NOT — measured, so the record does not overclaim.** Two facts refute
+the disk story for CI:
+* run 46364555691 (tip `7d483d5`, the fix commit) printed `df -h` at suite start: **45 % used,
+  81 G free** on `/dev/mapper/cow-root` — the runner had room, so its writes were not failing;
+* the same run answered **1 failed, 187 passed, 2 deselected in 524.13 s** with the unchanged
+  signature (the admin-key `POST /index` request, log tail ending at
+  `POST /api/v1/index -> 401 principal=none`), i.e. the print-path fix did not end the CI death.
+
+Not a container OOM either: the probe's suite job measured container memory peak **993 MB** with
+cgroup `memory.max = max` (no limit) and server RSS ~11 MB; the container's `ulimit -a` is
 unlimited (`-f` file size, `-v` memory, `-u` processes; `-s` stack 16 MB); docker 28.0.4,
 cgroup v2, runner kernel `7.0.0-1018-aws`, 4 vCPU, 15.7 GB RAM.
+
+So the CI death is **intermittent and not yet named**: it has never reproduced on
+ai-ubuntu-computer (the full suite answered green there in every shape tried, and the dispatch
+probe answered 187/0/0 with 0 deaths in 24 fixture shapes), and it lands on the runner's
+`test_security.py`/`test_integrations.py` fixtures at a rate of roughly one run in a few. What
+changed on 2026-11-30 is that a red run can now name it: the harness reports the process verdict
+in the exception (`server process: DEAD pid=… SIGKILL / SIGSEGV / SIGABRT / exit 101`, or
+`ALIVE pid=… poll=None rss=…kB` when the process is up and the socket is not the problem), and
+the contract step prints the disk trajectory, `free -m`, the runner's kernel words for every
+silent death (OOM kill, segfault, seccomp), and every fixture's **full** `server.log`.
+`server.yml`'s `server` job is green at `fc2c053` with that instrumentation in place.
 
 **The fix — `crates/server/src/say.rs`** (uvicorn's `logging` rule, ported): format the whole
 line first, so a failed write cannot leave half a line; then write it and **drop the error**.
@@ -5233,11 +5251,16 @@ cannot kill the process. `JobLog::append` already swallowed its write failures, 
 the last self-inflicted death; nothing about the answers changes, and a deployment's log is
 `docker logs`.
 
-**The pin:** `test_a_full_log_stream_costs_a_line_and_never_the_api` boots the real binary with
-`log_target="/dev/full"` and runs the whole API — health, search, the admin `POST /index` (202),
-the media preview (404), estimate, jobs, the process alive, and the SIGTERM stop still ending on
-the signal. `LiveApp` gained `log_target`; `tail()` refuses non-regular files, because reading
-`/dev/full` is an endless run of zero bytes.
+**The pin + the harness's own lesson.** `test_a_full_log_stream_costs_a_line_and_never_the_api`
+boots the real binary with `log_target="/dev/full"` and runs the whole API — health, search, the
+admin `POST /index` (202), the media preview (404), estimate, jobs, the process alive, and the
+SIGTERM stop still ending on the signal. `LiveApp` gained `log_target`; `tail()` refuses
+non-regular files, because reading `/dev/full` is an endless run of zero bytes. And `_LiveClient`
+now rides a transport error with the process verdict next to the log tail (`fc2c053`): the
+signature this suite has been answering for weeks (`Server disconnected without sending a
+response`) carries no information about HOW the process ended, and `poll()` has it —
+`DEAD pid=… SIGKILL / SIGSEGV / SIGABRT / exit 101` names the signal class, `ALIVE pid=…
+poll=None rss=…kB` says the process is up and the socket is not the problem.
 
 **Gates on ai-ubuntu-computer (v0.9.1 crash fix).** `cargo test -p digup-server` 34 passed / 0
 failed; `cargo fmt --all --check` rc=0; `cargo clippy --workspace --all-targets -- -D warnings`
@@ -5248,12 +5271,24 @@ killed the pre-fix binary at boot with 101. `tests/test_security.py tests/test_i
 in the contract container on the new image: **25 passed / 0 failed / 0 skipped in 14.49 s** (24 +
 the pin). The full contract suite on a fresh `/index` in CI's new shape (TMPDIR on the host
 bind, logs kept): **188 passed / 0 failed / 0 skipped in 329.00 s** — the 187 that were there
-plus the new pin, 2 deselected (`speed --model`, the `slow` marker).
+plus the new pin, 2 deselected (`speed --model`, the `slow` marker). Rebuilt the image on the
+harness change and re-ran it: **188 passed / 0 failed / 0 skipped in 274.85 s**. The engine
+workspace suite at the same tip: `cargo test --workspace` **54 test binaries, 340 passed / 0
+failed / 0 ignored**, rc=0.
+
+**CI truth (the gate that was red for ten runs).** `server.yml`'s `server` job — tip `fc2c053`,
+run 46367111749 — answered **success** with the witness in place. The run before it, at the fix
+tip (`7d483d5`), answered `1 failed, 187 passed` and proved a second CI law: the witness block
+never printed, because **Actions runs every step with `-e -o pipefail`, so a red suite ENDS the
+step at the pytest line** — `| tee … || true` keeps pytest's code readable off `PIPESTATUS`
+(the Run #68 law, a red suite must report red) while the step continues to the diagnostics
+(`8e854b6`).
 
 **The CI witness (the law a log pytest deletes cannot teach).** `server.yml`'s contract step now
 sets `TMPDIR=/host-tmp` on a `chmod 777` host bind — every fixture's **full** `server.log`
-survives `docker run --rm` and is dumped (8 lines each) when the suite is red; `df -h / /home/runner`
-is sampled every 20 s, the start/end disk states are printed, and the runner's kernel lines
-matching `out of memory|killed process|oom-kill` are printed, naming the *other* silent death.
-The dispatch-only crash probe (`01aa177`, PR #22) is retired with it: the mechanism is named, and
-the gate now carries the instrumentation the probe was built to provide.
+survives `docker run --rm` and is dumped (10 lines each) when the suite is red; `df -h / /home/runner`
+is sampled every 20 s, `free -m` and the runner's kernel words for every silent death
+(`out of memory|killed process|oom-kill|memory cgroup|segfault|general protection|seccomp`, plus
+the kernel's last 25 lines) are printed, and the harness names the signal in the exception. The
+dispatch-only crash probe (`01aa177`, PR #22) is retired with it: the gate now carries the
+instrumentation the probe was built to provide, so the next red run names the death itself.
