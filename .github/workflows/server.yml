@@ -129,17 +129,19 @@ jobs:
       # The runner host needs no toolchain for this (curl/git/python3 ship on it — ffmpeg
       # does NOT, see the corpus step; the container installs the builder's build packages
       # itself). Bounded retries around the
-      # build scripts: they survive a network hiccup and cost nothing on healthy networks.
+      # build scripts: they survive a network hiccup and cost nothing on healthy networks. The
+      # `apt-get` legs ride the same retry: the Ubuntu mirrors are as fetch-prone as the vendor CDN
+      # (measured 2026-11-30, run 46418740521's publish job — every address on archive.ubuntu.com
+      # and security.ubuntu.com timed out on :80, `apt-get update` ignored all four InReleases, the
+      # install that follows answered "has no installation candidate", exit 100). NO shell comment
+      # goes inside the quoted `bash -c` string: an apostrophe there opens a quote and the
+      # "comment" text runs as commands (measured on run 46422381889 — `Could: command not found`,
+      # then the HOST ran apt-get).
       - name: Vendored libraries, ffmpeg, llama.cpp (in the builder's base image, cached — ci.yml's own scripts)
         run: |
           mkdir -p Vendor .ci-vendor
           docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
             bash -c 'set -eux; \
-              # The mirrors are as fetch-prone as the vendor CDN (measured 2026-11-30, run
-              # 46418740521's publish job: `Could not connect to archive.ubuntu.com:80 … connection
-              # timed out` on every address, `apt-get update` ignoring all four InReleases,
-              # `apt-get install` answering "has no installation candidate", exit 100) — so the
-              # network legs of this step ride the same bounded retry as the build scripts below.
               retry() { tries=0; until "$@"; do tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1; \
                 echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; } \
               retry apt-get update -q; \
@@ -507,11 +509,6 @@ jobs:
           mkdir -p Vendor .ci-vendor
           docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
             bash -c 'set -eux; \
-              # The mirrors are as fetch-prone as the vendor CDN (measured 2026-11-30, run
-              # 46418740521's publish job: `Could not connect to archive.ubuntu.com:80 … connection
-              # timed out` on every address, `apt-get update` ignoring all four InReleases,
-              # `apt-get install` answering "has no installation candidate", exit 100) — so the
-              # network legs of this step ride the same bounded retry as the build scripts below.
               retry() { tries=0; until "$@"; do tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1; \
                 echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; } \
               retry apt-get update -q; \
