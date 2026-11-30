@@ -189,7 +189,7 @@ def shape_map(round_no: int) -> bool:
 
 
 def main() -> None:
-    rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+    rounds = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].strip() else 10
     os.makedirs(LOGS, exist_ok=True)
     print(f"probe: binary={BINARY} corpus={CORPUS} index={SESSION_INDEX} "
           f"models={MODELS} rounds={rounds}", flush=True)

@@ -28,6 +28,13 @@ on:
         description: fixture-shape rounds per probe pass
         default: "12"
         required: false
+  # GitHub only lets `workflow_dispatch` run a workflow that exists on the DEFAULT branch, so
+  # the probe is dispatched through its own PR: for a `pull_request` event the workflow file is
+  # read from the merge ref, which carries this branch's copy. Scoped to this branch, so no
+  # other PR pays for it.
+  pull_request:
+    branches:
+      - feature/crash-probe
 
 permissions:
   contents: read
@@ -107,7 +114,8 @@ jobs:
 
       - name: Fixture shapes in a loop (every request carries poll + RSS)
         run: |
-          mkdir -p "$RUNNER_TEMP/probe"
+          mkdir -p "$RUNNER_TEMP/probe" "$RUNNER_TEMP/index"
+          chmod 777 "$RUNNER_TEMP/probe" "$RUNNER_TEMP/index"
           docker run --rm \
             -v "$PWD/server/tests/corpus/media:/corpus:ro" \
             -v "$PWD/server/tests/corpus:/corpus-root:ro" \
@@ -124,7 +132,8 @@ jobs:
 
       - name: The two fixtures under the sampler (full logs survive)
         run: |
-          mkdir -p "$RUNNER_TEMP/fixtures"
+          mkdir -p "$RUNNER_TEMP/fixtures" "$RUNNER_TEMP/index"
+          chmod 777 "$RUNNER_TEMP/fixtures" "$RUNNER_TEMP/index"
           docker run --rm \
             -v "$PWD/server/tests/corpus/media:/corpus:ro" \
             -v "$PWD/server/tests/corpus:/corpus-root:ro" \
@@ -217,7 +226,8 @@ jobs:
 
       - name: The full suite, with logs + resources sampled
         run: |
-          mkdir -p "$RUNNER_TEMP/suite"
+          mkdir -p "$RUNNER_TEMP/suite" "$RUNNER_TEMP/index"
+          chmod 777 "$RUNNER_TEMP/suite" "$RUNNER_TEMP/index"
           docker run --rm \
             -v "$PWD/server/tests/corpus/media:/corpus:ro" \
             -v "$PWD/server/tests/corpus:/corpus-root:ro" \
