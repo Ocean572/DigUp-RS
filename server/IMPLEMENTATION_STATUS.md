@@ -5312,3 +5312,60 @@ box: streamed 36,388–36,544 kB, staged 50,096–50,228 kB, difference 13,684�
 (1.67 kB per row) against the 8,192 kB the gate asks for, ceiling 40,960 kB; the test prints its
 gate line so a red box is compared to numbers. Heap allocation is what staging costs, and no
 page-cache warmth removes it, so the difference is stable where the absolute floor was not.
+
+## 2026-11-30 — v0.9.2 released: text recognition on every platform (F-A, PR #23)
+
+**What the release carries** (merged after the v0.9.1 tag): *text recognition (OCR) on every
+platform*. A cargo feature `ocr` on `digup-runtime` (ocrs 0.14.0 on rten 0.28, ONNX, CPU-only, no
+GPU features) behind `--features digup-cli/ocr` gives screenshots and scanned PDF pages the
+engine's first text producer that runs on Linux and Windows. Payload + app builds enable it. Built
+without it the engine answers exactly as 0.9.1: `""`, no `ocr` segment, every gate byte-identical.
+
+* **Producer law:** one producer everywhere, CPU-only. An `ocr` segment's TEXT is stored in the
+  index and matched from it, so a macOS-only producer means the same file indexed on two machines
+  carries different text, and rten's GPU backends shift float outputs per platform — both break the
+  parity the ⑨/⑩c bars are built on. The engine loads once per process (`OnceLock`, 2.5 + 9.7 MB);
+  it is not the embedder and never touches `SharedEmbedder`'s #155 sticky decision.
+* **Weights pinned by sha256, user-supplied, in no payload tile:** `OcrModelFiles`
+  (`crates/runtime/src/models.rs`) — `text-detection.onnx` 2,499,479 B sha
+  `a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe`, `text-recognition.onnx`
+  9,713,177 B sha `86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5`, fetched only
+  by `digup download-model --ocr` (hash-checked like every pin). `server.yml` carries both hashes
+  in its drift guard. Licensing disclosed in `docs/implementation/OCR.md`: code Apache-2.0, weights
+  trained exclusively on HierText (CC-BY-SA 4.0).
+* **Ranking policy, contained by decision:** `OCR_NUDGE = 0.4`, `OCR_EXACT_BONUS = 1.7`
+  (`crates/core/src/scoring.rs`), applied after qualification and only on `kind = 'ocr'` rows —
+  order-only, so no file is admitted or dropped and `z`/`cosine`/`keyword_rank` relay untouched
+  numbers. OCR coverage down-weighting is its own measured step (deferred, user's 2026-11-29
+  decision).
+* **Scanned pages ride Swift's shape:** the existing `read_again_once` backfill + `scans_ocr`
+  stamp at the engine's `page_budget` render, under Swift's accept rule (`read.count >
+  text.count`, graphemes); `reads_arabic()` is false, so the Arabic `lostLetters` repair stays
+  inert exactly as on a Mac whose Vision reports no Arabic.
+* **The cross-engine law for a producer the twin lacks:** on Linux the Swift twin has no producer
+  (`Images+Portable.swift:98-103`), so no ⑨/⑩c parity bar for OCR text can exist. The gates run
+  producer-free **by name** — `DIGUP_OCR=0` set in ⑨ (`cross_engine_index_build`) and ⑩c
+  (`search_answers_match_the_engine`), gating the **read path**, not just `available()`.
+
+**Gates on ai-ubuntu-computer (v0.9.2, PR #23 head).** `cargo test --workspace` rc=0 (default
+features) and rc=0 with `--features digup-cli/ocr` (⑨ + ⑩c run producer-free inside it); ⑨ with
+the feature built in: `3 ocr char counts rode out … 50 lines, 0 differing`, `0 ocr segments out of
+the rust side (0 files read text), 0 scans_ocr stamp, 3 ocr_chars counts, 0 OCR page details, 6
+SEGCOUNTS lines as N|N`, **3 passed / 0 failed in 471.62 s**; ⑨ on `main` (no feature) control: 2
+passed / 1 skipped-with-note in 274.56 s; clippy plain / faces / ocr `--all-targets -- -D
+warnings` rc=0 each; `cargo fmt --all --check` rc=0; contract suite (`server-test-rust`, wiped
+`/index`, four mounts, run alone) **187 passed / 0 failed / 0 skipped in 272.24 s**; the suite
+payload builds `--features digup-cli/faces,digup-cli/ocr` so the server's payload and the app share
+the producer (index parity). Live end-to-end: `desk.png (ocr 21 chars)`, `notes.png (ocr 2436
+chars)`, 2 `ocr` rows (modality `none`, `vec NULL`), `meta scans_ocr=1`, `user_version 7`;
+`invoice payment declined` → `notes.png` score **4.7076** = z 0.6076 + 2.0 words + 0.4 nudge + 1.7
+exact (the document at 3.6117, `strong` 2).
+
+**Stamps, one commit, all at once:** `Cargo.toml [workspace.package]` (crates + payload/app stamp,
+with `Cargo.lock`), `server/pyproject.toml`, `shell/src-tauri/tauri.conf.json`. CI green at the
+stamped tip, annotated tag, release publish, Packages dispatch with `ref: v0.9.2` typed literally,
+raw update artifacts attached verbatim, and `updates/*.json` verified on raw main.
+
+**Open, recorded in the spec (not shipped):** the app has no OCR download affordance yet (the
+weights arrive by CLI; a Settings row is a UI round); OCR coverage down-weighting measured on real
+indexes; the page-render size question, with the yield curve as its input.
