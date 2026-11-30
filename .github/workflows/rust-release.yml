@@ -51,13 +51,33 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Build tools (ffmpeg = the 4.4.2 apt build the fixtures pin)
+        # The distro archive is a network leg (see ci.yml's bootstrap for the measurements): hosted
+        # runners lose Canonical's mirrors for minutes, and a retry on one mirror cannot outlast that,
+        # so this walks mirrors — Canonical, then Microsoft's Azure mirror (the runners live in Azure),
+        # then the US carrier mirror. Inline because the checkout needs git and server/ci/ci-apt.sh
+        # needs the checkout; the post-checkout legs below call the script.
         run: |
-          apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
-            cmake ninja-build meson nasm pkg-config file patchelf clang libclang-dev \
-            zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev \
-            libpython3-dev tzdata yasm ffmpeg
+          codename=$(. /etc/os-release; printf %s "$VERSION_CODENAME")
+          for base in http://archive.ubuntu.com/ubuntu http://azure.archive.ubuntu.com/ubuntu http://us.archive.ubuntu.com/ubuntu; do
+            printf 'deb %s %s main restricted universe multiverse\ndeb %s %s-updates main restricted universe multiverse\ndeb %s %s-security main restricted universe multiverse\n' \
+              "$base" "$codename" "$base" "$codename" "$base" "$codename" > /etc/apt/sources.list
+            echo "build tools: mirror $base"
+            tries=0
+            until apt-get update -q; do
+              tries=$((tries+1)); [ "$tries" -ge 3 ] && break
+              echo "apt-get update: attempt $tries failed; retrying in 20 s"; sleep 20
+            done
+            if apt-get install -y -q --no-install-recommends -o Acquire::Retries=5 \
+              ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
+              cmake ninja-build meson nasm pkg-config file patchelf clang libclang-dev \
+              zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev \
+              libpython3-dev tzdata yasm ffmpeg; then
+              echo "build tools done on $base"
+              exit 0
+            fi
+          done
+          echo "no mirror served $codename for the build tools"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.ref }}
@@ -181,9 +201,9 @@ jobs:
           dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_101.onnx adaface_ir_101.onnx f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e
           sha256sum -c "$RUNNER_TEMP/pins.txt"
       - name: Corpus (the 15-file suite corpus; the clip needs libx264)
+        # The shared CI apt leg takes the sudo path on a runner host (server/ci/ci-apt.sh).
         run: |
-          sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ffmpeg
+          bash server/ci/ci-apt.sh ffmpeg
           server/tests/corpus/build.sh
           test -f server/tests/corpus/media/clips/scenes.mp4
       - name: Build the test image (Rust payload)
@@ -251,12 +271,9 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
       - name: Build tools (Linux)
         if: ${{ startsWith(matrix.name, 'linux') }}
-        run: |
-          apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential cmake ninja-build \
-            meson nasm pkg-config patchelf file zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 \
-            libsqlite3-0 libz3-dev libpython3-dev tzdata libgomp1 clang libclang-dev libssl-dev
+        # The shared CI apt leg (mirrors + retries), post-checkout so the script is on disk. The Linux
+        # payload legs run in Ubuntu containers only — the script refuses a non-Ubuntu image loudly.
+        run: bash server/ci/ci-apt.sh ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential cmake ninja-build meson nasm pkg-config patchelf file zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata libgomp1 clang libclang-dev libssl-dev
       - name: Build tools (macOS — the image carries make/ninja/nasm/pkg-config/zlib, not meson)
         # Measured 2026-11-16: the first macOS payload run reached
         # scripts/build-ffmpeg.sh and died at "meson: command not found"
