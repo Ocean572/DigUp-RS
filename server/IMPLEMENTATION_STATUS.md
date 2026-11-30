@@ -5606,3 +5606,39 @@ Homebrew cask is at 0.9.1" sentence is removed.
 **Packages for v0.9.2** is dispatched with the verified REST shape (`ref` + `inputs.ref` = `v0.9.2`, run
 46486614426), serialized behind the release chain's macOS job as the acquisition failure of November
 2026 requires.
+
+
+## 2026-11-30 — v0.9.2 closed: 12 assets, six feeds green, and the macOS queue measured twice more
+
+**v0.9.2 carries 12 assets,** the four payload tiles plus the app artifacts from Packages run
+**46486614426** (REST dispatch, `ref` + `inputs.ref` = `v0.9.2`): `DigUp_0.9.2_x64-setup.exe` +`.sig`,
+`DigUp_0.9.2_amd64.AppImage` +`.sig`, `DigUp_0.9.2_amd64.deb`, `DigUp_0.9.2_universal.app.tar.gz` +`.sig`,
+`DigUp_0.9.2_universal.dmg`. **v0.9.1 carries the same 12.** Both release bodies now list the attached
+files as they are (the "attached when the Packages build turns green" wording is gone, and with it the
+Homebrew formula claim — see the correction above).
+
+**Feeds, read from raw `main`: 0.9.2 on all six keys, every URL they name answers 200**
+(`windows-x86_64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`, `macos-universal`, `latest`).
+Linux + Windows went out in my commit `1f400f5` (the artifacts of attempt 1, whose `linux`, `windows`
+and all three `linux-check` arms — ubuntu:22.04, ubuntu:24.04, debian:12 — built green while `macos`
+was **cancelled in the queue with zero steps**, so `Update feeds (tag)` skipped as the dependent); the
+macOS keys and `latest`'s macos rows came from the workflow's own bot commit `03eb641 "update feeds:
+v0.9.2"` after the rerun. The updater's state is therefore: every installed copy reads 0.9.2.
+
+**The macOS acquisition failure measured twice more in this chain** — `Payload (macos-universal)` on
+attempt 1 of the release run (null `startedAt`, null `runnerName`, zero steps) and `macos` on attempt 1
+of Packages, each cured the same way: rerun the failed jobs ALONE (`POST …/rerun-failed-jobs` → 201),
+with nothing else queued on macOS. Both reruns acquired a runner and built green: attempt 2 of
+`rust-release.yml` 46461110891 (Gates + suite + all four payloads + `Publish` success) and attempt 2 of
+Packages 46486614426 (`macos` success and `Update feeds (tag)` success).
+
+**Gates at `9ff0abd`:** `ci.yml` success at `fd1ec3e`, `9ff0abd` and `1f400f5` (2 m 37 s, 3 m 29 s,
+2 m 37 s); `server.yml`'s `server` job **success** with the contract suite
+**189 passed / 0 failed / 0 skipped, 2 deselected in 631.10 s**, every step green — vendor seed,
+model pins, the headless CLI check, corpus + clip, image build, contract tests, the headless
+index/search/eval proof, the compose validation, and the runtime image boot/answer/UI/clean-stop check.
+`publish` (the ghcr image push) was still running at the time of writing.
+
+**Recorded, not shipped:** `README.md` advertises `brew install ocean572/tap/digup`, which is not
+installable from this fork (no tap repo, no `HOMEBREW_TAP_TOKEN`); the cure is repository setup, and the
+root README is engine-scope, so this is recorded rather than edited.
