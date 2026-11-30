@@ -26,7 +26,7 @@ import time
 import pytest
 
 from conftest import _cfg
-from support import LiveApp, live_server
+from support import LiveApp, NO_KEEP_ALIVE_REUSE, live_server
 
 
 @pytest.fixture(scope="module")
@@ -405,3 +405,55 @@ def test_a_full_log_stream_costs_a_line_and_never_the_api(tmp_path_factory):
     # The stop trail prints too (Shutting down / shutdown complete / finished server process),
     # every write failing: the measured graceful stop is still the honest death on the signal.
     assert rc in (-15, 143), f"the stop under a full log stream answered rc={rc}"
+
+
+def test_the_suite_client_never_pools_a_keep_alive_connection(tmp_path_factory):
+    """The harness's own guardrail: a suite request rides a connection the suite opened.
+
+    The release chain's suite death of 2026-11-30 is the connection, not the process — run
+    46409905630 at tip `3cbfe0b` answered `1 failed, 187 passed, 2 deselected in 606.87 s`, dying on
+    four `POST /api/v1/search` in `test_read_token_covers_the_search_side_and_asks_401_first`, with
+    the witness the harness was built to read: **`server process: ALIVE pid=1704 poll=None
+    rss=11544kB`**, disk 47 %/78 G free in every 20 s sample, no OOM/segfault/seccomp line in the
+    kernel's words. A live server whose socket is gone is a keep-alive race, and the numbers on both
+    ends are identical: hyper closes an idle HTTP/1 keep-alive connection on a **hardcoded 5 s**
+    interval, and httpx's pool keeps a pooled connection for `keepalive_expiry = 5.0 s`. The client
+    checks expiry, picks the pooled connection, then writes — and the server's FIN landing inside
+    that window eats the request: the write goes into a socket the peer has finished, and the answer
+    is `Server disconnected without sending a response` with no audit line, because the server never
+    saw the request. A 4-vCPU runner deschedules the client between those two calls, which is why
+    it lands there and not on a 20-core box (measured here: 0 failures in 400 pooled
+    four-request bursts = 1,600 requests, and 0 at spacings 2.0/4.8/5.0/5.1/5.2/5.5/8.0/12.0 s).
+
+    Pooling zero connections closes the window on any load: a request can only be written on a
+    connection it opened itself. The cost is a loopback connect per request, and every HTTP answer
+    the suite reads is untouched.
+    """
+    work = tmp_path_factory.mktemp("integ-keepalive")
+    (work / "index").mkdir()
+    (work / "empty").mkdir()
+    app = LiveApp(_cfg(work / "index", (work / "empty",)),
+                  config_dir=str(work / "config"),
+                  env_extra={"DIGUP_SERVER_TOKEN": "s3cret"})
+    app.start()
+    try:
+        # The shape, read off the client's own pool: pooling is what the race needs.
+        pool = app.client._transport._pool                       # httpcore's sync pool
+        assert pool._max_keepalive_connections == NO_KEEP_ALIVE_REUSE, (
+            f"the suite's client pools {pool._max_keepalive_connections} keep-alive connections; "
+            "hyper's HTTP/1 idle close (hardcoded 5 s) against httpx's 5.0 s `keepalive_expiry` is "
+            "the suite's CI death — `support.NO_KEEP_ALIVE_REUSE` is the pin")
+        # The burst the release chain died on, 60 times: the naked 401, the read key's answer, a
+        # wrong key, and the key WITHOUT its `Bearer ` scheme. No request may lose its socket.
+        for _ in range(60):
+            codes = [app.client.post("/api/v1/search", json={"q": "dog", "limit": 1},
+                                     headers=headers).status_code
+                     for headers in ({}, {"Authorization": "Bearer s3cret"},
+                                      {"Authorization": "Bearer wrong"},
+                                      {"Authorization": "s3cret"})]
+            assert codes[0] == 401 and codes[2:] == [401, 401], codes
+            assert codes[1] in (200, 503), codes                        # the warming 503 is honest
+        assert app.proc.poll() is None, "the API died on a burst of four searches"
+    finally:
+        rc = app.stop()
+    assert rc in (-15, 143), f"the graceful stop answered rc={rc}"

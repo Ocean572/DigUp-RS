@@ -32,6 +32,14 @@ from engine import EngineConfig
 # it for a host run. The engine binary stays DIGUP_BIN (conftest's own knob).
 SERVER_BIN_ENV = "DIGUP_SERVER_BIN"
 
+# The suite's client pools NO keep-alive connections: 0. The why is the CI-race comment in
+# `LiveApp.start` — hyper's HTTP/1 idle close and httpx's `keepalive_expiry` are both 5 s, and a
+# request written onto a pooled connection the server just finished is the suite's CI death with
+# the server process ALIVE. The pin
+# `test_integrations.test_the_suite_client_never_reuses_a_keep_alive_connection` reads this
+# constant off the client's own pool, so a future "optimization" that re-enables pooling is loud.
+NO_KEEP_ALIVE_REUSE = 0
+
 
 def _free_port() -> int:
     s = socket.socket()
@@ -47,12 +55,19 @@ class DeadServerError(RuntimeError):
 
 
 class _LiveClient(httpx.Client):
-    """The plain client with the same lesson baked in for MID-RUN deaths: a connection
-    the server closes without an answer (`Server disconnected without sending a response`)
-    is the server process dying between requests, and on a runner that traceback names
-    nothing. The server's own log tail AND its process verdict ride the exception, in the
-    SAME exception type the suite's transports raise (a pin that expects a transport
-    error keeps its type; every HTTP answer — 200/401/403/503 — rides untouched)."""
+    """The plain client with the same lesson baked in for MID-RUN transport failures: the
+    connection the server owns died, and on a runner that traceback names nothing. The server's
+    own log tail AND its process verdict ride the exception, in the SAME exception type the
+    suite's transports raise (a pin that expects a transport error keeps its type; every HTTP
+    answer — 200/401/403/503 — rides untouched).
+
+    The verdict is the point, because the family is TWO families and the witness separated them
+    (rust-release 46409905630, tip `3cbfe0b`, suite `1 failed, 187 passed, 2 deselected in
+    606.87 s`, dying in `test_read_token_covers_the_search_side_and_asks_401_first`):
+    `DEAD pid=… SIGKILL/SIGSEGV/SIGABRT/exit 101` is the process death, and
+    **`ALIVE pid=… poll=None rss=11544kB` is the connection dying on a live server** — which is
+    what the release chain's runs answer. The live-server shape is the keep-alive race pinned in
+    `LiveApp.start` below."""
 
     def __init__(self, *args, tail_fn=None, state_fn=None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -116,7 +131,22 @@ class LiveApp:
         self.proc = subprocess.Popen([binary], env=self._env(),
                                      stdout=log, stderr=subprocess.STDOUT)
         self.log = log
+        # `NO_KEEP_ALIVE_REUSE` is the CI-race fix, measured on the release chain. hyper closes an
+        # idle HTTP/1 keep-alive connection on a hardcoded 5 s interval, and httpx's pool keeps a
+        # pooled connection for `keepalive_expiry = 5.0 s` — the SAME number at both ends, so which
+        # side wins is a coin flip that lands roughly once a suite run: the server's FIN arrives
+        # while the client has already chosen that pooled connection for its next request, the
+        # request is written into a socket the peer has finished, and the answer is
+        # `Server disconnected without sending a response` with the server **ALIVE** — the release
+        # chain's failure of 2026-11-30 (run 46409905630, tip `3cbfe0b`,
+        # `1 failed, 187 passed, 2 deselected in 606.87 s`, dying on a burst of four
+        # `POST /api/v1/search` in `test_read_token_covers_the_search_side_and_asks_401_first`,
+        # witness `server process: ALIVE pid=1704 poll=None rss=11544kB`, disk 47 %/78 G free, no
+        # kernel OOM/segfault line). With reuse disabled a request can only be written on a
+        # connection it opened, so the window does not exist: the loopback connect is a fraction of
+        # a millisecond and every HTTP answer the suite reads is untouched.
         self.client = _LiveClient(base_url=f"http://127.0.0.1:{self.port}", timeout=10.0,
+                                  limits=httpx.Limits(max_keepalive_connections=NO_KEEP_ALIVE_REUSE),
                                   tail_fn=self.tail, state_fn=self.state)
         deadline = time.monotonic() + self.ready_timeout
         while time.monotonic() < deadline:

@@ -44,7 +44,7 @@ import httpx
 import pytest
 
 from conftest import _cfg, _cli_index
-from support import LiveApp
+from support import LiveApp, NO_KEEP_ALIVE_REUSE
 
 # The fixture-measured face rows (measured 2026-11-22, ai-ubuntu-computer, w600k_mbf, merge
 # 0.5 — the numbers the engine's gate numerics make reproducible on any platform).
@@ -68,6 +68,10 @@ class Faces:
         self.client = httpx.Client(
             base_url=f"http://127.0.0.1:{app.port}",
             timeout=httpx.Timeout(900.0, connect=10.0),
+            # No pooled keep-alive: the scan→poll rhythm idles this connection far past hyper's
+            # 5 s close, and a request written onto a connection the server has finished is the
+            # suite's CI death (the measurement is in `support.LiveApp.start`).
+            limits=httpx.Limits(max_keepalive_connections=NO_KEEP_ALIVE_REUSE),
         )
 
     def close(self) -> None:
