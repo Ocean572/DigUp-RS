@@ -47,8 +47,20 @@ use_mirror() {
 }
 
 codename() {
-  if command -v dpkg-vendor >/dev/null 2>&1; then dpkg-vendor --derivesFrom ubuntu --query codename; return; fi
-  . /etc/os-release >/dev/null 2>&1 && printf '%s\n' "${VERSION_CODENAME:-}"
+  # Only /etc/os-release. The first draft asked dpkg-vendor (`--derivesFrom`), which is not an option it
+  # has: the bare containers never reached it (no dpkg-vendor installed) so the vendor steps looked
+  # fine, and the runner HOSTS (which ship dpkg-dev) answered `dpkg-vendor: error: unknown option
+  # '--derivesFrom'` and the step died with exit 2 in `ci.yml`'s shell job and `server.yml`'s corpus
+  # step. os-release carries VERSION_CODENAME on every Ubuntu image, and it needs no package at all.
+  local id="" codename=""
+  if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    id="$(. /etc/os-release >/dev/null 2>&1; printf '%s' "${ID:-}")"
+    codename="$(. /etc/os-release >/dev/null 2>&1; printf '%s' "${VERSION_CODENAME:-}")"
+  fi
+  [ "$id" = ubuntu ] || { echo "ci-apt: not an Ubuntu image (ID=${id:-unknown}) — this script's mirrors are Ubuntu's" >&2; return 2; }
+  [ -n "$codename" ] || { echo "ci-apt: /etc/os-release has no VERSION_CODENAME" >&2; return 2; }
+  printf '%s\n' "$codename"
 }
 
 update_with_retries() {
