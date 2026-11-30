@@ -5530,3 +5530,45 @@ an ancestor of the tip; `Cargo.toml`, `tauri.conf.json`, `pyproject.toml` and `C
 delete `v0.9.2` (GitHub deletes its release with it), re-tag, re-publish, then the Rust-release chain
 and Packages with `ref` + `inputs.ref` = `v0.9.2`. No installed copy points at the old tag: the feeds
 were only ever advanced to 0.9.1.
+
+
+## 2026-11-30 — the apt legs walk mirrors (and the host/container seam), v0.9.2 re-cut at the green tip
+
+**Four gate runs, four named causes.** `cacfeef`'s `server.yml` (46424299860) printed
+`attempt 1/2/3 failed` and died: the retry convention works and the mirror is the problem — 4 attempts
+30 s apart is 90 s, and the runners' path to Canonical was down for MINUTES (three runs; both
+`connection timed out` and `Connection failed [IP: 91.189.91.83 80]`). `2607055` added
+`server/ci/ci-apt.sh`, which walks mirrors: Canonical, then **`azure.archive.ubuntu.com`** (Microsoft's
+mirror for Azure VMs, which a hosted runner reaches by construction), then `us.archive.ubuntu.com`,
+4 attempts each; root in a container, `sudo` on a runner host; only the mirror changes (apt verifies the
+`Release` signatures); total blackout ends the step loudly. That run split cleanly: every CONTAINER arm
+went green (`ci.yml` `engine` success, `server.yml`'s vendor step `ci-apt: done on the configured
+mirror`, suite image built) and both runner-HOST steps died in seconds with
+`dpkg-vendor: error: unknown option '--derivesFrom'`, exit 2 — the codename lookup. Bare `ubuntu:22.04`
+has no `dpkg-vendor`, so the `command -v` guard hid the broken option there; hosted Ubuntu hosts ship
+`dpkg-dev`, so it fired. `9ead35d` reads `/etc/os-release` only.
+
+**Measured on ai-ubuntu-computer** by blackholing mirrors (`docker run --add-host <mirror>:127.0.0.1`):
+`ubuntu:22.04` (jammy, no `dpkg-vendor`) → `done on http://azure.archive.ubuntu.com/ubuntu`, rc=0; the
+full builder list → rc=0 with `cmake meson ninja yasm python3 git curl` present and all four pockets on
+the mirror; the HOST shape in `ubuntu:24.04` (noble, `dpkg-dev` installed so **`dpkg-vendor` present at
+`/usr/bin/dpkg-vendor`**, plus a passwordless-sudo user) → root arm rc=0 installing `ca-certificates
+20260816ubuntu0.24.04.2` from the Azure mirror, non-root arm rc=0 installing
+`ffmpeg 7:6.1.1-3ubuntu5`; total blackout → rc=1 with `ci-apt: no mirror served …`. The blackhole
+harness also caught a first-draft bug: `${base%%/*}` on `http://azure.archive.ubuntu.com/ubuntu` is
+`http:`, which wrote `deb http://http/ jammy-security` — apt answered `Could not resolve 'http'`.
+
+**Gates at the re-cut tip `9ead35d`:** `ci.yml` 46453043029 — `engine` and `shell` **success**;
+`server.yml` 46453044376 — `server` **success**, contract suite **189 passed / 0 failed / 0 skipped,
+2 deselected in 531.60 s**, `publish` following it.
+
+**v0.9.2 re-cut (user's decision, recorded because re-cutting is user-driven).** The old tag
+(`110f245`, peel `3cbfe0b`) carries the pre-fix test harness, and its release chain died on the
+keep-alive race TWICE (`1 failed, 187 passed, 2 deselected in 606.87 s`, witness
+`server process: ALIVE pid=1704 poll=None rss=11544kB`, attempts 1 and 2 of run 46409905630) with the
+tiles + publish skipped — a rerun of a suite that carries an unfixed harness is a coin flip, not a fix.
+Deleting the tag deletes the release GitHub attached to it (it carried no assets), so the chain is:
+delete tag → re-tag at the green tip → re-publish → Rust release → Packages. **New tag: object
+`80af67f`, peel `9ead35d`** (the tip holds the stamp commit `3cbfe0b` and the harness fix `b56f5e6`;
+`Cargo.toml`, `tauri.conf.json`, `pyproject.toml`, `Cargo.lock` all read 0.9.2 there). Nothing
+installed pointed at the old tag: the feeds advanced only to 0.9.1.
