@@ -143,7 +143,7 @@ jobs:
           docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
             bash -c 'set -eux; \
               retry() { tries=0; until "$@"; do tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1; \
-                echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; } \
+                echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; }; \
               retry apt-get update -q; \
               retry env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
                 ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
@@ -510,7 +510,7 @@ jobs:
           docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
             bash -c 'set -eux; \
               retry() { tries=0; until "$@"; do tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1; \
-                echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; } \
+                echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; }; \
               retry apt-get update -q; \
               retry env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
                 ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
