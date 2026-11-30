@@ -5642,3 +5642,15 @@ index/search/eval proof, the compose validation, and the runtime image boot/answ
 **Recorded, not shipped:** `README.md` advertises `brew install ocean572/tap/digup`, which is not
 installable from this fork (no tap repo, no `HOMEBREW_TAP_TOKEN`); the cure is repository setup, and the
 root README is engine-scope, so this is recorded rather than edited.
+
+**Closing the last open step (measured 2026-11-30T21:26Z).** `server.yml` run **46500566956** at the
+records tip `f2acee1` closed **fully green**: `server` **success** (contract suite 189 passed / 0 failed /
+0 skipped, 2 deselected in 551.10 s) and `publish` **success** — the job ran 20:16:25Z → 21:26:12Z,
+**69 m 47 s**, which is the CUDA flavor's normal cost (the previous success, tip `63b109a`, was 65 m 33 s).
+Verified by digest, not by job summary: ghcr `ocean572/digup-server` now serves
+`latest` = `sha256:a6b4c0f8…` and `latest-cuda` = `sha256:03682076…`, both pushed by this run. The two
+runs whose `publish` read `cancelled` (`9ead35d`, `9ff0abd`) were **not** red gates: `server.yml`'s
+concurrency is `cancel-in-progress: true` per ref, and a ~65–70 min publish is superseded by any newer
+push — every `:latest` in that chain (`cb2ed1d6…` → `83255422…` → `a6b4c0f8…`) came from a green `server`
+job. The round's release work is complete on every front: v0.9.1 and v0.9.2 each carry 12 assets, the
+six update feeds read 0.9.2 with every URL 200, and both CI gates run green from a fixed harness.
