@@ -48,22 +48,24 @@ class DeadServerError(RuntimeError):
 
 class _LiveClient(httpx.Client):
     """The plain client with the same lesson baked in for MID-RUN deaths: a connection
-    the server closes without an answer (`Server disconnected without sending a
-    response`) is the server process dying between requests, and on a runner that
-    traceback names nothing. The server's own log tail rides the exception, in the
+    the server closes without an answer (`Server disconnected without sending a response`)
+    is the server process dying between requests, and on a runner that traceback names
+    nothing. The server's own log tail AND its process verdict ride the exception, in the
     SAME exception type the suite's transports raise (a pin that expects a transport
     error keeps its type; every HTTP answer — 200/401/403/503 — rides untouched)."""
 
-    def __init__(self, *args, tail_fn=None, **kwargs) -> None:
+    def __init__(self, *args, tail_fn=None, state_fn=None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._tail_fn = tail_fn
+        self._state_fn = state_fn
 
     def send(self, request, **kwargs):
         try:
             return super().send(request, **kwargs)
         except (httpx.RemoteProtocolError, httpx.ConnectError) as exc:
             tail = self._tail_fn() if self._tail_fn is not None else "(no log)"
-            raise type(exc)(f"{exc}\nserver log tail:\n{tail}") from exc
+            state = self._state_fn() if self._state_fn is not None else "(no process state)"
+            raise type(exc)(f"{exc}\nserver log tail:\n{tail}\nserver process: {state}") from exc
 
 
 class LiveApp:
@@ -115,7 +117,7 @@ class LiveApp:
                                      stdout=log, stderr=subprocess.STDOUT)
         self.log = log
         self.client = _LiveClient(base_url=f"http://127.0.0.1:{self.port}", timeout=10.0,
-                                  tail_fn=self.tail)
+                                  tail_fn=self.tail, state_fn=self.state)
         deadline = time.monotonic() + self.ready_timeout
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
@@ -155,6 +157,28 @@ class LiveApp:
     def restart(self) -> "LiveApp":
         self.start()
         return self
+
+    def state(self) -> str:
+        """The process's own verdict, for the exception text: `poll()` names the signal that
+        ended it (-9 SIGKILL = an OOM kill, -11 SIGSEGV, -6 SIGABRT = the abort inside a print,
+        101 = a Rust panic that got as far as printing), and a live process reports its RSS.
+        The CI lesson is that a death whose signal is never reported costs a week to name."""
+        if self.proc is None:
+            return "no process (the fixture stopped it)"
+        rc = self.proc.poll()
+        if rc is None:
+            rss = ""
+            try:
+                with open(f"/proc/{self.proc.pid}/status", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith("VmRSS:"):
+                            rss = f" rss={line.split()[1]}kB"
+                            break
+            except OSError:
+                pass
+            return f"ALIVE pid={self.proc.pid} poll=None{rss}"
+        return (f"DEAD pid={self.proc.pid} "
+                f"{signal.Signals(-rc).name if rc < 0 else f'exit {rc}'}")
 
     def tail(self, chars: int = 1200) -> str:
         # Only a regular file is readable as a log: `/dev/full` answers an endless run of
