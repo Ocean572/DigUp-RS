@@ -5369,3 +5369,53 @@ raw update artifacts attached verbatim, and `updates/*.json` verified on raw mai
 **Open, recorded in the spec (not shipped):** the app has no OCR download affordance yet (the
 weights arrive by CLI; a Settings row is a UI round); OCR coverage down-weighting measured on real
 indexes; the page-render size question, with the yield curve as its input.
+
+
+## 2026-11-30 — the v0.9.1 / v0.9.2 release chains: CI numbers, and the Packages dispatch laws
+
+**v0.9.1 chain (tag object `2aaf60a`, peel `48b3ea9`).** `ci.yml` run 46376628371: success (the
+differential vector-load peak pin ran green on the runner). `server.yml` run 46376628438: the
+`server` job answered **188 passed / 0 failed / 0 skipped, 2 deselected in 640.47 s**, `publish`
+success; its witness read `df -h / /home/runner` at **47 % used / 78 G free in every 20 s sample**
+from suite start to suite end, `free -m` 14,809 MB available, and the kernel's words carried no
+`out of memory` / `killed process` / `oom-kill` / `segfault` / `seccomp` line.
+`rust-release.yml` run 46387770388: Gates, Contract suite, all four payload jobs and
+`Publish a tagged release` **success**; the release carries
+`digup-0.9.1-linux-x86_64.tar.gz`, `digup-0.9.1-linux-aarch64.tar.gz`,
+`digup-0.9.1-macos-universal.tar.gz`, `digup-0.9.1-win-x64.zip`, and the Homebrew cask moved to
+`version "0.9.1"`.
+
+**v0.9.2 chain (tag object `110f245`, peel `3cbfe0b`, the stamp commit).** `ci.yml` run
+46391586006: success. `server.yml` run 46391585908: `server` (contract suite) **success**,
+`publish` **success**. `rust-release.yml` run 46409905630 runs the gates + payload tiles for the
+tag; its numbers land in the release record with the app artifacts below.
+
+**The Packages dispatch is an INPUT, not the run's ref (three runs measured).** The build jobs
+check out `ref: ${{ inputs.ref }}` (default `main`) and `Update feeds (tag)` is
+`if: startsWith(inputs.ref,'v')` with `needs: [linux, windows, macos]`.
+* `gh workflow run packages.yml --ref v0.9.1` (run 46394165397) set only the git ref:
+  `inputs.ref` stayed `main`, the log says `Bundling DigUp_0.9.2_amd64.AppImage` inside a run
+  labelled `v0.9.1`, and feeds skipped on its `if`.
+* `gh workflow run packages.yml -f ref=v0.9.1` (run 46403760360) reached the input (its
+  `head_sha` is main's tip because the run's git ref defaulted to `main`).
+* The REST dispatch `{"ref":"v0.9.1","inputs":{"ref":"v0.9.1"}}` (run 46409458468) is the shape
+  that carries both: `head_sha 48b3ea9` (the tag), `HEAD is now at 48b3ea9`,
+  `Compiling digup-cli v0.9.1`, `Bundling DigUp_0.9.1_amd64.AppImage`. **The run object exposes no
+  `inputs` key** — `inputs: null` from the API is not evidence about a dispatch; the linux job's
+  `Compiling digup-cli v<version>` / `Bundling DigUp_<version>_…` lines are.
+
+**A `skipped` feeds job means either cause; check the build jobs first.** In runs 46403760360 and
+46409458468 `macos` ended **cancelled with zero steps, no runner, no started timestamp** — the
+hosted-runner acquisition failure GitHub documented through November 2026 ("The job was not
+acquired by Runner of type hosted even after multiple attempts", "Due to capacity constraints, jobs
+targeting macOS arm64 runners may experience longer queue times"; queued jobs are cancelled at
+~15–30 min and `timeout-minutes` does not count queue time). `feeds` then answers `skipped`
+because a `needs` job is not successful — the condition was satisfied in 46409458468, where
+`linux` and `windows` built the 0.9.1 artifacts (`linux-check` on ubuntu:22.04, ubuntu:24.04 and
+debian:12 all success). The cure is re-dispatch with the macOS jobs serialized (the plan's cap is
+5 concurrent macOS jobs), not a workflow edit.
+
+**Open at the time of writing:** `v0.9.1`'s release carries the four payload tiles only — its
+`DigUp_0.9.1_*` app artifacts and the six `updates/*.json` feeds need one Packages run whose
+`macos` job acquires a runner; the feeds on `main` are at 0.9.0, so installed copies are not yet
+pointed at 0.9.1/0.9.2.
