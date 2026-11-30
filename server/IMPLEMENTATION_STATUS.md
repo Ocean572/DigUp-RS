@@ -5157,3 +5157,41 @@ strip of the per-answer `cover_media`, bar-law bundle pins); vitest 84/84; vite 
 clippy plain + faces 0; fmt clean; shell cargo check + argv pins 2/2 (the faces flags ride
 the saved argv into every restart). API.md: the `person`/`under`/`ext` rows with the pool
 semantics, the cover-card law, the unload sweep, the bar law.
+
+## 2026-11-29 — v0.9.1 released: the nine merges since v0.9.0 (stamps at once)
+
+**What the release carries** (everything merged to `main` after the v0.9.0 tag at `2a8c4a9`):
+
+* **The portable store + the gated walk** (PR #11, `feature/index-portability`): schema v7 with
+  the path-keyed bucket (an index opens on a machine whose roots moved — the rows are read by
+  path, not by device/inode), the faces home moved to the path key (a store beside the cards is
+  never servable), the folder walk's `estimate` ceiling (`DIGUP_SERVER_ESTIMATE_TIMEOUT_S`) and the
+  8-trigger counters the walk reads (no 11 s scans at 3M rows).
+* **Cover cards + the person-POOLED search + the bar law** (rounds eleven+twelve, on the same
+  branch): pre-rendered zero-render cover cards through the narrow faces-cover exception, `person`
+  pooling the search inside the engine (pool = candidates AND the z-statistics; the #178 `under:`
+  scope is proven a different field), the People dropdown as the only extra control on both search
+  bars, and the retired `name_only`/`under`/`ext` controls pinned out of the bundle.
+* **Find-like-this** (PR #12): `--like <path>` answers pictures like a reference, the image-path
+  relay, and the #194 z law (a like-query's deviation computes over the pool the reference seeds).
+* **The legacy-encoding sniff** (PR #13, issue #169): `encoding_rs` reads GBK/Big5/Shift-JIS text
+  files the UTF-8 read garbled.
+* **`.typ` joins the code language table** (PR #15, issue #127).
+* **Skip-a-Folder for code + the big look's highlights** (PR #17, issues #129 + #99):
+  `set_code_skipped`, the code twin of `set_skipped`, and highlighted hits in the big look.
+* **The decode-robustness shapes** (PR #18, issues #182 + #171): tiled TIFFs decode, the size
+  preflight refuses by name, encrypted Office files fail and the queue moves on.
+* **The staged-tree fixture gate** (PR #19): `scripts/gate-staged.sh` + the `.gitignore` fixture
+  patterns + the audit leg — test fixtures and vendor binaries never enter the pushed tree.
+
+**Stamps, one commit, all at once** (the v0.9.0 lesson, AGENTS.md "Release procedure" #1):
+`Cargo.toml [workspace.package]` (the crates + the payload/app stamp, `Cargo.lock` with it),
+`server/pyproject.toml`, `shell/src-tauri/tauri.conf.json` (the string the updater compares).
+
+**Gates at the stamped tip.** `ci.yml` run 46182897660 and `server.yml` run 46182897589 green at
+`7dfa525` — the contract suite answered **187 passed / 0 failed / 0 skipped** in 498.56 s on the
+runner (0-skip gate, corpus clip present, model-pin drift guard, the compose shapes validated).
+⑨ `cross_engine_index_build` measured green on ai-ubuntu-computer in this round (models present,
+`DIGUP_DEVICE=cpu DIGUP_THREADS=8`: 2 passed, 1 skipped with the reason printed —
+`DIGUP_DECODE_FIXTURES` unset, the F-E seam's own note — in 274.56 s; the ffmpeg seam named
+8.0.1 against the 4.4.2 the pinned events ride, and its counted drop matched on both sides).
