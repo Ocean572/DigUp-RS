@@ -1548,17 +1548,101 @@ mod tests {
             .expect("the kernel's high-water mark")
     }
 
+    /// Run one of the peak children (the `--ignored` halves below) on the fixture the parent
+    /// built, and read the two kilobyte counts it reports.
+    #[cfg(target_os = "linux")]
+    fn peak_child(test: &str, dir: &std::path::Path) -> (usize, usize) {
+        use std::io::BufRead;
+
+        let mut child = std::process::Command::new(
+            std::env::current_exe().expect("the test binary, re-run as the child"),
+        )
+        .args(["--ignored", "--exact", test, "--nocapture"])
+        .env("DIGUP_PEAK_DB", dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the peak child starts");
+        let reader = std::io::BufReader::new(child.stdout.take().expect("the child's stdout"));
+        let (mut before, mut peak) = (None, None);
+        for line in reader.lines() {
+            let line = line.expect("a line of the child's report");
+            if let Some(tail) = line.strip_prefix("BEFORE ") {
+                before = Some(tail.parse::<usize>().expect("a kilobyte count"));
+            }
+            if let Some(tail) = line.strip_prefix("PEAK ") {
+                peak = Some(tail.parse::<usize>().expect("a kilobyte count"));
+            }
+        }
+        let status = child.wait().expect("the child finished");
+        assert!(status.success(), "{test} exited cleanly");
+        (
+            before.expect("the child reported its base"),
+            peak.expect("the child reported its peak"),
+        )
+    }
+
+    /// The staged shape the pin is about, as its own child: every row is read into owned
+    /// memory (the 1,536-byte blob, the two ids, the modality and kind strings, with `Vec`
+    /// doubling on the way up) and held while the matrix is loaded — `audit-base`'s loader,
+    /// reproduced so the two shapes can be measured in ONE environment.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by the_vector_load_peaks_at_the_matrix as the staged-shape child"]
+    fn stages_every_vector_row_before_the_matrix() {
+        let dir = std::env::var("DIGUP_PEAK_DB").expect("the index folder to load");
+        println!("BEFORE {}", peak_kilobytes());
+        let store =
+            IndexStore::open(std::path::Path::new(&dir), crate::MAIN_FILE).expect("an index");
+        let mut staged: Vec<(i64, i64, Vec<u8>, String, String)> = Vec::new();
+        store
+            .db
+            .query(
+                "SELECT s.id, s.file, s.modality, s.vec, s.kind \
+                 FROM segments s WHERE s.vec IS NOT NULL ORDER BY s.id",
+                [],
+                |row| {
+                    staged.push((
+                        row.int(1),
+                        row.int(0),
+                        row.blob(3).unwrap_or_default(),
+                        row.text(2).unwrap_or_default(),
+                        row.text(4).unwrap_or_default(),
+                    ));
+                    Ok(())
+                },
+            )
+            .expect("the rows are read");
+        let rows = staged.len();
+        // Keep the staged rows alive to the peak: a compiler that dropped them would measure
+        // the streamed shape and report it as the staged one.
+        std::hint::black_box(&staged);
+        let searcher = Searcher::new(&store, true).expect("the load runs");
+        std::hint::black_box(&staged);
+        println!("STAGED {rows} ROWS {}", searcher.vector_count());
+        println!("PEAK {}", peak_kilobytes());
+    }
+
     /// The load's peak, measured in a process whose only work is the load: 8,192 segments of
     /// real 1,536-byte float16 vectors is a 12.6 MB matrix, and the window must cost the
     /// matrix plus a few MB of reader, not twice that. The shape at `audit-base` staged every
     /// row first (`Vec<VectorRow>`: the blob, three Strings and the fields per row, with `Vec`
     /// doubling on the way up), which is the searcher daemon's boot cost on top of a matrix
     /// that is already the index's size — on the 3M-segment class of indexes, hundreds of MB.
+    ///
+    /// The pin is the DIFFERENCE between the two shapes, both measured in the same
+    /// environment on the same fixture, with a coarse absolute ceiling beside it. An absolute
+    /// floor alone is not a runner-grade pin (measured 2026-11-30, ci.yml run 46367111707):
+    /// the streamed child cost 36,916 kB on the GitHub runner against the 36,864 kB floor
+    /// measured on ai-ubuntu-computer — 52 kB over, and the same shape on this box the same
+    /// day measured **36,460 kB**, 404 kB under the floor it had been passing by 3.6 MB. The
+    /// floor is box state, not code: the vectors are read through the 1 GiB mmap so touching
+    /// the file's pages lands in RSS (page-cache state), and kernels report RSS in coarser
+    /// steps with transparent huge pages. The staging cost is heap allocation, which no
+    /// page-cache warmth removes, so the difference is the stable fact.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_vector_load_peaks_at_the_matrix() {
-        use std::io::BufRead;
-
         let rows: usize = 8_192;
         let tmp = tempfile::tempdir().expect("a temp folder");
         let store = IndexStore::open(tmp.path(), crate::MAIN_FILE).expect("an index");
@@ -1594,56 +1678,57 @@ mod tests {
             .expect("the fixture is built");
         drop(store);
 
-        let mut child = std::process::Command::new(
-            std::env::current_exe().expect("the test binary, re-run as the loader"),
-        )
-        .args([
-            "--ignored",
-            "--exact",
+        // Streamed first: the child that runs second sees the file's pages already in the page
+        // cache, and that favor belongs to the staged shape, so the margin below is the
+        // conservative direction.
+        let (streamed_base, streamed_peak) = peak_child(
             "searcher::tests::loads_the_vectors_of_the_index_it_is_given",
-            "--nocapture",
-        ])
-        .env("DIGUP_PEAK_DB", tmp.path())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("the loader child starts");
-        let reader = std::io::BufReader::new(child.stdout.take().expect("the child's stdout"));
-        let (mut before, mut peak) = (None, None);
-        for line in reader.lines() {
-            let line = line.expect("a line of the child's report");
-            if let Some(tail) = line.strip_prefix("BEFORE ") {
-                before = Some(tail.parse::<usize>().expect("a kilobyte count"));
-            }
-            if let Some(tail) = line.strip_prefix("PEAK ") {
-                peak = Some(tail.parse::<usize>().expect("a kilobyte count"));
-            }
-        }
-        let status = child.wait().expect("the child finished");
-        let (before, peak) = (
-            before.expect("the child reported its base"),
-            peak.expect("the child reported its peak"),
+            tmp.path(),
         );
-        assert!(status.success(), "the loader child exited cleanly");
+        let (staged_base, staged_peak) = peak_child(
+            "searcher::tests::stages_every_vector_row_before_the_matrix",
+            tmp.path(),
+        );
+        let streamed = streamed_peak.saturating_sub(streamed_base);
+        let staged = staged_peak.saturating_sub(staged_base);
 
-        let matrix = rows * 768 * 2; // float16 halves; scored as float32
-                                     // The window's own floor is TWO matrix sizes: the vectors are read through the
-                                     // 1 GiB mmap (`db::MMAP_SIZE`), so touching the file's pages costs a second copy of
-                                     // the blobs, and SQLite's pages and the allocator add 12 MB on top. Measured on this
-                                     // box with this fixture and the same child shape: the streamed load costs 33,208 kB
-                                     // above the child's 4,296 kB base; the shape at `audit-base`, which staged every row
-                                     // (`Vec<VectorRow>`: the 1,536-byte blob, three Strings, and `Vec` doubling on the way
-                                     // up) before writing the matrix, costs 46,712 kB — 13,504 kB for 8,192 rows, 1.7 kB
-                                     // each, exactly the staged row's footprint. The pin is the difference.
-        let floor = matrix / 1024 * 2 + (12 << 10);
-        let grew = peak.saturating_sub(before);
+        // The staged row's footprint: 1,536 bytes of blob, two i64s, two Strings, and the `Vec`
+        // doubling on the way up. Measured with this fixture: 50,256 kB staged against 36,460 kB
+        // streamed = 13,796 kB for 8,192 rows, 1.68 kB per row. The gate asks for 1 kB per row,
+        // so a regression to the staged shape is caught and box-to-box noise (the 52 kB named
+        // above) is not.
+        let per_row_kb: usize = 1;
         assert!(
-            grew <= floor,
-            "loading {rows} vectors cost {grew} kB on top of the child's {before} kB base; the \
-             matrix is {} kB and the window's floor (file pages through the mmap, SQLite's \
-             pages, the allocator) is {floor} kB — the rows were staged beside the matrix, \
-             where the engine copies each blob straight into it (Searcher.swift:74)",
+            staged >= streamed + rows * per_row_kb,
+            "staged {staged} kB above its {staged_base} kB base against streamed {streamed} kB \
+             above {streamed_base} kB: the difference is {} kB for {rows} rows, under the {} kB/row \
+             the staged row's footprint must cost — the streamed load is not measurably cheaper \
+             than staging every row",
+            staged - streamed,
+            per_row_kb
+        );
+
+        // The coarse ceiling beside it: the window's own floor is TWO matrix sizes (the
+        // vectors are read through the 1 GiB mmap, `db::MMAP_SIZE`, so touching the file's
+        // pages costs a second copy of the blobs), plus the reader, SQLite's pages and the
+        // allocator — 12 MB measured on this box, 16 MB as the ceiling so a runner's page-cache
+        // state is not a red build. A regression that stages rows is caught by the pin above;
+        // this one catches a load that loses the matrix entirely.
+        let matrix = rows * 768 * 2; // float16 halves; scored as float32
+        let ceiling = matrix / 1024 * 2 + (16 << 10);
+        assert!(
+            streamed <= ceiling,
+            "loading {rows} vectors cost {streamed} kB on top of the child's {streamed_base} kB \
+             base; the matrix is {} kB and the window's ceiling (file pages through the mmap, \
+             SQLite's pages, the allocator) is {ceiling} kB",
             matrix / 1024
+        );
+        // A measurement pin carries its numbers: the gate line is what a red box is compared to.
+        println!(
+            "vector-load peak gate: streamed {streamed} kB (base {streamed_base}), staged \
+             {staged} kB (base {staged_base}), difference {} kB = {} kB/row, ceiling {ceiling} kB",
+            staged - streamed,
+            (staged - streamed) / rows
         );
     }
 }
