@@ -142,13 +142,10 @@ jobs:
           mkdir -p Vendor .ci-vendor
           docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
             bash -c 'set -eux; \
-              retry() { tries=0; until "$@"; do tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1; \
-                echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; }; \
-              retry apt-get update -q; \
-              retry env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-                ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
-                cmake ninja-build meson nasm pkg-config file zlib1g-dev libcurl4-openssl-dev \
-                libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata yasm; \
+              bash ./server/ci/ci-apt.sh ca-certificates curl git gnupg xz-utils unzip python3 \
+                binutils build-essential cmake ninja-build meson nasm pkg-config file zlib1g-dev \
+                libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev \
+                tzdata yasm; \
               ./scripts/fetch-vendor.sh; \
               rm -f Vendor/llama-build/CMakeCache.txt; \
               tries=0; until ./scripts/build-ffmpeg.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
@@ -203,19 +200,9 @@ jobs:
       # libx264 + the mp4 muxer and passes the probe.
       - name: Corpus (pinned photos are in git; the videos, clip, and manifest checks run here)
         run: |
-          # Same bounded retry as the vendor step: the Ubuntu mirrors time out from runners
-          # (measured 2026-11-30, run 46418740521 — every address on archive.ubuntu.com:80 and
-          # security.ubuntu.com:80 timed out), and this apt leg installs the ffmpeg the clip needs.
-          tries=0
-          until sudo apt-get update -q; do
-            tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1
-            echo "apt-get update: attempt $tries failed; retrying in 30 s"; sleep 30
-          done
-          tries=0
-          until sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ffmpeg; do
-            tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1
-            echo "apt-get install ffmpeg: attempt $tries failed; retrying in 30 s"; sleep 30
-          done
+          # The ffmpeg the corpus clip needs, through the shared CI apt leg (mirrors + retry):
+          # server/ci/ci-apt.sh picks sudo when it is not root, which is the case on the runner host.
+          bash server/ci/ci-apt.sh ffmpeg
           server/tests/corpus/build.sh
 
       # The clip is the suite's video fixture; a runner whose ffmpeg lacks libx264 silently
@@ -509,13 +496,10 @@ jobs:
           mkdir -p Vendor .ci-vendor
           docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
             bash -c 'set -eux; \
-              retry() { tries=0; until "$@"; do tries=$((tries+1)); [ "$tries" -ge 4 ] && exit 1; \
-                echo "attempt $tries failed: $1 $2; retrying in 30 s"; sleep 30; done; }; \
-              retry apt-get update -q; \
-              retry env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-                ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
-                cmake ninja-build meson nasm pkg-config file zlib1g-dev libcurl4-openssl-dev \
-                libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata yasm; \
+              bash ./server/ci/ci-apt.sh ca-certificates curl git gnupg xz-utils unzip python3 \
+                binutils build-essential cmake ninja-build meson nasm pkg-config file zlib1g-dev \
+                libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev \
+                tzdata yasm; \
               ./scripts/fetch-vendor.sh; \
               rm -f Vendor/llama-build/CMakeCache.txt; \
               tries=0; until ./scripts/build-ffmpeg.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
