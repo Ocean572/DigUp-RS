@@ -5382,8 +5382,9 @@ from suite start to suite end, `free -m` 14,809 MB available, and the kernel's w
 `rust-release.yml` run 46387770388: Gates, Contract suite, all four payload jobs and
 `Publish a tagged release` **success**; the release carries
 `digup-0.9.1-linux-x86_64.tar.gz`, `digup-0.9.1-linux-aarch64.tar.gz`,
-`digup-0.9.1-macos-universal.tar.gz`, `digup-0.9.1-win-x64.zip`, and the Homebrew cask moved to
-`version "0.9.1"`.
+`digup-0.9.1-macos-universal.tar.gz`, `digup-0.9.1-win-x64.zip`. (An earlier draft of this entry said
+the Homebrew formula moved to 0.9.1: **it did not** — see the correction under "the formula step is
+inert on this fork".)
 
 **v0.9.2 chain (tag object `110f245`, peel `3cbfe0b`, the stamp commit).** `ci.yml` run
 46391586006: success. `server.yml` run 46391585908: `server` (contract suite) **success**,
@@ -5484,7 +5485,7 @@ macOS jobs serialized behind the linux/windows builds), the three `linux-check` 
 release verbatim, so v0.9.1 now carries **12 assets**: the four payload tiles
 (`digup-0.9.1-{linux-x86_64,linux-aarch64,macos-universal,win-x64}`), `DigUp_0.9.1_amd64.AppImage`
 +`.sig`, `DigUp_0.9.1_x64-setup.exe` +`.sig`, `DigUp_0.9.1_amd64.deb`,
-`DigUp_0.9.1_universal.app.tar.gz` +`.sig`, `DigUp_0.9.1_universal.dmg`. The Homebrew cask is at 0.9.1.
+`DigUp_0.9.1_universal.app.tar.gz` +`.sig`, `DigUp_0.9.1_universal.dmg`.
 
 **Feeds, read from raw `main`: all six keys at 0.9.1, every URL they name answers 200** —
 `windows-x86_64` → the setup, `linux-x86_64` → the AppImage, `macos-aarch64` / `macos-x86_64` /
@@ -5572,3 +5573,36 @@ delete tag → re-tag at the green tip → re-publish → Rust release → Packa
 `80af67f`, peel `9ead35d`** (the tip holds the stamp commit `3cbfe0b` and the harness fix `b56f5e6`;
 `Cargo.toml`, `tauri.conf.json`, `pyproject.toml`, `Cargo.lock` all read 0.9.2 there). Nothing
 installed pointed at the old tag: the feeds advanced only to 0.9.1.
+
+
+## 2026-11-30 — v0.9.2's tiles are out (attempt 2 green), and a correction: the Homebrew step is INERT on this fork
+
+**The re-cut chain closed green on its second attempt** (`rust-release.yml` run 46461110891, tag object
+`80af67f`, peel `9ead35d`): `Gates` **success**, `Contract suite` **success — 189 passed / 0 failed /
+0 skipped, 2 deselected in 406.15 s**, `Payload (linux-x86_64)`, `Payload (linux-aarch64)`,
+`Payload (windows-x86_64)` **success**, `Payload (macos-universal)` **cancelled on attempt 1** (null
+`startedAt`, null `runnerName`, zero steps — the hosted-macOS acquisition failure, third sighting this
+month) and **success on attempt 2**, `Publish a tagged release` **success**. The release carries the
+four tiles: `digup-0.9.2-{linux-x86_64,linux-aarch64,macos-universal,win-x64}`. Attempt 2 was queued
+with the REST shape (`POST …/rerun-failed-jobs` → 201, `run_attempt` → 2); `gh run rerun`'s flag for it
+is `--failed` — `--rerun-failed` is not a flag.
+
+**Correction, measured in the logs of BOTH publishes (v0.9.1's and v0.9.2's):** the Homebrew formula did
+not move to 0.9.1, and did not move to 0.9.2. The step's env carries an empty `TAP_TOKEN`, its own guard
+fires, and the job prints
+
+```
+no HOMEBREW_TAP_TOKEN secret — the formula step is inert; brew needs the tap repo + token
+```
+
+then exits 0 — which is why the step reads "success" in both runs. `github.com/ocean572/homebrew-tap`
+answers **404** from the API and from raw (the formula path `Formula/digup.rb` is where the step writes
+it), so `README.md`'s `brew install ocean572/tap/digup` line is not installable from this fork today.
+The cure is repository setup, not code: create the tap repo and set the `HOMEBREW_TAP_TOKEN` secret, and
+the next publish writes the formula (the step's own diff check prints "Formula/digup.rb already at
+<version>" when it matches). The 2026-11-29 v0.9.1 entry above is corrected to say so, and the "The
+Homebrew cask is at 0.9.1" sentence is removed.
+
+**Packages for v0.9.2** is dispatched with the verified REST shape (`ref` + `inputs.ref` = `v0.9.2`, run
+46486614426), serialized behind the release chain's macOS job as the acquisition failure of November
+2026 requires.
