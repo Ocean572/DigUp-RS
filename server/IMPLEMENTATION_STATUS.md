@@ -4987,9 +4987,10 @@ release box + the repo's Actions secrets — losing either ends self-updates.
 
 Suite truth on the tag commit: contract suite green BOTH shapes measured — Server runs
 answered `1 failed, 174 passed` twice, the Rust-release suite answered `0 failed, 0 skipped`;
-`test_security.py` admin_only POST /index is timing-racy (uvicorn death lands inside/outside
-the request window) — a real flake, open with the feature session, disclosed in the release
-notes. The suite-exit PIPESTATUS fixes (`4c34a08`, `da20195`) make a red suite report red.
+the `test_security.py` admin_only `POST /index` loss was NOT a test flake — it is the server's
+print path dying on a failed log write, diagnosed and fixed in `crates/server/src/say.rs`
+(2026-11-30, see the crash section). The suite-exit PIPESTATUS fixes (`4c34a08`, `da20195`)
+make a red suite report red.
 
 CI fixes proven this release: feeds flat-scan (`2a8c4a9`: upload-artifact v7 preserves paths
 for multi-line globs — flatten before the flat scan), feeds-onto-main `TAG` env under
@@ -5195,3 +5196,64 @@ runner (0-skip gate, corpus clip present, model-pin drift guard, the compose sha
 `DIGUP_DEVICE=cpu DIGUP_THREADS=8`: 2 passed, 1 skipped with the reason printed —
 `DIGUP_DECODE_FIXTURES` unset, the F-E seam's own note — in 274.56 s; the ffmpeg seam named
 8.0.1 against the 4.4.2 the pinned events ride, and its counted drop matched on both sides).
+
+## 2026-11-30 — the admin-key `POST /index` crash: the mechanism, the fix, and the CI witness
+
+**The signature** (ten red `server.yml` runs across the last releases):
+`httpx.RemoteProtocolError: Server disconnected without sending a response`, the fixture's
+`server.log` tail ending at the request BEFORE the one that dies, **no shutdown line, no panic
+line**, and the local box never reproducing it. Losing fixtures:
+`test_the_map_protects_the_real_api_end_to_end` (dies on `GET /api/v1/media/deadbeefcafe/preview`
+with a read token) and
+`test_an_admin_only_deployment_leaves_search_open_to_the_shared_clients` (dies on `POST /api/v1/index`
+with the admin bearer — the request that answers 202).
+
+**The mechanism is the server's print path.** `println!` panics when the write fails (a full
+filesystem, a closed pipe); the panic message is written to the same unwritable stream, so
+printing panics *during the panic* and the runtime aborts **inside the print**: no shutdown line,
+no panic line, and the pending request is answered by a socket closed without a response.
+Measured on ai-ubuntu-computer: the shipping binary with `stdout=/dev/full` — the ENOSPC shape
+that needs no privileges and no filesystem to fill, present in the contract container — **dies at
+boot with exit 101**, a Rust panic. The CI-only part: a fixture's `server.log` lives in its
+config dir under pytest's basetemp, and `server.yml` runs the suite with the container's root
+layer (the runner's smallest disk) as that basetemp — while the probe, which pinned basetemp on
+a host bind, answered 187/0/0 and 0 deaths in 24 fixture shapes.
+
+**Not an OOM, measured:** the probe's suite job recorded container memory peak **993 MB** with
+cgroup `memory.max = max` (no limit), server RSS ~11 MB; the container's `ulimit -a` is
+unlimited (`-f` file size, `-v` memory, `-u` processes; `-s` stack 16 MB); docker 28.0.4,
+cgroup v2, runner kernel `7.0.0-1018-aws`, 4 vCPU, 15.7 GB RAM.
+
+**The fix — `crates/server/src/say.rs`** (uvicorn's `logging` rule, ported): format the whole
+line first, so a failed write cannot leave half a line; then write it and **drop the error**.
+`say!`/`say_err!` are defined at the crate root before the module list and take exactly the
+arguments `println!`/`eprintln!` took, so every print in `crates/server` — the audit line, the
+uvicorn echo, the stop trail, the prewarm and token-map warnings — goes through the path that
+cannot kill the process. `JobLog::append` already swallowed its write failures, so this closes
+the last self-inflicted death; nothing about the answers changes, and a deployment's log is
+`docker logs`.
+
+**The pin:** `test_a_full_log_stream_costs_a_line_and_never_the_api` boots the real binary with
+`log_target="/dev/full"` and runs the whole API — health, search, the admin `POST /index` (202),
+the media preview (404), estimate, jobs, the process alive, and the SIGTERM stop still ending on
+the signal. `LiveApp` gained `log_target`; `tail()` refuses non-regular files, because reading
+`/dev/full` is an endless run of zero bytes.
+
+**Gates on ai-ubuntu-computer (v0.9.1 crash fix).** `cargo test -p digup-server` 34 passed / 0
+failed; `cargo fmt --all --check` rc=0; `cargo clippy --workspace --all-targets -- -D warnings`
+rc=0. The freshly built `digup-server` with `stdout=/dev/full`: status 200, search 200, index
+no-key 401, **index admin 202**, preview 404, jobs 200, estimate 200, status 200, process
+**ALIVE**, SIGTERM stop **143** (128+SIGTERM, the measured graceful shape) — the same shape that
+killed the pre-fix binary at boot with 101. `tests/test_security.py tests/test_integrations.py`
+in the contract container on the new image: **25 passed / 0 failed / 0 skipped in 14.49 s** (24 +
+the pin). The full contract suite on a fresh `/index` in CI's new shape (TMPDIR on the host
+bind, logs kept): **188 passed / 0 failed / 0 skipped in 329.00 s** — the 187 that were there
+plus the new pin, 2 deselected (`speed --model`, the `slow` marker).
+
+**The CI witness (the law a log pytest deletes cannot teach).** `server.yml`'s contract step now
+sets `TMPDIR=/host-tmp` on a `chmod 777` host bind — every fixture's **full** `server.log`
+survives `docker run --rm` and is dumped (8 lines each) when the suite is red; `df -h / /home/runner`
+is sampled every 20 s, the start/end disk states are printed, and the runner's kernel lines
+matching `out of memory|killed process|oom-kill` are printed, naming the *other* silent death.
+The dispatch-only crash probe (`01aa177`, PR #22) is retired with it: the mechanism is named, and
+the gate now carries the instrumentation the probe was built to provide.

@@ -117,7 +117,7 @@ pub fn read_tokens_from_env() -> Vec<(String, String)> {
                 entry[at + 1..].trim().to_string(),
             ),
             _ => {
-                eprintln!("DIGUP_SERVER_READ_TOKENS: entry '{entry}' is not a 'name:token' pair — skipped");
+                say_err!("DIGUP_SERVER_READ_TOKENS: entry '{entry}' is not a 'name:token' pair — skipped");
                 continue;
             }
         };

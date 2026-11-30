@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -68,7 +69,8 @@ class _LiveClient(httpx.Client):
 class LiveApp:
     def __init__(self, cfg: EngineConfig, *, config_dir: str | None = None,
                  env_extra: dict[str, str | None] | None = None,
-                 ready_timeout: float = 120.0):
+                 ready_timeout: float = 120.0,
+                 log_target: str | None = None):
         self.cfg = cfg
         self.own_config = config_dir is None
         self.config_dir = config_dir if not self.own_config else tempfile.mkdtemp(
@@ -81,7 +83,11 @@ class LiveApp:
         self.env_extra = dict(env_extra or {})
         self.ready_timeout = ready_timeout
         self.port = _free_port()
-        self.log_path = os.path.join(self.config_dir, "server.log")
+        # `log_target` is the file stdout+stderr go to: `<config>/server.log` is the
+        # suite's own default, and `/dev/full` is the resilience shape — a stream whose
+        # every write answers ENOSPC, the runner's full disk without the runner's disk.
+        self.log_target = log_target or os.path.join(self.config_dir, "server.log")
+        self.log_path = self.log_target
         self.proc: subprocess.Popen | None = None
         self.client: httpx.Client | None = None
 
@@ -104,7 +110,7 @@ class LiveApp:
 
     def start(self) -> "LiveApp":
         binary = os.environ.get(SERVER_BIN_ENV, "digup-server")
-        log = open(self.log_path, "ab")
+        log = open(self.log_target, "ab")
         self.proc = subprocess.Popen([binary], env=self._env(),
                                      stdout=log, stderr=subprocess.STDOUT)
         self.log = log
@@ -151,7 +157,13 @@ class LiveApp:
         return self
 
     def tail(self, chars: int = 1200) -> str:
+        # Only a regular file is readable as a log: `/dev/full` answers an endless run of
+        # zero bytes, and a log target that is a device/FIFO/pipe is not a log to read.
         try:
+            # S_IFMT is a function in some Pythons and a mask in others; the mask literal
+            # is what every version agrees on.
+            if (os.stat(self.log_path).st_mode & 0o170000) != stat.S_IFREG:
+                return f"(log target {self.log_path} is not a regular file)"
             with open(self.log_path, "rb") as fh:
                 return fh.read()[-chars:].decode("utf-8", "replace")
         except OSError:

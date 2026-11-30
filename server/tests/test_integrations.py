@@ -360,3 +360,48 @@ def test_the_map_protects_the_real_api_end_to_end(corpus, index, tmp_path_factor
                       headers={"Authorization": "Bearer adm"}).status_code == 200
         assert c.post("/api/v1/estimate", json={}).status_code == 401
         assert c.get("/api/v1/jobs", headers={"Authorization": "Bearer tokA"}).status_code == 200
+
+
+def test_a_full_log_stream_costs_a_line_and_never_the_api(tmp_path_factory):
+    """The runner's full disk, as a fixture: `/dev/full`, where every write answers ENOSPC.
+
+    The contract suite's CI deaths were this class: `httpx.RemoteProtocolError: Server
+    disconnected without sending a response`, the server's own log tail ending at the PREVIOUS
+    request, no shutdown line, no panic line, memory with room and no container limit. The
+    mechanism is the print path: `println!` PANICS on a failed write, the panic message needs
+    the same unwritable stream, so the runtime aborts inside the print — silently, because the
+    message describing the abort cannot be written either. The server's log is its own
+    bookkeeping (`docker logs`), not a contract the API dies for: uvicorn's `logging` swallows
+    a stream failure and keeps answering, and `crates/server/src/say.rs` is the port's same
+    rule. This fixture makes the whole API run with its log stream failing every write.
+    """
+    work = tmp_path_factory.mktemp("integ-full-stdout")
+    (work / "index").mkdir()
+    (work / "empty").mkdir()
+    app = LiveApp(_cfg(work / "index", (work / "empty",)),
+                  config_dir=str(work / "config"),
+                  env_extra={"DIGUP_SERVER_READ_TOKENS": "nc-a:tokA",
+                             "DIGUP_SERVER_ADMIN_TOKEN": "adm"},
+                  log_target="/dev/full")
+    app.start()                                # the boot banner prints here, and fails
+    try:
+        c = app.client
+        assert c.get("/api/v1/health").status_code == 200
+        assert c.post("/api/v1/search", json={"q": "dog", "limit": 1},
+                      headers={"Authorization": "Bearer tokA"}).status_code in (200, 503)
+        # The two requests the runner killed the API on: the admin writer start, and a media
+        # preview with a read token. Both print their audit line, on the stream that fails.
+        assert c.post("/api/v1/index", json={},
+                      headers={"Authorization": "Bearer adm"}).status_code == 202
+        assert c.get("/api/v1/media/deadbeefcafe/preview",
+                      headers={"Authorization": "Bearer tokA"}).status_code == 404
+        assert c.post("/api/v1/estimate", json={},
+                      headers={"Authorization": "Bearer adm"}).status_code == 200
+        assert c.get("/api/v1/jobs",
+                      headers={"Authorization": "Bearer tokA"}).status_code == 200
+        assert app.proc.poll() is None, "the API died on a failed log write"
+    finally:
+        rc = app.stop()
+    # The stop trail prints too (Shutting down / shutdown complete / finished server process),
+    # every write failing: the measured graceful stop is still the honest death on the signal.
+    assert rc in (-15, 143), f"the stop under a full log stream answered rc={rc}"

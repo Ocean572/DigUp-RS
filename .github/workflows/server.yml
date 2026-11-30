@@ -213,20 +213,54 @@ jobs:
       - name: Contract tests (every test runs — skips are red in CI)
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/index"
+          mkdir -p "$RUNNER_TEMP/index" "$RUNNER_TEMP/suite-tmp"
+          chmod 777 "$RUNNER_TEMP/index" "$RUNNER_TEMP/suite-tmp"
+          # Scratch on the WORK disk, not the container's root layer, for two measured reasons
+          # (run 2026-11-30, `2 failed, 185 passed` with `Server disconnected without sending a
+          # response`): (1) `docker run --rm` deletes the container, and pytest's basetemp lives
+          # inside it — every fixture's server.log (the crash's only witness) goes with it, so CI
+          # ever saw a 1200-char tail read at exception time; (2) the container's root layer is
+          # the runner's `/`, the smallest disk in the picture, and the suite's temp indexes fill
+          # it — a full filesystem fails the server's log writes, which is a death (the API's
+          # print path is the subject of `crates/server/src/say.rs`). TMPDIR moves pytest's
+          # basetemp, so every fixture's config folder and log SURVIVES the run and can be dumped.
+          ( while :; do
+              date -u +'== %H:%M:%S'
+              df -h / /home/runner 2>/dev/null
+              sleep 20
+            done ) > "$RUNNER_TEMP/disk.log" 2>&1 &
+          sampler=$!
+          echo "== disk at suite start =="; df -h / /home/runner
           # tini is the image's ENTRYPOINT (the ParentWatch rule: the test process must be a
           # child, not PID 1), so the pytest command is given in full — args alone would
           # replace the CMD and the container would try to exec `-rs`.
-          docker run --rm \
+          docker run --rm -e TMPDIR=/host-tmp \
             -v "$PWD/server/tests/corpus/media:/corpus:ro" \
             -v "$PWD/server/tests/corpus:/corpus-root:ro" \
             -v "$RUNNER_TEMP/models:/models:ro" \
             -v "$RUNNER_TEMP/index:/index" \
+            -v "$RUNNER_TEMP/suite-tmp:/host-tmp" \
             digup-server-test:ci /srv/server/.venv/bin/pytest -rs 2>&1 | tee "$RUNNER_TEMP/suite.log"
+          rc=${PIPESTATUS[0]}
+          kill "$sampler" 2>/dev/null
           # `| tee` masks pytest's exit code — the pipeline answers tee's zero. Run #68
           # (2026-11-25) logged `3 failed, 167 passed` on a job that REPORTED success:
           # pytest's own code must be read off PIPESTATUS, and a red suite exits red.
-          rc=${PIPESTATUS[0]}
+          echo "== disk at suite end =="; df -h / /home/runner
+          echo "== disk trajectory (20 s samples) =="; tail -40 "$RUNNER_TEMP/disk.log"
+          echo "== kernel OOM lines (the other silent death: a killed process leaves no log) =="
+          sudo dmesg 2>/dev/null | grep -iE "out of memory|killed process|oom-kill" | tail -15 || echo "(no kernel access)"
+          if [ "$rc" -ne 0 ]; then
+            # The crash's witness: every fixture's FULL server.log, the config folders the run
+            # left on the work disk. A tail ending at the PREVIOUS request with no shutdown line
+            # and no panic line is a death by signal, not a shutdown — the log says which.
+            echo "== every server.log the suite wrote =="
+            find "$RUNNER_TEMP/suite-tmp" -name server.log -print0 2>/dev/null | sort -z |
+              while IFS= read -r -d '' f; do
+                echo "--- $f"
+                tail -8 "$f"
+              done
+          fi
           if grep -qE '^(SKIPPED|tests/.*SKIPPED)' "$RUNNER_TEMP/suite.log"; then
             echo "::error::a test SKIPPED in CI — the suite self-skipping is a green-by-construction lie"
             grep -E 'SKIPPED' "$RUNNER_TEMP/suite.log" | head -20

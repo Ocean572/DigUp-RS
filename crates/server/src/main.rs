@@ -38,6 +38,17 @@
 // as the seam the Python suite owns, not as live code).
 #![allow(dead_code)]
 
+/// The server's own prints (say.rs): the arguments `println!`/`eprintln!` took, on the print
+/// path that cannot kill the process — a log line whose write fails costs the line, not the
+/// API. Defined at the crate root BEFORE the module list, so every module sees them.
+macro_rules! say {
+    ($($arg:tt)*) => { $crate::say::line(::std::format_args!($($arg)*)) };
+}
+
+macro_rules! say_err {
+    ($($arg:tt)*) => { $crate::say::err_line(::std::format_args!($($arg)*)) };
+}
+
 mod cli;
 mod config;
 mod faces;
@@ -47,6 +58,7 @@ mod media;
 mod openapi;
 mod protocol;
 mod rlock;
+mod say;
 mod security;
 mod service;
 mod slots;
@@ -242,7 +254,7 @@ impl App {
                 match &error {
                     service::CallError::Exited(_)
                     | service::CallError::Refused(_)
-                    | service::CallError::Timeout(_) => eprintln!("prewarm: {error}"),
+                    | service::CallError::Timeout(_) => say_err!("prewarm: {error}"),
                     _ => return Err(format!("prewarm: {error}")),
                 }
             }
@@ -342,7 +354,7 @@ impl App {
             // through the lifespan (same class as the job-log folder above) - and
             // scope_for is called from request paths too, where an uncaught OSError
             // is Starlette's plain 500.
-            eprintln!("target {name}: {}: {error}", cfg.index.display());
+            say_err!("target {name}: {}: {error}", cfg.index.display());
             ApiError::Internal
         })?;
         let service = Arc::new(SearchService::new(cfg.clone()));
@@ -351,11 +363,11 @@ impl App {
             match &error {
                 service::CallError::Exited(_)
                 | service::CallError::Refused(_)
-                | service::CallError::Timeout(_) => eprintln!("prewarm({name}): {error}"),
+                | service::CallError::Timeout(_) => say_err!("prewarm({name}): {error}"),
                 // api.py:413-416 catches the same three: a CLIError from a target's
                 // searcher spawn is an uncaught exception - 500 on a request path.
                 _ => {
-                    eprintln!("prewarm({name}): {error}");
+                    say_err!("prewarm({name}): {error}");
                     return Err(ApiError::Internal);
                 }
             }
@@ -1144,7 +1156,7 @@ fn hhmmss() -> String {
 /// request, naming the principal the bearer gate accepted and — when the
 /// gate resolved one — the target it addressed.
 fn audit_line(method: &str, path: &str, status: u16, principal: &str, target: Option<&str>) {
-    println!(
+    say!(
         "{ts} {method} {path} -> {status} principal={principal}{target}",
         ts = hhmmss(),
         target = target.map(|t| format!(" target={t}")).unwrap_or_default(),
@@ -1932,7 +1944,7 @@ async fn index(State(app): State<Shared>, Extension(ctx): Extension<Ctx>, body: 
                 // The job id mint failed (uuid4 has no fallback, jobs.py:99):
                 // an uncaught OSError on POST /index — the plain 500 (F-11).
                 jobs::StartError::Random(why) => {
-                    eprintln!("job id: {why}");
+                    say_err!("job id: {why}");
                     ApiError::Internal
                 }
             })
@@ -2196,7 +2208,7 @@ async fn faces_consent_post(
     match faces::write_consent(&consent, &record) {
         Ok(()) => Json(json!({"ok": true, "consented": true, "record": record})).into_response(),
         Err(why) => {
-            eprintln!("faces consent: {why}");
+            say_err!("faces consent: {why}");
             ApiError::Internal.into_response()
         }
     }
@@ -2215,7 +2227,7 @@ async fn faces_consent_delete(
             Json(json!({"ok": true, "consented": false, "removed": removed})).into_response()
         }
         Err(why) => {
-            eprintln!("faces consent: {why}");
+            say_err!("faces consent: {why}");
             ApiError::Internal.into_response()
         }
     }
@@ -3546,7 +3558,7 @@ async fn shutdown_signal(signal: Arc<AtomicI32>) {
         // axum's `with_graceful_shutdown` needs `Future<Output = ()>`: the signal
         // number travels through the shared cell to main, which re-raises it there.
         signal.store(sig, Ordering::SeqCst);
-        println!("INFO: Shutting down");
+        say!("INFO: Shutting down");
     }
     #[cfg(windows)]
     {
@@ -3556,7 +3568,7 @@ async fn shutdown_signal(signal: Arc<AtomicI32>) {
         // unix shell statuses, and Windows has no signal to re-raise.
         let _ = tokio::signal::ctrl_c().await;
         signal.store(0, Ordering::SeqCst);
-        println!("INFO: Shutting down");
+        say!("INFO: Shutting down");
     }
 }
 
@@ -3591,12 +3603,12 @@ async fn main() -> ExitCode {
         // the DIGUP_SERVER_INDEX KeyError, the knob ValueErrors): the boot dies,
         // exit 1 - the uvicorn lifespan shape the port already uses at App::new.
         Err(why) => {
-            eprintln!("Application startup failed. Exiting: {why}");
+            say_err!("Application startup failed. Exiting: {why}");
             return ExitCode::FAILURE;
         }
     };
-    println!("INFO: Started server process [{}]", std::process::id());
-    println!("INFO: Waiting for application startup.");
+    say!("INFO: Started server process [{}]", std::process::id());
+    say!("INFO: Waiting for application startup.");
     // The lifespan + the config-time build (registry, minted keys, the UI
     // mount check): startup dies loudly on a malformed target, a corrupt
     // keys file, or a UI folder without index.html — a config error is an
@@ -3604,20 +3616,20 @@ async fn main() -> ExitCode {
     let app: Shared = match App::new(cfg) {
         Ok(app) => app,
         Err(why) => {
-            eprintln!("Application startup failed. Exiting: {why}");
+            say_err!("Application startup failed. Exiting: {why}");
             return ExitCode::FAILURE;
         }
     };
-    println!("INFO: Application startup complete.");
+    say!("INFO: Application startup complete.");
     let addr = format!("{}:{}", app.cfg.host, app.cfg.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
         Err(error) => {
-            eprintln!("cannot bind {addr}: {error}");
+            say_err!("cannot bind {addr}: {error}");
             return ExitCode::FAILURE;
         }
     };
-    println!("INFO: Uvicorn running on http://{addr} (Press CTRL+C to quit)");
+    say!("INFO: Uvicorn running on http://{addr} (Press CTRL+C to quit)");
     // GET/HEAD/POST per path exactly as FastAPI declares them; every
     // method-mismatch lands on `api_method_fallback` (the measured 404-vs-
     // 405 shapes), and unmatched paths on `fallback` (the UI mount). The
@@ -3689,12 +3701,12 @@ async fn main() -> ExitCode {
     // The lifespan shutdown: runners first (a running job records
     // *interrupted* with its partial counts — the honest state the stop
     // gate reads), then the searcher trees, main target then app scopes.
-    println!("INFO: Waiting for application shutdown.");
+    say!("INFO: Waiting for application shutdown.");
     app.shutdown();
-    println!("INFO: Application shutdown complete.");
-    println!("INFO: Finished server process [{}]", std::process::id());
+    say!("INFO: Application shutdown complete.");
+    say!("INFO: Finished server process [{}]", std::process::id());
     if let Err(error) = served {
-        eprintln!("server: {error}");
+        say_err!("server: {error}");
         return ExitCode::FAILURE;
     }
     // The measured graceful stop: `docker stop` with the compose 90 s grace
