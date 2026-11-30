@@ -5472,3 +5472,61 @@ this race, which skipped the payload tiles and the publish step — so the v0.9.
 that run's failed jobs rerun green (the tag carries the pre-fix harness, so a rerun is the
 mechanism's own coin flip, not a code fix). The harness fix lands on `main` and every suite run from
 here has the window closed.
+
+
+## 2026-11-30 — v0.9.1 chain closed (feeds green on all six keys), and the CI shell traps that cost three red runs
+
+**v0.9.1 is complete on every front of the release procedure.** Packages run **46417049794** was
+dispatched with the REST shape (`ref` + `inputs.ref` = `v0.9.1`) and finished **fully green**: `linux`,
+`windows`, **`macos`** (the hosted-runner acquisition failure cleared on the re-dispatch, with the
+macOS jobs serialized behind the linux/windows builds), the three `linux-check` legs
+(ubuntu:22.04, ubuntu:24.04, debian:12) and `Update feeds (tag)`. Its artifacts are attached to the
+release verbatim, so v0.9.1 now carries **12 assets**: the four payload tiles
+(`digup-0.9.1-{linux-x86_64,linux-aarch64,macos-universal,win-x64}`), `DigUp_0.9.1_amd64.AppImage`
++`.sig`, `DigUp_0.9.1_x64-setup.exe` +`.sig`, `DigUp_0.9.1_amd64.deb`,
+`DigUp_0.9.1_universal.app.tar.gz` +`.sig`, `DigUp_0.9.1_universal.dmg`. The Homebrew cask is at 0.9.1.
+
+**Feeds, read from raw `main`: all six keys at 0.9.1, every URL they name answers 200** —
+`windows-x86_64` → the setup, `linux-x86_64` → the AppImage, `macos-aarch64` / `macos-x86_64` /
+`macos-universal` → the universal tarball, `latest` → all of them. The Linux + Windows keys are my
+commit `24ee34b`; the macOS keys and `latest`'s macos rows are the workflow's own bot commit
+`138fb4f "update feeds: v0.9.1"`. Both release pages' bodies were rewritten to state the named
+keep-alive mechanism in place of "intermittent, instrumented".
+
+**The CI fixes, and the three red runs that measured them.**
+1. `server.yml` 46418740521: `server` job **success** — the contract suite is green on the runner with
+   the harness pooling nothing — and `publish` **failure** on its vendor step, whose cause is the
+   runner's network: every address on `archive.ubuntu.com` / `security.ubuntu.com` timed out on :80,
+   `apt-get update` ignored all four `InRelease`s, the install answered "has no installation
+   candidate", exit 100. The `apt-get` legs were the only network calls the gate left unwrapped, so
+   they now ride the repo's bounded-retry convention (4 attempts, 30 s apart): `ce54036`.
+2. `ce54036`'s own run (46422381889): `server` red in 22 s. My comment inside the quoted
+   `bash -c '…'` string contained an apostrophe (`46418740521's`), which opens a shell quote, swallows
+   the `#`s and runs the comment text as commands — `line 2: Could: command not found`, then the host
+   ran `apt-get` (`Could not open lock file /var/lib/apt/lists/lock … Permission denied`), then
+   `syntax error near unexpected token 'retry'`. Prose moved to the YAML comment above the step:
+   `cd15f1c`.
+3. `cd15f1c`'s run (46423322861): red in 28 s, `bash: -c: line 4: syntax error near unexpected token
+   'retry'`. Inside a quoted string a `\` + newline is a line continuation for the INNER bash, so
+   `done; } \` joined the function's `}` with the next command (`} retry apt-get update -q`) —
+   an unterminated compound. Terminated with `}; ` at `cacfeef`.
+
+**The gate for that class** is `/tmp/opencode/fa-release/check-workflow-shell.py`: every step's `run:`
+block through `bash -n`, and every `bash -c` ARGUMENT through `bash -n` as well, extracted with
+`shlex.split(…, posix=True)` over the whole block. The outer parse catches neither trap (both red runs
+had a valid outer script and valid YAML). All four workflows: 0 parse failures, and the two apt legs
+were then executed at runtime with the exact inner string and an `apt-get` shim on `PATH` — rc=0 with
+each leg running once and no sleep on the healthy path, rc=1 at the 4th attempt when a leg never
+succeeds.
+
+**v0.9.2, re-cut (user's decision, recorded because re-cutting is user-driven).** Its first tag
+(object `110f245`, peel `3cbfe0b`) carries the pre-fix test harness, so its release-chain suite died on
+the keep-alive race TWICE — `1 failed, 187 passed, 2 deselected in 606.87 s`, witness
+`server process: ALIVE pid=1704 poll=None rss=11544kB` (run 46409905630, attempts 1 and 2) — and the
+payload tiles + publish were skipped both times, leaving nothing installable on that release. The
+harness fix `b56f5e6` is on `main` and contains everything 0.9.2 ships (the stamp commit `3cbfe0b` is
+an ancestor of the tip; `Cargo.toml`, `tauri.conf.json`, `pyproject.toml` and `Cargo.lock` all read
+0.9.2 at `cacfeef`), so the tag moves to `cacfeef` once that tip's `server.yml` suite is green:
+delete `v0.9.2` (GitHub deletes its release with it), re-tag, re-publish, then the Rust-release chain
+and Packages with `ref` + `inputs.ref` = `v0.9.2`. No installed copy points at the old tag: the feeds
+were only ever advanced to 0.9.1.
