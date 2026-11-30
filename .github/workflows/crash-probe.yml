@@ -1,0 +1,257 @@
+name: Crash probe (diagnostic, dispatch-only)
+#
+# WHY THIS EXISTS: at the v0.9.1 tips the contract suite answers `2 failed, 185 passed` on the
+# runner and `187 passed / 0 failed / 0 skipped` on the dev box. Two fixtures —
+# test_the_map_protects_the_real_api_end_to_end and
+# test_an_admin_only_deployment_leaves_search_open_to_the_shared_clients — die with
+# `httpx.RemoteProtocolError: Server disconnected without sending a response.` and the server's
+# own log tail ending at the PREVIOUS request: the API process is gone before it answers the
+# request it is given. Nothing local reproduces it (the two files pass ×3 locally, the full
+# suite passes, the fixture shapes pass in a loop under a 4 CPU / 4 GB cap). So the probe runs
+# WHERE IT FIRES and names the death:
+#
+#   * `server/tests/crash_probe.py` replays the two fixtures' request sequences and, after
+#     EVERY request, prints the server's VmRSS and poll() — a negative poll is the signal
+#     (-9 SIGKILL, -11 SIGSEGV, -6 SIGABRT), which names the mechanism without a core dump;
+#   * `server/tests/crash_probe_sampler.sh` copies every fixture's server.log + job log out of
+#     pytest's basetemp every second (pytest deletes them at session end — that is why the
+#     suite log only ever shows a 1200-char tail) and samples the cgroup memory + process table
+#     on the same tick.
+#
+# Dispatch-only: nothing on main triggers this, and it commits nothing. It is the crash's
+# microscope, not a gate.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: fixture-shape rounds per probe pass
+        default: "12"
+        required: false
+  # GitHub registers a workflow only from the DEFAULT branch, so the registration lives here and
+  # the RUN happens on the probe branch: `gh workflow run crash-probe.yml --ref
+  # feature/crash-probe`. Dispatch-only — no push/PR trigger, so nothing normal pays for it.
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    name: Fixture shapes + loop probe (runner resources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor
+          key: server-vendor-linux-${{ hashFiles('scripts/fetch-vendor.sh', 'scripts/build-ffmpeg.sh', 'scripts/build-llama.sh', 'scripts/package-linux.sh') }}
+
+      - name: Vendored libraries, ffmpeg, llama.cpp (the builder's own base image, cached)
+        run: |
+          mkdir -p Vendor .ci-vendor
+          docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
+            bash -c 'set -eux; \
+              apt-get update -q; \
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+                ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
+                cmake ninja-build meson nasm pkg-config file zlib1g-dev libcurl4-openssl-dev \
+                libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata yasm; \
+              ./scripts/fetch-vendor.sh; \
+              rm -f Vendor/llama-build/CMakeCache.txt; \
+              tries=0; until ./scripts/build-ffmpeg.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
+                echo "build-ffmpeg: attempt $tries failed; retrying in 30 s"; sleep 30; done; \
+              tries=0; until ./scripts/build-llama.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
+                echo "build-llama: attempt $tries failed; retrying in 30 s"; sleep 30; done'
+          cp -a Vendor/. .ci-vendor/
+
+      - name: Model files, pinned by crates/runtime/src/models.rs
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          rev=bfcd298762cc34d0357ece5ebdd31791a3a374d8
+          base=https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/$rev
+          curl -fsSL -o "$RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" \
+            "$base/embeddinggemma-2-Q8_0.gguf"
+          curl -fsSL -o "$RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" \
+            "$base/mmproj-embeddinggemma-2-Q8_0.gguf"
+          echo "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135  $RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" > "$RUNNER_TEMP/pins.txt"
+          echo "c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f  $RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" >> "$RUNNER_TEMP/pins.txt"
+          dl() { curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/models/$2" "$1"; echo "$3  $RUNNER_TEMP/models/$2" >> "$RUNNER_TEMP/pins.txt"; }
+          dl https://huggingface.co/fal/AuraFace-v1/resolve/main/scrfd_10g_bnkps.onnx scrfd_10g_bnkps.onnx 5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91
+          dl https://huggingface.co/immich-app/buffalo_s/resolve/main/recognition/model.onnx w600k_mbf.onnx 9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f
+          dl https://huggingface.co/immich-app/buffalo_l/resolve/main/recognition/model.onnx w600k_r50.onnx 4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_18.onnx adaface_ir_18.onnx 6b6a35772fb636cdd4fa86520c1a259d0c41472a76f70f802b351837a00d9870
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_50.onnx adaface_ir_50.onnx 9c0ae385d7362323c92d218de598d32e52a9130b78faac6a8a924091aca62c0b
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_101.onnx adaface_ir_101.onnx f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e
+          sha256sum -c "$RUNNER_TEMP/pins.txt"
+
+      - name: Corpus (ffmpeg for the synthetic clip; manifest checks run here)
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ffmpeg
+          server/tests/corpus/build.sh
+          test -f server/tests/corpus/media/clips/scenes.mp4
+
+      - name: Build the test image
+        run: docker build --target server-test-rust -f server/docker/Dockerfile -t digup-server-test:ci .
+
+      - name: Runner facts (kernel, cpus, limits, seccomp, memory)
+        run: |
+          uname -a
+          echo "runner nproc=$(nproc)"; free -m
+          ulimit -a
+          docker info --format 'docker {{.ServerVersion}} cgroup={{.CgroupVersion}} mempercontainer=see-below'
+          docker run --rm digup-server-test:ci bash -c \
+            'echo "container nproc=$(nproc)"; free -m | head -2; ulimit -a; \
+             grep -E "^(Seccomp|Seccomp_filters|Threads|VmPID)" /proc/self/status; \
+             cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes; \
+             nft --version 2>/dev/null | head -1'
+
+      - name: Fixture shapes in a loop (every request carries poll + RSS)
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe" "$RUNNER_TEMP/index"
+          chmod 777 "$RUNNER_TEMP/probe" "$RUNNER_TEMP/index"
+          docker run --rm \
+            -v "$PWD/server/tests/corpus/media:/corpus:ro" \
+            -v "$PWD/server/tests/corpus:/corpus-root:ro" \
+            -v "$RUNNER_TEMP/models:/models:ro" \
+            -v "$RUNNER_TEMP/index:/index" \
+            -v "$RUNNER_TEMP/probe:/probe" \
+            -e PROBE_BASE=/probe \
+            -e RUST_BACKTRACE=full \
+            digup-server-test:ci /srv/server/.venv/bin/python /srv/server/tests/crash_probe.py \
+            "${{ inputs.rounds }}" 2>&1 | tee "$RUNNER_TEMP/loop.log"
+          rc=${PIPESTATUS[0]}
+          echo "loop probe rc=$rc (1 = a death was caught)"
+          exit 0
+
+      - name: The two fixtures under the sampler (full logs survive)
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixtures" "$RUNNER_TEMP/index"
+          chmod 777 "$RUNNER_TEMP/fixtures" "$RUNNER_TEMP/index"
+          docker run --rm \
+            -v "$PWD/server/tests/corpus/media:/corpus:ro" \
+            -v "$PWD/server/tests/corpus:/corpus-root:ro" \
+            -v "$RUNNER_TEMP/models:/models:ro" \
+            -v "$RUNNER_TEMP/index:/index" \
+            -v "$RUNNER_TEMP/fixtures:/probe" \
+            -e RUST_BACKTRACE=full \
+            digup-server-test:ci bash -c \
+              'cd /srv/server; chmod +x /srv/server/tests/crash_probe_sampler.sh; \
+               /srv/server/tests/crash_probe_sampler.sh /probe/basetemp /probe/keep & \
+               sampler=$!; \
+               .venv/bin/pytest tests/test_security.py tests/test_integrations.py -rs --basetemp=/probe/basetemp 2>&1; \
+               rc=$?; kill $sampler 2>/dev/null; exit $rc' \
+            2>&1 | tee "$RUNNER_TEMP/fixtures.log"
+          rc=${PIPESTATUS[0]}
+          echo "fixtures rc=$rc"
+          test -f "$RUNNER_TEMP/fixtures/keep/resources.log"
+          find "$RUNNER_TEMP/fixtures/keep" -name server.log | head -20
+          exit 0
+
+      - name: Upload the probe logs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crash-probe-fixture-logs
+          path: |
+            ${{ runner.temp }}/loop.log
+            ${{ runner.temp }}/fixtures.log
+            ${{ runner.temp }}/fixtures/keep
+          if-no-files-found: warn
+
+  suite:
+    name: Full suite under the sampler (the CI shape, logs kept)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor
+          key: server-vendor-linux-${{ hashFiles('scripts/fetch-vendor.sh', 'scripts/build-ffmpeg.sh', 'scripts/build-llama.sh', 'scripts/package-linux.sh') }}
+
+      - name: Vendored libraries, ffmpeg, llama.cpp (the builder's own base image, cached)
+        run: |
+          mkdir -p Vendor .ci-vendor
+          docker run --rm -v "$PWD:/src" -v "$PWD/Vendor:/src/Vendor" -w /src ubuntu:22.04 \
+            bash -c 'set -eux; \
+              apt-get update -q; \
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+                ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
+                cmake ninja-build meson nasm pkg-config file zlib1g-dev libcurl4-openssl-dev \
+                libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata yasm; \
+              ./scripts/fetch-vendor.sh; \
+              rm -f Vendor/llama-build/CMakeCache.txt; \
+              tries=0; until ./scripts/build-ffmpeg.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
+                echo "build-ffmpeg: attempt $tries failed; retrying in 30 s"; sleep 30; done; \
+              tries=0; until ./scripts/build-llama.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
+                echo "build-llama: attempt $tries failed; retrying in 30 s"; sleep 30; done'
+          cp -a Vendor/. .ci-vendor/
+
+      - name: Model files, pinned by crates/runtime/src/models.rs
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          rev=bfcd298762cc34d0357ece5ebdd31791a3a374d8
+          base=https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/$rev
+          curl -fsSL -o "$RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" \
+            "$base/embeddinggemma-2-Q8_0.gguf"
+          curl -fsSL -o "$RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" \
+            "$base/mmproj-embeddinggemma-2-Q8_0.gguf"
+          echo "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135  $RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" > "$RUNNER_TEMP/pins.txt"
+          echo "c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f  $RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" >> "$RUNNER_TEMP/pins.txt"
+          dl() { curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/models/$2" "$1"; echo "$3  $RUNNER_TEMP/models/$2" >> "$RUNNER_TEMP/pins.txt"; }
+          dl https://huggingface.co/fal/AuraFace-v1/resolve/main/scrfd_10g_bnkps.onnx scrfd_10g_bnkps.onnx 5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91
+          dl https://huggingface.co/immich-app/buffalo_s/resolve/main/recognition/model.onnx w600k_mbf.onnx 9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f
+          dl https://huggingface.co/immich-app/buffalo_l/resolve/main/recognition/model.onnx w600k_r50.onnx 4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_18.onnx adaface_ir_18.onnx 6b6a35772fb636cdd4fa86520c1a259d0c41472a76f70f802b351837a00d9870
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_50.onnx adaface_ir_50.onnx 9c0ae385d7362323c92d218de598d32e52a9130b78faac6a8a924091aca62c0b
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_101.onnx adaface_ir_101.onnx f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e
+          sha256sum -c "$RUNNER_TEMP/pins.txt"
+
+      - name: Corpus (ffmpeg for the synthetic clip; manifest checks run here)
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ffmpeg
+          server/tests/corpus/build.sh
+          test -f server/tests/corpus/media/clips/scenes.mp4
+
+      - name: Build the test image
+        run: docker build --target server-test-rust -f server/docker/Dockerfile -t digup-server-test:ci .
+
+      - name: The full suite, with logs + resources sampled
+        run: |
+          mkdir -p "$RUNNER_TEMP/suite" "$RUNNER_TEMP/index"
+          chmod 777 "$RUNNER_TEMP/suite" "$RUNNER_TEMP/index"
+          docker run --rm \
+            -v "$PWD/server/tests/corpus/media:/corpus:ro" \
+            -v "$PWD/server/tests/corpus:/corpus-root:ro" \
+            -v "$RUNNER_TEMP/models:/models:ro" \
+            -v "$RUNNER_TEMP/index:/index" \
+            -v "$RUNNER_TEMP/suite:/probe" \
+            -e RUST_BACKTRACE=full \
+            digup-server-test:ci bash -c \
+              'cd /srv/server; chmod +x /srv/server/tests/crash_probe_sampler.sh; \
+               /srv/server/tests/crash_probe_sampler.sh /probe/basetemp /probe/keep & \
+               sampler=$!; \
+               .venv/bin/pytest -rs --basetemp=/probe/basetemp 2>&1; \
+               rc=$?; kill $sampler 2>/dev/null; exit $rc' \
+            2>&1 | tee "$RUNNER_TEMP/suite.log"
+          rc=${PIPESTATUS[0]}
+          echo "suite rc=$rc"
+          echo "== server.log tails of every fixture that ran =="
+          find "$RUNNER_TEMP/suite/keep" -name server.log -print0 2>/dev/null | sort -z | while IFS= read -r -d '' f; do
+            echo "--- $f"
+            tail -6 "$f"
+          done
+          exit 0
+
+      - name: Upload the suite probe logs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crash-probe-suite-logs
+          path: |
+            ${{ runner.temp }}/suite.log
+            ${{ runner.temp }}/suite/keep
+          if-no-files-found: warn
