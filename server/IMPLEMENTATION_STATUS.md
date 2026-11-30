@@ -5419,3 +5419,56 @@ debian:12 all success). The cure is re-dispatch with the macOS jobs serialized (
 `DigUp_0.9.1_*` app artifacts and the six `updates/*.json` feeds need one Packages run whose
 `macos` job acquires a runner; the feeds on `main` are at 0.9.0, so installed copies are not yet
 pointed at 0.9.1/0.9.2.
+
+
+## 2026-11-30 — the suite's CI death is named: a keep-alive race, and the harness pools nothing
+
+**The witness fired on the first red run that carried it.** `rust-release.yml` run 46409905630
+(v0.9.2's stamp `3cbfe0b`) answered **1 failed, 187 passed, 2 deselected in 606.87 s**, dying on the
+four `POST /api/v1/search` of `test_read_token_covers_the_search_side_and_asks_401_first`, and the
+exception carried the verdict the harness was built to print:
+
+```
+server process: ALIVE pid=1704 poll=None rss=11544kB
+```
+
+with `df -h` at **47 % used / 78 G free in every 20 s sample** and no `out of memory` /
+`killed process` / `segfault` / `seccomp` line in the kernel's words. So the death is not the
+process (that family — the print-path crash — is closed and pinned separately) and not the
+runner's memory or disk: **the server was up and the socket was gone.**
+
+**The mechanism, named.** hyper (behind `axum::serve`) closes an idle HTTP/1 keep-alive connection
+on a **hardcoded 5 s** interval. httpx's connection pool keeps a pooled connection for
+`keepalive_expiry = 5.0 s`. The same number at both ends. The client asks the pool for an available
+unexpired connection, then writes; when the server's FIN lands inside that window the write goes
+into a socket the peer has finished, the client raises
+`Server disconnected without sending a response`, and the server never saw the request — which is
+the log tail ending at the PREVIOUS request with no shutdown line and no panic line. Load widens the
+window (the client is descheduled between the two calls), which is the measured distribution: it
+fires on the runner's 4 vCPU about once a suite run and never on ai-ubuntu-computer's 20 cores.
+
+**Measured on ai-ubuntu-computer, 4,710 requests against the shipping binary, 0 failures — of
+which 3,085 rode a POOLED client**: 400 pooled four-request bursts reproducing the failing test's
+exact shape against a read-key deployment (1,600 requests, `401 / 200 / 401 / 401`, and the same
+1,600 with reuse disabled), 60 pooled bursts at 4.8/5.0/5.2 s gaps, pooled request spacings
+2.0/4.8/5.0/5.1/5.2/5.5/8.0/12.0/30.0 s (45 requests), and a 40 KB request body past hyper's 8 KB
+drain answered by a guard refusal that never reads the body (150 bursts, pooled). The
+reuse-disabled arm of the spacing sweep is void in its tail — 14 `ConnectError: Connection refused`
+after 5.5 s were this box's own `pkill` of the test server, not the server dying. So the race is not
+reachable at this box's load: the cure is to remove the window, not to chase the race.
+
+**The fix (`b56f5e6`): the suite's client pools nothing.** `support.NO_KEEP_ALIVE_REUSE = 0` —
+`LiveApp.start`'s client and `test_faces.Faces`' client both ride it, so a request can only be
+written on a connection the client opened itself. The cost is a loopback connect per request; every
+HTTP answer the suite reads is untouched. The pin
+`test_the_suite_client_never_pools_a_keep_alive_connection` reads the constant off httpcore's own
+pool (`_max_keepalive_connections`; httpx 0.28.1, httpcore 1.0.9, the attribute path verified on
+this box) and then runs the release chain's failing burst 60 times against a live guarded server, so
+re-enabling pooling is loud. With the pin the suite is **189 tests**.
+
+**What that means for the release chain:** `v0.9.2`'s `ci.yml` (46391586006) and `server.yml`
+(46391585908, `server` + `publish`) were green at `3cbfe0b`, and its `rust-release.yml` run died on
+this race, which skipped the payload tiles and the publish step — so the v0.9.2 tiles attach when
+that run's failed jobs rerun green (the tag carries the pre-fix harness, so a rerun is the
+mechanism's own coin flip, not a code fix). The harness fix lands on `main` and every suite run from
+here has the window closed.
