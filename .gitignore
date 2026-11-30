@@ -108,7 +108,8 @@ deploy/docker-compose.rust.yml
 # The shell-graph target bind: a SYMLINK named target. `.gitignore` above has `/target/`, a
 # DIRECTORY pattern — git treats a symlink-to-a-dir as a FILE, so it is not covered, and
 # `git add -A` ships a local path into the pushed history (measured 2026-11-26: one commit
-# carried `target -> /home/dude/...`). Bare `/target` covers the symlink form too.
+# carried a `target` symlink pointing into a home folder). Bare `/target` covers the symlink
+# form too.
 /target
 
 # Dated local progress logs (the user's round-run files: 2026-11-28-ROADMAP-RUN.md and its
