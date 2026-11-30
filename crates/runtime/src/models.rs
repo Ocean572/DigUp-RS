@@ -209,6 +209,70 @@ impl FaceModelFiles {
     }
 }
 
+/// One pinned OCR weight (F-A): the name it keeps in the models folder, its exact size, its
+/// sha256, and the URL it is fetched from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrModelFile {
+    pub name: &'static str,
+    pub bytes: i64,
+    pub sha256: &'static str,
+    pub url: &'static str,
+}
+
+/// `OcrModelFiles`: the two ocrs weights (F-A). **They ship in no payload tile** — the code is
+/// Apache-2.0 and the models train exclusively on HierText (CC-BY-SA 4.0), so the weights enter a
+/// machine the way the face packs do: a user-initiated `download-model --ocr`, hash-gated. The
+/// hashes are measured on this box 2026-11-28 (`/tmp/opencode/ocrw`); the URLs answer 200 with
+/// these exact content-lengths (measured 2026-11-29), and the S3 bucket is the ocrs project's own
+/// model host, not a mirror.
+pub struct OcrModelFiles;
+
+impl OcrModelFiles {
+    /// The text-detector: classifies each pixel of the greyscale input as text/not-text, so the
+    /// words get their boxes.
+    pub const DET: OcrModelFile = OcrModelFile {
+        name: "text-detection.onnx",
+        bytes: 2_499_479,
+        sha256: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe",
+        url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",
+    };
+    /// The line recognizer: a CRNN over one greyscale text line, returning its characters.
+    pub const REC: OcrModelFile = OcrModelFile {
+        name: "text-recognition.onnx",
+        bytes: 9_713_177,
+        sha256: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5",
+        url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx",
+    };
+    /// In download order: the detector first (words are found before any is read).
+    pub const ALL: [OcrModelFile; 2] = [Self::DET, Self::REC];
+
+    /// The files that aren't in `folder` yet (the same law as `ModelFiles`: only a
+    /// checksum-verified file ever gets its final name).
+    pub fn missing(folder: &Path) -> Vec<&'static OcrModelFile> {
+        Self::ALL
+            .iter()
+            .filter(|file| !folder.join(file.name).exists())
+            .collect()
+    }
+
+    /// `OcrModelFiles.totalBytes`.
+    pub fn total_bytes() -> i64 {
+        Self::ALL.iter().map(|file| file.bytes).sum()
+    }
+
+    /// The first of the engine's model folders that can read text (both weights present). The
+    /// folder list is `LlamaModels::folders()`'s law — `$DIGUP_MODELS` first, the app's Models
+    /// folder after — so OCR rides the same home the embedder and the face packs ride, and the
+    /// server publishes one variable for all three.
+    pub fn locate() -> Option<PathBuf> {
+        LlamaModels::folders().into_iter().find(|folder| {
+            Self::ALL
+                .iter()
+                .all(|file| folder.join(file.name).is_file())
+        })
+    }
+}
+
 /// Where the EmbeddingGemma 2 files for llama.cpp are (`LlamaModels`, LlamaModels.swift).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlamaModels {

@@ -84,6 +84,16 @@ bindgen = { version = "0.73", features = ["runtime"] }
 # PReLU/depthwise-conv/Resize-antialias all in-tree per the Phase-0 op audit). Opted out of the
 # `transformers` default feature: face graphs are conv nets, no LLM machinery in the payload.
 tract-onnx = { version = "0.23.10", default-features = false }
+# F-A OCR (feature `ocr`): ocrs 0.14.0 (Apache-2.0, Robert Knight) — the producer behind the
+# engine's wired `ocr` segments. Pure Rust on its OWN detection + recognition ONNX models, run by
+# rten (the same author's CPU engine), so a payload gains no C runtime binary and the OCR text a
+# file gets is identical on every platform (the index-parity law: a shared index answers the same
+# on Linux, Windows and macOS, which a Vision/CoreML producer cannot promise). ONNX-only: upstream
+# is phasing out the `.rten` model format. rten rides its DEFAULT features for `Model::load_file`
+# (mmap), and deliberately NONE of its GPU features (wgpu/metal): GPU recognition shifts float
+# scores per platform, and per-platform answers are the one thing the ⑨/⑩c bars cannot survive.
+ocrs = { version = "0.14.0", default-features = false, features = ["onnx"] }
+rten = "0.28"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Phase 4 (the axum server): the HTTP layer the FastAPI wrapper is replaced by. tokio is the

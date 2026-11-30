@@ -37,6 +37,11 @@
 //! identical rows is the same rowid artifact (measured on s339). A name segment's
 //! excerpt is the file's folder path FTS-tokenized on `/` and `_`, so the corpus root
 //! appears as words — the root's token prefix canonicalizes to `C` (measured on s343).
+//! And F-A: a producer the twin does not have has no bar — the pinned answers are the twin's run
+//! ON LINUX, where `OCR.isAvailable` is false (`Images+Portable.swift:100`), so this gate runs
+//! with `DIGUP_OCR=0` (`ocr::available()`'s switch, set in `search_answers_match_the_engine`):
+//! screenshot-text rows and the fusion terms keyed on them have no counterpart to compare
+//! against, and ⑩c measures the engine's ranking over the twin's own rows.
 //!
 //! Needs the engine's environment (DIGUP_MODELS, the pinned Vendor/llama, PDFium, the
 //! pinned ffmpeg the repo ships — `scripts/build-ffmpeg.sh`, 9.0.2 today; the media segments
@@ -651,6 +656,12 @@ fn search_answers_match_the_engine() {
         eprintln!("skipped: the pinned model files (DIGUP_MODELS) are not installed");
         return;
     };
+    // F-A: the producer rides out of this run BY NAME (the same law as ⑨'s
+    // `cross_engine_index_build`): the pinned answers are the Swift twin's `Searcher` replies on
+    // Linux, where `OCR.isAvailable` is false, so a keyword row from screenshot text — and the
+    // fusion terms keyed on it — have no counterpart to compare against. The ⑩c bar measures the
+    // engine's ranking over the twin's own rows.
+    std::env::set_var("DIGUP_OCR", "0");
     build_corpus(&corpus_dir);
     build_index(&corpus_dir, &index, false, &models);
     build_index(&corpus_dir, &index, true, &models);

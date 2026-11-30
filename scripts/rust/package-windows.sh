@@ -21,7 +21,10 @@ scripts/build-llama.sh
 # Faces (FACES.md): the desktop People tab needs the faces verbs compiled in —
 # the flag ships code, never weights: the face packs stay user-supplied, the
 # consent record gates every verb.
-cargo build --release -p digup-cli -p digup-server --features digup-cli/faces
+# F-A OCR: the payload ships the text producer (`ocr`): pure Rust on CPU, no C runtime binary, and
+# its two weights enter a machine only through `digup download-model --ocr`. Built without it the
+# engine answers the portable engine's answer — screenshots keep their picture and their name.
+cargo build --release -p digup-cli -p digup-server --features digup-cli/faces,digup-cli/ocr
 
 # Before the payload exists the DLLs come from Vendor/ (Windows loads the exe's own
 # folder first, then PATH — the payload gate needs nothing extra, that is where its

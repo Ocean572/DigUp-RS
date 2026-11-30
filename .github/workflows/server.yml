@@ -83,7 +83,9 @@ jobs:
             4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43 \
             6b6a35772fb636cdd4fa86520c1a259d0c41472a76f70f802b351837a00d9870 \
             9c0ae385d7362323c92d218de598d32e52a9130b78faac6a8a924091aca62c0b \
-            f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e | sort)
+            f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e \
+            a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe \
+            86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5 | sort)
           if [ "$engine" != "$ci" ]; then
             echo "::error::models.rs pins differ from server.yml — update the download step's pins in the same PR"
             echo "engine: $engine"; echo "ci:     $ci"; exit 1
@@ -100,6 +102,12 @@ jobs:
                       adaface_ir_18.onnx adaface_ir_50.onnx adaface_ir_101.onnx; do
             grep -q "\"$face\"" crates/runtime/src/models.rs || {
               echo "::error::FaceModelFiles pin $face moved — update the download step in the same PR"; exit 1; }
+          done
+          # F-A OCR (OcrModelFiles): the two ocrs weights the text producer loads. Same law as
+          # the face packs — a rename moves the download URL, so it is red here, not mid-suite.
+          for ocr in text-detection.onnx text-recognition.onnx; do
+            grep -q "\"$ocr\"" crates/runtime/src/models.rs || {
+              echo "::error::OcrModelFiles pin $ocr moved — update the download step in the same PR"; exit 1; }
           done
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -161,6 +169,10 @@ jobs:
           dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_18.onnx adaface_ir_18.onnx 6b6a35772fb636cdd4fa86520c1a259d0c41472a76f70f802b351837a00d9870
           dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_50.onnx adaface_ir_50.onnx 9c0ae385d7362323c92d218de598d32e52a9130b78faac6a8a924091aca62c0b
           dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_101.onnx adaface_ir_101.onnx f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e
+          # F-A OCR (OcrModelFiles): the two ocrs weights. The S3 bucket is the ocrs project's own
+          # model host (not a moving branch like resolve/main), and the sha256 is the pin as ever.
+          dl https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx text-detection.onnx a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe
+          dl https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx text-recognition.onnx 86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5
           sha256sum -c "$RUNNER_TEMP/pins.txt"
 
       # The runtime image's CLI, headless: the payload the image carries (built by the

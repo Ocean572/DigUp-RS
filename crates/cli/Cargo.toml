@@ -23,6 +23,11 @@ unicode-segmentation = { workspace = true }
 # Faces (FACES.md): the faces-service daemon + face verbs; default payload
 # builds never enable it (it pulls in tract-onnx through the services feature).
 faces = ["digup-services/faces"]
+# F-A OCR: the screenshot text producer the `ocr` segments are filled from. Payload and app
+# builds DO enable it (packaging scripts, packages.yml): it is pure Rust on CPU, adds no C
+# runtime binary, and its two weights enter a machine only through `download-model --ocr`.
+# Built without it, the engine answers the portable engine's answer — `""`, no `ocr` segments.
+ocr = ["digup-runtime/ocr"]
 
 [dev-dependencies]
 # tests/cli.rs runs the verbs against the built binary and reads the SQLite files they write.

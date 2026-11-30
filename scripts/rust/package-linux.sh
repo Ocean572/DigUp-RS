@@ -27,7 +27,10 @@ scripts/build-ffmpeg.sh
 # first — glibc-matched, linked against the CUDA-flavored llama — and the host
 # script only assembles the payload).
 if [ "${DIGUP_SKIP_BUILD:-0}" != 1 ]; then
-cargo build --release -p digup-cli -p digup-server --features digup-cli/faces
+# F-A OCR: the payload ships the text producer (`ocr`): pure Rust on CPU, no C runtime binary, and
+# its two weights enter a machine only through `digup download-model --ocr`. Built without it the
+# engine answers the portable engine's answer — screenshots keep their picture and their name.
+cargo build --release -p digup-cli -p digup-server --features digup-cli/faces,digup-cli/ocr
 fi
 
 # The engine asks for its C libraries by name (libllama.so.0 …): before the payload
