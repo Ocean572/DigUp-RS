@@ -240,16 +240,18 @@ jobs:
             -v "$RUNNER_TEMP/models:/models:ro" \
             -v "$RUNNER_TEMP/index:/index" \
             -v "$RUNNER_TEMP/suite-tmp:/host-tmp" \
-            digup-server-test:ci /srv/server/.venv/bin/pytest -rs 2>&1 | tee "$RUNNER_TEMP/suite.log"
+            digup-server-test:ci /srv/server/.venv/bin/pytest -rs 2>&1 | tee "$RUNNER_TEMP/suite.log" || true
+          # `|| true` is load-bearing: Actions runs the step with `-e -o pipefail`, so a red
+          # pipeline ENDS THE STEP at once — run 46364555691 (2026-11-30, `1 failed, 187 passed`)
+          # proved it: the step stopped at the pytest line and none of the witness below ran.
+          # pytest's own code is read off PIPESTATUS, and a red suite stays red at the end.
           rc=${PIPESTATUS[0]}
-          kill "$sampler" 2>/dev/null
-          # `| tee` masks pytest's exit code — the pipeline answers tee's zero. Run #68
-          # (2026-11-25) logged `3 failed, 167 passed` on a job that REPORTED success:
-          # pytest's own code must be read off PIPESTATUS, and a red suite exits red.
+          kill "$sampler" 2>/dev/null || true
           echo "== disk at suite end =="; df -h / /home/runner
-          echo "== disk trajectory (20 s samples) =="; tail -40 "$RUNNER_TEMP/disk.log"
-          echo "== kernel OOM lines (the other silent death: a killed process leaves no log) =="
-          sudo dmesg 2>/dev/null | grep -iE "out of memory|killed process|oom-kill" | tail -15 || echo "(no kernel access)"
+          echo "== disk trajectory (20 s samples) =="; tail -40 "$RUNNER_TEMP/disk.log" || true
+          echo "== runner memory + the kernel's OOM lines (a killed process leaves no log) =="
+          free -m || true
+          sudo dmesg 2>/dev/null | grep -iE "out of memory|killed process|oom-kill|memory cgroup" | tail -15 || echo "(no kernel access)"
           if [ "$rc" -ne 0 ]; then
             # The crash's witness: every fixture's FULL server.log, the config folders the run
             # left on the work disk. A tail ending at the PREVIOUS request with no shutdown line
@@ -257,8 +259,8 @@ jobs:
             echo "== every server.log the suite wrote =="
             find "$RUNNER_TEMP/suite-tmp" -name server.log -print0 2>/dev/null | sort -z |
               while IFS= read -r -d '' f; do
-                echo "--- $f"
-                tail -8 "$f"
+                echo "--- $f ($(wc -l < "$f") lines)"
+                tail -10 "$f"
               done
           fi
           if grep -qE '^(SKIPPED|tests/.*SKIPPED)' "$RUNNER_TEMP/suite.log"; then
