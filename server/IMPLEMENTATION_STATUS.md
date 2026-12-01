@@ -5654,3 +5654,77 @@ concurrency is `cancel-in-progress: true` per ref, and a ~65–70 min publish is
 push — every `:latest` in that chain (`cb2ed1d6…` → `83255422…` → `a6b4c0f8…`) came from a green `server`
 job. The round's release work is complete on every front: v0.9.1 and v0.9.2 each carry 12 assets, the
 six update feeds read 0.9.2 with every URL 200, and both CI gates run green from a fixed harness.
+
+# 2026-11-30 — v0.9.3 round: the four feature rounds land on `main`, camera RAW goes pure Rust
+
+**The instruction (2026-11-30):** land every open feature PR on `main` — rebased, completed,
+gate-verified, with **no branches and no PRs left** — and publish 0.9.3. The open set was #21 (video
+sampling), #20 (legacy Word `.doc`), #16 (SVG via resvg), #14 (camera RAW via vendored LibRaw); all four
+sat 37 commits behind `main`, three of them unmergeable. **The LibRaw question was answered by the user,
+binding: "Pure-Rust RAW only."** No new third-party C dependency enters the payload.
+
+**Landed as four commits, one per feature** (all gates run at each step, then again at the tip):
+
+| commit | feature | how it landed |
+|---|---|---|
+| `ba2c14b` | video sampling cluster (#102 #116 #117 #118) | #21 rebased onto `57ddcf8`, its two real commits squashed; the branch's merge commit dropped |
+| `4c9d992` | legacy Word `.doc` (pure Rust: `cfb` + FIB + CLX piece table) | #20 rebased; the `Cargo.lock` conflict resolved by taking main's lock and letting cargo re-resolve (+38 lines) |
+| `0929fad` | SVG pictures through resvg 0.50 (`svg` joins the image family) | **only #16's SVG commit** (`5744f08`): every LibRaw hunk dropped, and with them the branches' workflow hunks (they only added libraw build steps) |
+| `f327631` | camera RAW the pure-Rust way (#152) | written this round: `flashraw` 0.5.3, no vendor seam, every platform |
+| `716016b` | v0.9.3 stamps | Cargo.toml `[workspace.package]`, `server/pyproject.toml`, `shell/src-tauri/tauri.conf.json`, Cargo.lock (7 digup crates at 0.9.3) |
+
+**The RAW decision, as shipped.** `flashraw` 0.5.3 (MIT OR Apache-2.0, pure Rust; MSRV 1.85 under our
+1.89; default features rayon + SIMD kernels + mmap + the pure-Rust ICC tables; the optional GPU backend
+OFF; sub-crates flashraw-core/codecs/formats/camera-db carry no C and no build script) unpacks and
+develops **CR2, NEF, ARW, DNG, RAF, ORF, RW2** — and CR3 — into display-ready 8-bit sRGB **with the
+shot's own orientation applied**, so `image::prepare` and the faces panel add no EXIF turn (the ffmpeg
+path's rule). `not_read_yet`'s seven-name list closed **empty** and `DRAWS_VECTOR_PICTURES` is **true**.
+There is no platform seam: the LibRaw plan declined Windows, a Rust crate has no platform on which it is
+absent. The engine's guard rails stayed the engine's — sizes from the RAW header BEFORE any pixel buffer,
+the stb path's WRAPPING-multiply estimate, refusals in the engine's note shape
+(`unreadable: can't decode image`). Licenses ride the crate graph: `scripts/rust/notices-rust.py`
+collected `flashraw 0.5.3 (MIT OR Apache-2.0)` (+ four sub-crates), `resvg 0.50.0 (Apache-2.0 OR MIT)`,
+`usvg 0.50.0`, `tiny-skia 0.12.0 (BSD-3-Clause)` and `cfb 0.16.0 (MIT)` with no vendor file needed.
+
+**Proofs measured on ai-ubuntu-computer (x86_64, kernel 7.0.0-38, driver 580.178.04).** A minimal
+16-bit **monochrome DNG** the suite writes itself (`crates/native/tests/raw_fixture/`: a little-endian TIFF
+writer — SHORT/LONG/ASCII/BYTE/SRATIONAL, entries sorted, values out of line; Photometric 1 with bps>8 is
+the shape `flashraw`'s `find_raw_ifd` takes; no CFA for a monochrome sensor; the file carries identity
+colour matrices so no camera-database lookup develops it): its 8×6 pixels pin
+`71efa3b9a4ff8cb79eb395bd62f19eb392a928091ca3b875e14d920ce51c81ae`, decoded twice in one run for
+determinism, black stays 0 and the top of the ramp develops to 254 (98 % of full scale under sRGB).
+The public samples develop to pinned pixel digests, at the frames the RAW headers report: Leica M8 DNG
+**3916×2634**, Nikon D90 NEF **4288×2848**, Sony a700 ARW **4256×2856**, Canon 400D CR2 **3888×2592**
+(provenance rawsamples.ch `raws/leica/m8`, `raws/nikon/d90`, `raws/sony/a700` — all three probed HTTP 200
+this evening — plus the Canon 400D CR2 the RAW-decoder rounds circulate).
+`raw_pictures_index_like_photos` indexes those four files: done rows, `kind = image`, the frames recorded,
+one vector each (9.69 s with the pinned models). The watchdog arm refuses the 12 MP fixture over a 50 MB
+limit with the note the engine spells: `needed an estimated 91 MB of memory to read: a picture of 12 MP
+(the helper's limit is 47 MB)`. Fixtures ride the suite convention: fetched, never committed, pinned by
+SHA-256 (`DIGUP_RAW_FIXTURES`).
+
+**Two facts about the reader, pinned as laws.** (1) `flashraw`'s truncation policy is a **decode, not an
+error**: a file whose `StripByteCounts` run past EOF develops the rows its strips hold and answers the
+full declared frame with the rest black (measured 4000×3000, more than 99 % black pixels). (2) The
+engine's `a_long_stream_keeps_one_window_of_memory` asserted a process-wide RSS delta and **flipped under
+full-suite contention** while passing isolated 3/3 — the assertion is now the buffer's own sample count
+(one window plus one hop, 720,000) and the RSS is reported. The two measurement pins on this box are
+therefore named: this one and the server's `hit_cache_gets_do_not_scan_the_order` — run them isolated
+before declaring a regression.
+
+**Gates at `f327631`:** `cargo fmt --all -- --check` rc=0; `cargo clippy --workspace --all-targets --
+-D warnings` rc=0 (rustc 1.99 added `chunks_exact_to_as_chunks`, which `-D warnings` enforces — the RGBA
+RGBA→RGB loop is `as_chunks::<4>()` now); `cargo test --workspace` **289 passed / 0 failed / 2 ignored**
+with the fixture envs on (`DIGUP_RAW_FIXTURES`, `DIGUP_SVG_FIXTURES`, `DIGUP_DECODE_FIXTURES`,
+`DIGUP_DOCFIX`); server UI vitest **98 passed** and the vite build green; shell
+`node --test shell/tests/*.test.cjs` **34 pass / 0 fail**; the contract suite in the container
+(`digup-server-test:local`, target `server-test-rust`, all four mounts) **189 passed / 0 failed /
+0 skipped, 2 deselected in 364.93 s**.
+
+**The repository is closed on the branch front (measured).** `gh pr list --state open` answers **0**:
+#21, #20 and #16 closed with their landing shas and gate lines, #14 closed **without merge** with the
+pure-Rust replacement named commit for commit. Remote heads are **`main` and `swift-reference` only** —
+the four PR branches went with the closes, and the five squash-merged round branches
+(`feature/decode-robustness`, `feature/encoding-sniff`, `feature/fixtures-guard`, `feature/round-filler`,
+`feature/typ-kind`) plus `feature/ocr` (already an ancestor of `main`) were deleted after their containment
+was checked. Nothing user-facing was lost: every closed PR keeps its `refs/pull/N/head` on GitHub.
