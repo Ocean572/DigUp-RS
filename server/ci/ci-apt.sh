@@ -16,7 +16,18 @@
 #
 # Root inside a container, sudo on a runner host: the script picks the privilege it has.
 # Nothing here downloads from anywhere but the distro archive, and every attempt prints its mirror.
+#
+# Noninteractive, always. Measured 2026-12-01 on the v0.9.3 release chain: a job that installs a
+# package with a debconf question (tzdata asks the geographic area) hangs the STEP, because apt's
+# configure phase opens the dialog on the step's stdin and nothing ever writes to that pipe — the
+# step sits until the job timeout. DEBIAN_FRONTEND=noninteractive makes debconf answer its own
+# defaults, so no question is ever asked. The pre-checkout bootstrap steps (the ones that cannot
+# call this script) export the same pair inline, and every package install in the workflows carries
+# DEBIAN_FRONTEND on the apt-get line.
 set -eu
+
+export DEBIAN_FRONTEND=noninteractive
+export LANG=C.UTF-8
 
 SUDO=""
 [ "$(id -u)" = 0 ] || SUDO="sudo"
