@@ -353,6 +353,15 @@ fn decode_photo(path: &str) -> Result<RgbImage, String> {
     if let Some(note) = digup_native::image::not_read_yet(&ext) {
         return Err(note);
     }
+    if digup_native::raw::supported(&ext) {
+        // #152: a RAW photo is a picture now, and its bitmap lands UPRIGHT from the developer —
+        // no EXIF turn on top of it (the same rule `image::prepare` follows).
+        return digup_native::raw::decode(p).map_err(|e| e.to_string());
+    }
+    if digup_native::svg::supported(&ext) {
+        // Feature C: the vector's own render, natural size (the font law makes it deterministic).
+        return digup_native::svg::decode(p).map_err(|e| e.to_string());
+    }
     if ext == "heic" || ext == "heif" {
         // The ffmpeg path applies the orientation itself (engine seam).
         return digup_native::image::decode_with_ffmpeg(p).map_err(|e| e.to_string());

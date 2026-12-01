@@ -44,6 +44,12 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # — no vendor seam). Its rasterizer tiny-skia rasterizes fixed-point: the same bytes render
 # the same pixels on every platform, which is what the engine's determinism law needs.
 resvg = "0.50"
+# #152 the pure-Rust way (user law 2026-11-28 — no new third-party C deps): camera RAW
+# (CR2/NEF/ARW/DNG/RAF/ORF/RW2) develops through `flashraw` (MIT OR Apache-2.0, pure Rust).
+# No vendor seam: the licenses ride the payload's Cargo crate graph, and its default features
+# are Rust-only (rayon + SIMD kernels + mmap + the pure-Rust ICC table); the optional GPU
+# backend stays OFF, so nothing pulls a graphics stack into the payload.
+flashraw = "0.5"
 base64 = "0.23.1"
 thiserror = "2"
 unicode-normalization = "0.1"

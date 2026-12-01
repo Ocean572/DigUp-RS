@@ -12,6 +12,7 @@ description = "The C-backed readers of the Rust port: stb pictures (decode, turn
 digup-core = { workspace = true }
 libc = { workspace = true }
 resvg = { workspace = true }
+flashraw = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

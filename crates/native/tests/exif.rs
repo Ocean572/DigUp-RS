@@ -547,7 +547,7 @@ const FIXTURES: &[Fixture] = &[
         name: "raw-fake.cr2", sha: "9e82d457ad176c59830323d4c10be7d77d95a762c9bd6756e56887fa7b612c23",
         recipe: Recipe::Raw,
         exif: None,
-        scenarios: &[Scenario { label: "s1", ok: false, w: 0, h: 0, taken: None, sha: "", why: "unreadable: RAW pictures (CR2) aren't read on this system yet" }],
+        scenarios: &[Scenario { label: "s1", ok: false, w: 0, h: 0, taken: None, sha: "", why: "unreadable: can't decode image" }],
     },
 
     Fixture {

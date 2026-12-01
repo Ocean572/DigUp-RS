@@ -1164,38 +1164,19 @@ const ANSWERS: &[Answer] = &[
 ];
 
 const NOT_READ_YET: [(&str, Option<&str>); 11] = [
-    (
-        "cr2",
-        Some("RAW pictures (CR2) aren't read on this system yet"),
-    ),
-    (
-        "nef",
-        Some("RAW pictures (NEF) aren't read on this system yet"),
-    ),
-    (
-        "arw",
-        Some("RAW pictures (ARW) aren't read on this system yet"),
-    ),
-    (
-        "dng",
-        Some("RAW pictures (DNG) aren't read on this system yet"),
-    ),
-    (
-        "raf",
-        Some("RAW pictures (RAF) aren't read on this system yet"),
-    ),
-    (
-        "orf",
-        Some("RAW pictures (ORF) aren't read on this system yet"),
-    ),
-    (
-        "rw2",
-        Some("RAW pictures (RW2) aren't read on this system yet"),
-    ),
-    (
-        "CR2",
-        Some("RAW pictures (CR2) aren't read on this system yet"),
-    ),
+    // Every name the Swift era refused here is READ now: camera RAW by the pure-Rust developer
+    // (#152, 2026-11-30) and `.svg` by resvg (Feature C). The pin is that the list answers
+    // `None` for all of them — and for an uppercase name too, because `prepare` folds the
+    // extension before asking ("CR2" is "cr2"). The next format nothing decodes is named in
+    // `image::not_read_yet`, in the engine's note shape.
+    ("cr2", None),
+    ("nef", None),
+    ("arw", None),
+    ("dng", None),
+    ("raf", None),
+    ("orf", None),
+    ("rw2", None),
+    ("CR2", None),
     ("webp", None),
     ("svg", None),
     ("", None),
@@ -1418,7 +1399,7 @@ fn the_refusal_notes_and_sizes_are_the_engines() {
         .to_string();
     assert_eq!(why, WRITE_WHY);
     assert!(
-        !image::DRAWS_VECTOR_PICTURES,
-        "stb and ffmpeg draw no SVG here"
+        image::DRAWS_VECTOR_PICTURES,
+        "resvg draws SVG here (Feature C, pure Rust, every platform)"
     );
 }

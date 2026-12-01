@@ -50,6 +50,7 @@ libc = { workspace = true }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }
 sha2 = { workspace = true }
+hex = { workspace = true }
 half = { workspace = true }
 
 # Face examples (FACES.md): auto-discovery compiles them under a bare `--all-targets`

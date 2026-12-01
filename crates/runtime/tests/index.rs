@@ -1610,3 +1610,108 @@ fn svg_pictures_index_like_photos() {
         .expect("the vector rows");
     assert_eq!(vectors, 4, "each SVG carries its own vector");
 }
+
+#[test]
+fn raw_pictures_index_like_photos() {
+    // #152, the Rust-side proof, the pure-Rust way (the user law of 2026-11-28: no new
+    // third-party C dependency, so no LibRaw). The Swift-era engine DECLINED every RAW
+    // extension (`notReadYet`), so the cross-engine fixture corpus carries no RAW files and
+    // there is no Swift answer to pin. This indexes the public camera RAW samples
+    // (DIGUP_RAW_FIXTURES, the suite-corpus convention: fetched, out of git, pinned by
+    // SHA-256) and pins the photo family's outcome: every file done, the image family, the
+    // frames the RAW headers report, one vector each.
+    let Some(models) = models_or_skip() else {
+        return;
+    };
+    let samples = match std::env::var("DIGUP_RAW_FIXTURES") {
+        Ok(folder) if Path::new(&folder).is_dir() => PathBuf::from(folder),
+        _ => {
+            eprintln!("skipped: DIGUP_RAW_FIXTURES is not set (public camera RAW samples)");
+            return;
+        }
+    };
+    // The four files `crates/native/tests/raw.rs` decodes and pins pixel-for-pixel; the
+    // digests let any mirror serve them, and tie the two proofs to the same bytes.
+    use sha2::Digest as _;
+    let files = [
+        (
+            "RAW_LEICA_M8.DNG",
+            "081bc2378ad24e36670ad39028fd167953dfb4972699b00404a303744c5be4b6",
+        ),
+        (
+            "RAW_NIKON_D90.NEF",
+            "56fab62c37d10905654583307e551e0de3ccf66aa3d663197be05b4c5193b733",
+        ),
+        (
+            "RAW_SONY_A700.ARW",
+            "af64d1d52b3cc4f55b2050e45e6022ebf7d7553f14e2810a0558b6a5589bd978",
+        ),
+        (
+            "sample_canon_400d1.cr2",
+            "ad715c9e850eeb446bfdfd0d89b73a4a54d2653d023fec7eb5148de080d35480",
+        ),
+    ];
+    let work = tempfile::tempdir().expect("a work folder");
+    let corpus = work.path().join("corpus");
+    let index = work.path().join("index");
+    std::fs::create_dir_all(&corpus).expect("the corpus folder");
+    std::fs::create_dir_all(&index).expect("the index folder");
+    for (name, sha) in files {
+        let bytes = std::fs::read(samples.join(name))
+            .expect("the RAW fixture is fetched (DIGUP_RAW_FIXTURES)");
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(&bytes)),
+            sha,
+            "{name}: the fixture's own bytes"
+        );
+        std::fs::write(corpus.join(name), bytes).expect("copy the fixture");
+    }
+    let events = index_all(&corpus, &index, false, &models);
+
+    let mut answered = 0;
+    for line in &events {
+        if line["type"] != "event" {
+            continue;
+        }
+        let ext = line["path"]
+            .as_str()
+            .unwrap_or("")
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        if ["dng", "nef", "arw", "cr2"].contains(&ext.as_str()) {
+            answered += 1;
+            assert_eq!(
+                line["state"].as_str(),
+                Some("done"),
+                "{}: the RAW file's state ({line})",
+                line["path"]
+            );
+        }
+    }
+    assert_eq!(answered, 4, "every RAW fixture answered an event line");
+
+    let conn = rusqlite::Connection::open(index.join(MAIN_FILE)).expect("the built index");
+    let (files, kind, width): (i64, String, String) = conn
+        .query_row(
+            "SELECT count(*), min(kind), min(json_extract(info, '$.width')) FROM files WHERE state = 'done'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the done rows");
+    assert_eq!(files, 4, "the files table, done rows");
+    assert_eq!(kind, "image", "camera RAW joins the image family");
+    assert!(
+        width.parse::<i64>().unwrap_or(0) >= 3888,
+        "the frames the RAW headers report are recorded (measured minimum 3888): {width}"
+    );
+    let vectors: i64 = conn
+        .query_row(
+            "SELECT count(DISTINCT file) FROM segments WHERE vec IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the vector rows");
+    assert_eq!(vectors, 4, "each RAW picture carries its own vector");
+}

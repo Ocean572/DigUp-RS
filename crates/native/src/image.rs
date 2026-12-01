@@ -16,13 +16,15 @@ use digup_core::uuid::uuid_string;
 
 use crate::exif;
 use crate::ffmpeg;
+use crate::raw;
 use crate::rgb::RgbImage;
 use crate::stb;
 use crate::svg;
 
-/// `ImageExtractor.drawsVectorPictures` on this platform: stb and ffmpeg don't draw vector
-/// pictures, so an `.svg` is never read here.
-pub const DRAWS_VECTOR_PICTURES: bool = false;
+/// `ImageExtractor.drawsVectorPictures` — FALSE in the Swift era (stb and ffmpeg don't draw
+/// vectors, so an `.svg` was never read). Feature C (resvg, pure Rust) flipped the fact on this
+/// port: `prepare` draws vector pictures, and `svg::supported` is the branch that says so.
+pub const DRAWS_VECTOR_PICTURES: bool = true;
 
 /// `ImageExtractor.portableDecodeBytesPerPixel`: stb decodes the whole picture (3 B/px),
 /// `oriented` copies it, and the scaling copies it again. Estimated, not measured.
@@ -54,13 +56,12 @@ pub struct Prepared {
 /// `ImageExtractor.notReadYet(_:)`: why a RAW picture is not readable on this system, `None` for
 /// every other kind. The set is the camera RAW list stb and ffmpeg do not decode.
 pub fn not_read_yet(ext: &str) -> Option<String> {
-    const RAW: [&str; 7] = ["cr2", "nef", "arw", "dng", "raf", "orf", "rw2"];
-    RAW.contains(&ext).then(|| {
-        format!(
-            "RAW pictures ({}) aren't read on this system yet",
-            ext.to_uppercase()
-        )
-    })
+    // Nothing is declined by extension any more. The Swift era refused camera RAW here; #152
+    // (2026-11-30) closed the list with the pure-Rust RAW reader, and Feature C closed `.svg`
+    // with resvg. The function stays: `prepare` and the faces panel ask it, and the next
+    // format nothing decodes is named here, in the engine's note shape.
+    let _ = ext;
+    None
 }
 
 /// `ImageExtractor.decodeSize(_:)`: how the memory preflight spells a size — at or above a GiB as
@@ -131,6 +132,17 @@ pub fn prepare(
         // Feature C: SVG renders through resvg at its natural size (the vector's own size
         // as shown); `prepare`'s scale-down below caps it at max_pixel like every picture.
         image = svg::decode(path)?;
+        width = image.width as i64;
+        height = image.height as i64;
+        if width.max(height) < min_side {
+            return Err(ExtractError::TooSmall { width, height });
+        }
+    } else if raw::supported(&lower_extension(path)) {
+        // #152, the pure-Rust way: camera RAW develops through `flashraw` (no vendor seam, every
+        // platform — the LibRaw plan declined Windows, a Rust crate has no platform seam). The
+        // bitmap lands UPRIGHT: the developer applies the shot's own orientation, so no EXIF turn
+        // on top of it, and the sizes are the rendered picture's, as `prepare` reports them.
+        image = raw::decode(path)?;
         width = image.width as i64;
         height = image.height as i64;
         if width.max(height) < min_side {
