@@ -5728,3 +5728,14 @@ the four PR branches went with the closes, and the five squash-merged round bran
 (`feature/decode-robustness`, `feature/encoding-sniff`, `feature/fixtures-guard`, `feature/round-filler`,
 `feature/typ-kind`) plus `feature/ocr` (already an ancestor of `main`) were deleted after their containment
 was checked. Nothing user-facing was lost: every closed PR keeps its `refs/pull/N/head` on GitHub.
+
+**Correction (same round): the camera RAW family list is SEVEN, not eight.** The record above, and
+the v0.9.3 stamp commit `716016b`, name CR3 among the families `f327631` reads. They do not:
+`crates/native/src/raw.rs` gates on the seven names the crawler files as pictures — CR2, NEF, ARW,
+DNG, RAF, ORF, RW2 — and `crates/native/tests/raw.rs` pins `cr3` as NOT a camera RAW family the
+engine takes. The distinction is measured, not a wording slip: `flashraw` 0.5.3 does decode CR3 (its
+`canon::cr3` reader over the BMFF container), so the capability is in the reader — and the engine
+keeps that extension closed because this round's proofs pin real sensor data for the seven only
+(Leica M8 DNG 3916×2634, Nikon D90 NEF 4288×2848, Sony a700 ARW 4256×2856, Canon 400D CR2 3888×2592),
+and a family the suite cannot pin with a real sample is a family the engine does not claim. The
+v0.9.3 release notes carry the seven, and say so.
