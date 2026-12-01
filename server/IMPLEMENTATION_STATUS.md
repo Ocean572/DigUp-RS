@@ -5739,3 +5739,110 @@ keeps that extension closed because this round's proofs pin real sensor data for
 (Leica M8 DNG 3916×2634, Nikon D90 NEF 4288×2848, Sony a700 ARW 4256×2856, Canon 400D CR2 3888×2592),
 and a family the suite cannot pin with a real sample is a family the engine does not claim. The
 v0.9.3 release notes carry the seven, and say so.
+
+---
+
+# 2026-12-01 — v0.9.3 release chain (append to server/IMPLEMENTATION_STATUS.md after the chain closes)
+
+**The tag.** `v0.9.3` — annotated tag `dde115b`, peel `0fc7253` == `main`'s tip. Gates at that tip:
+CI run `46550583654` **success**, `server.yml` run `46550583700` **success** (`ec57704`'s Server run
+was cancelled by the correction push, which is not a gate). Release page published (not draft):
+"DigUp 0.9.3 — video answers three moments, legacy Word `.doc`, SVG pictures, camera RAW in pure
+Rust"; its body is what `update-feed.py` publishes as the feeds' notes.
+
+**Chain verdicts (fill in):**
+- Rust release run `46565475726`: … (jobs + duration + the four payload tiles on the release)
+- Homebrew workflow `46565475600`: **skipped** (this fork carries no tap token — the formula step
+  is inert; the asset list is the evidence)
+- Packages run `…`: … (REST dispatch `ref` + `inputs.ref` = `v0.9.3`; read
+  `Compiling digup-cli v0.9.3` / `Bundling DigUp_0.9.3_amd64.AppImage` in the linux job log)
+- Attached raw artifacts: `DigUp_0.9.3_x64-setup.exe` +`.sig`, `DigUp_0.9.3_amd64.AppImage` +`.sig`,
+  `DigUp_0.9.3_amd64.deb`, `DigUp_0.9.3_universal.app.tar.gz` +`.sig`, `DigUp_0.9.3_universal.dmg`
+- Feeds (`feeds-check.py v0.9.3`): six keys, version == 0.9.3, every URL 200
+
+**Gates at the tag tip (ai-ubuntu-computer, x86_64, kernel 7.0.0-38, driver 580.178.04).**
+`cargo fmt --all -- --check` rc=0; `cargo clippy --workspace --all-targets -- -D warnings` rc=0;
+`cargo test --workspace` **289 passed / 0 failed / 2 ignored**; the FEATURE gate
+`cargo test --workspace --features digup-cli/faces,digup-cli/ocr,digup-runtime/faces,digup-runtime/ocr`
+**373 passed / 0 failed / 4 ignored** (33 tests named for ocr/faces ran, OCR weights present);
+server UI vitest **98 passed** + vite build; shell node tests **34 pass / 0 fail**; contract suite
+**189 passed / 0 failed / 0 skipped, 2 deselected in 364.93 s**.
+
+**Fixture proofs re-run after the host reboot (the reboot wiped `/tmp/opencode`, so the public
+samples were re-fetched and every hash matched the suite's pin):** native RAW **4 passed** +
+watchdog **1 passed**; core `.doc` **10 passed** (with `the_nist_corpus_decodes_and_carries_its_
+measured_lines` — the four NIST TIPSTER files) and `doc` **16 passed**; runtime
+`raw_pictures_index_like_photos` + `svg_pictures_index_like_photos` **2 passed in 21.49 s**.
+
+**Provenance of what a round downloads (all SHA-256-pinned, all data, nothing executed, all out of
+git):** RAW — `rawsamples.ch` `raws/leica/m8`, `raws/nikon/d90`, `raws/sony/a700`
+(`081bc237…`, `56fab62c…`, `af64d1d5…`) and the Canon 400D CR2 (`ad715c9e…`) from
+`mono/taglib-sharp`'s raw-samples on `raw.githubusercontent.com` — its original host
+`raw.fotosite.pl` is a dead parked page, so it is a blocked host; `.doc` — `www-nlpir.nist.gov`
+`related_projects/tipster/docs/{arch31,cm13,con112,req201}.doc` (`7bdf8559…`, `e6650bdb…`,
+`a43646ec…`, `94b08b27…`), scanned: no macro/VBA entry in any of them (`strings -el` over the OLE
+directory), and two carry an `ObjectPool` (embedded objects) the reader never opens; SVG —
+`commons.wikimedia.org/wiki/Special:FilePath/{Periodic_table,Physical_World_Map,Slovenian_vowel_chart,
+Wikimedia_Bangladesh_logo}.svg` (`aa186f54…`, `8a41aaef…`, `fb256ec7…`, `95a50bdf…`), scanned: no
+`<script>`, `javascript:`, `onload`/`onerror` handler, or external `xlink:href`; OCR weights —
+`ocrs-models.s3-accelerate.amazonaws.com` through the engine's own hash-gated
+`digup download-model --ocr` (`a917b23d…`, `86c145c2…`, equal to the pins in
+`crates/runtime/src/models.rs`). Manifest: `/tmp/opencode/fa-release/downloads-manifest.txt`.
+
+**The desktop app (the People-tab law).** `scripts/package-linux.sh` rc=0 with the CUDA seams
+(`DIGUP_LLAMA_LIB=Vendor-cuda118/llama/lib`, `DIGUP_CUDA_LIBS=cuda-libs118`, llama b11461):
+`DigUp_0.9.3_amd64.AppImage` 746.59 MiB + `DigUp_0.9.3_amd64.deb` 1.28 GiB; inside the bundle:
+`digup`, `libllama.so.0`, `libggml-cuda.so`, `libcublas.so.11`, `libcublasLt.so.11`,
+`libcudart.so.11.0`, `libnccl.so.2`, `ffmpeg`, `ffprobe`, `libpdfium.so`, and the helper answers
+`faces-service` (verbs compiled in). **Relaunch pending:** the box rebooted and sits at the login
+screen (`gnome-shell --mode=gdm`, no `wayland-*` socket in `/run/user/1000`, no X server), so the
+AppRun dies in GTK init; run `/tmp/opencode/fa-release/app-093.sh` after the next login.
+
+**Chain correction (2026-12-01, after the first tag's gates hung).** The first chain run
+(`46565475726` at `0fc7253`) hung in `Gates (Ubuntu 22.04 container)` step "Build tools": apt's
+configure phase for `tzdata` opened a debconf dialog on the STEP's stdin, which the runner keeps
+open and never writes to — the step sat to its 120-min ceiling. The runner's words:
+`Setting up tzdata (2026f-0ubuntu0.22.04.1)` / `debconf: unable to initialize frontend: Dialog
+(TERM is not set)` / `falling back to frontend: Readline` / `Please select the geographic area`.
+Mechanism measured on this box on `ubuntu:22.04` with an open silent stdin: the unfixed shape sat
+at `Geographic area:` for 10+ min (alive past its own 200 s ceiling — `timeout`'s SIGTERM cannot end
+a `docker` CLI blocked reading stdin); with `DEBIAN_FRONTEND=noninteractive` there is no question and
+tzdata configures as `Etc/UTC`. Fix: PR #24 → squash commit `ea9cc42` (`server/ci/ci-apt.sh` exports
+`DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8` for the whole mirror walk; the two pre-checkout inline
+bootstraps in `ci.yml` + `rust-release.yml` export the pair; `packages.yml` installs and the
+Dockerfile were already noninteractive). PR gates: engine=pass, shell=pass, server=pass,
+publish=skipping (push-only). A rerun could not have fixed it: a release-chain job runs the TAG's tree.
+**Tag re-cut (user-driven):** `v0.9.3` → `8259620`, peel `ea9cc42`. The published release object
+(`464222586`) survived the tag delete as a Draft with an `untagged-*` URL and re-attached to the new
+tag, so it was published in place (`gh release edit --draft=false --latest`) — same title, same
+4507-char body, no duplicate release. Chain re-fired: `Rust release` run `46572835223` at `ea9cc42`.
+
+**Chain verdicts (the chain closed 2026-12-01, all runs read from the REST API at the tip).**
+- `Rust release` run `46572835223` at `ea9cc42`: **completed / success**, 04:02:35Z → 05:42:44Z (≈100 min).
+  `Contract suite (Rust payload)` success; `Gates (Ubuntu 22.04 container)` — the step that hung on the
+  first tag — green on the noninteractive apt legs. Payload tiles on the release:
+  `digup-0.9.3-linux-aarch64.tar.gz` 42,696,405 B · `digup-0.9.3-linux-x86_64.tar.gz` 49,334,164 B ·
+  `digup-0.9.3-macos-universal.tar.gz` 70,927,048 B · `digup-0.9.3-win-x64.zip` 67,498,128 B.
+- Homebrew workflow `46565475600`: **skipped** — this fork carries no `HOMEBREW_TAP_TOKEN` and the tap
+  repo is 404, so the formula step is inert (the asset list is the evidence; the step exits 0).
+- `Packages` run `46585093802` (REST dispatch `ref` + `inputs.ref` = `v0.9.3`; the linux job prints
+  `HEAD is now at ea9cc42` and `Compiling digup-cli v0.9.3`): **attempt 1 = failure**, **attempt 2 =
+  success**. Attempt 1's `linux` job died at `Bundling DigUp_0.9.3_amd64.AppImage` after 67 s with
+  `failed to bundle project: failed to run linuxdeploy` and NO linuxdeploy output in the 4048-line log
+  (the `.deb` bundled; the three linuxdeploy/AppRun URLs and the pinned `linuxdeploy-07333c6` build are
+  identical to the green v0.9.2 job `46486614426`, whose AppImage step took 80 s and finished at
+  124.40 MiB). `rerun-failed-jobs` (201) on a fresh runner answered the same step in 85 s:
+  `.deb 56.96 MiB` + `.AppImage 128.02 MiB` + both `.sig`. So: transient runner failure, not payload —
+  the four features added no C dependency (flashraw / resvg / cfb are pure Rust) and no new NEEDED
+  library for linuxdeploy to resolve. Tauri's CLI swallows the child's words, so the log cannot name
+  the cause; the diagnostic branch (`RUST_LOG: debug` + `df -h` around the bundle) is measured green
+  locally (yaml ok; shell check 72 blocks / 2 `bash -c` args / 0 broken) and was NOT pushed, since the
+  rerun answered it.
+- Attached raw update artifacts (names verbatim, the feeds point at exactly these):
+  `DigUp_0.9.3_x64-setup.exe` 32,701,674 + `.sig` · `DigUp_0.9.3_amd64.AppImage` 134,236,664 + `.sig` ·
+  `DigUp_0.9.3_amd64.deb` 34,676,936 · `DigUp_0.9.3_universal.app.tar.gz` 148,027,373 + `.sig` ·
+  `DigUp_0.9.3_universal.dmg` 164,773,480. Release asset count: 12.
+- Feeds (`feeds-check.py v0.9.3`): **ALL GREEN** — `windows-x86_64`, `linux-x86_64`, `macos-aarch64`,
+  `macos-x86_64`, `macos-universal`, `latest`: every `version=0.9.3 match=yes`, and every URL the feeds
+  name answers **200**. The `Update feeds (tag)` job succeeded and committed `update feeds: v0.9.3`
+  (`870e24b`), which is `main`'s tip.
