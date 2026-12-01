@@ -47,6 +47,10 @@ jobs:
         # Only the MIRROR changes — apt verifies the Release signatures either way. This step cannot
         # call server/ci/ci-apt.sh (the file needs the checkout, and the checkout needs git).
         run: |
+          # Noninteractive apt: a debconf question in a CI step has no answer at its stdin, so the
+          # step hangs until the job timeout (see rust-release.yml's build-tools step, measured
+          # 2026-12-01, and server/ci/ci-apt.sh, which exports the same pair).
+          export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
           codename=$(. /etc/os-release; printf %s "$VERSION_CODENAME")
           for base in http://archive.ubuntu.com/ubuntu http://azure.archive.ubuntu.com/ubuntu http://us.archive.ubuntu.com/ubuntu; do
             host=${base#*//}

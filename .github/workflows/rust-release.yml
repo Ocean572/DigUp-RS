@@ -57,6 +57,11 @@ jobs:
         # then the US carrier mirror. Inline because the checkout needs git and server/ci/ci-apt.sh
         # needs the checkout; the post-checkout legs below call the script.
         run: |
+          # tzdata asks a debconf question (the geographic area) when apt configures it, and a CI step
+          # has no one at its stdin: the dialog falls back to Readline, asks, and the step sits until
+          # the job timeout (measured on the v0.9.3 release chain 2026-12-01, this exact step, whose
+          # package list carries tzdata). debconf answers its own defaults under noninteractive.
+          export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
           codename=$(. /etc/os-release; printf %s "$VERSION_CODENAME")
           for base in http://archive.ubuntu.com/ubuntu http://azure.archive.ubuntu.com/ubuntu http://us.archive.ubuntu.com/ubuntu; do
             printf 'deb %s %s main restricted universe multiverse\ndeb %s %s-updates main restricted universe multiverse\ndeb %s %s-security main restricted universe multiverse\n' \
