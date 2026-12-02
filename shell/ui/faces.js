@@ -11,6 +11,9 @@
 "use strict";
 
 const DETECTOR = "scrfd_10g_bnkps.onnx";
+// The tier the picker defaults to — the record's default, the same pin the Rust shell and the
+// server use (shell/src-tauri/src/faces.rs: DEFAULT_EMBEDDER, crates/server/src/main.rs:2025).
+const DEFAULT_EMBEDDER = "w600k_mbf.onnx";
 // The panel paints at most this many person cards (finding-1 cure 2026-11-23,
 // measured on the bench library: a full 37k-card grid is unpaintable — the
 // cap is on PAINT, the store keeps every person; most-photo people first).
@@ -248,7 +251,7 @@ async function peopleDownload() {
   People.download = { state: "checking" };
   peopleRender();
   try {
-    await fInvoke("faces_download");
+    await fInvoke("faces_download", { embModel: People.embModel || DEFAULT_EMBEDDER });
   } catch (error) {
     People.download = { state: "failed", message: String(error) };
     peopleRender();
@@ -410,50 +413,64 @@ function peopleGateView() {
     + "chosen below, and group matching faces into people you can name. You can withdraw at "
     + "any time — scanning stops, and withdrawing never deletes photos."));
   view.append(peopleFacts(People.models));
-  const tiers = People.models.filter((m) => m.name !== DETECTOR && m.present);
+  // Every embedder pin is pickable, installed or not (the user's ask 2026-12-01): the pick NAMES
+  // the download, so choosing is possible before any weight is on disk, and the download fetches
+  // the detector + that one tier (`--faces-tier` = `FaceModelFiles::set_for_tier`,
+  // crates/runtime/src/models.rs) — not the six packs.
+  const tiers = People.models.filter((m) => m.name !== DETECTOR);
+  if (People.embModel && !tiers.some((m) => m.name === People.embModel)) People.embModel = null;
+  if (!People.embModel) {
+    People.embModel = tiers.some((m) => m.name === DEFAULT_EMBEDDER)
+      ? DEFAULT_EMBEDDER
+      : tiers.length ? tiers[0].name : null;
+  }
+  const chosen = tiers.find((m) => m.name === People.embModel);
   if (tiers.length) {
     const select = element("select", "field people-emb");
     select.title = "The embedder tier the record names — one per face store";
     // The pick is stored (People.embModel) and the option's `selected` follows it: the settings
     // page re-renders the gate on focus (which is exactly when a native dropdown closes), and a
     // hardcoded `selected` on the default would paint the pick back to w600k_mbf on every rebuild.
-    if (People.embModel && !tiers.some((m) => m.name === People.embModel)) People.embModel = null;
     for (const m of tiers) {
-      const option = element("option", "", m.name);
+      const option = element("option", "", m.name + (m.present ? "" : " — not installed"));
       option.value = m.name;
-      option.selected = m.name === (People.embModel || "w600k_mbf.onnx");
+      option.selected = m.name === People.embModel;
       select.append(option);
     }
-    if (!People.embModel) People.embModel = select.value;
-    select.addEventListener("change", () => { People.embModel = select.value; });
+    select.addEventListener("change", () => { People.embModel = select.value; peopleRender(); });
     view.append(select);
     view.append(element("p", "note people-copy",
       "The tier the record names — bigger tiers are more accurate, slower to scan, and a "
-      + "larger download. One tier per face store; the record names it."));
-  } else {
-    view.append(element("p", "note",
-      "The pinned face packs are not installed — the button below fetches them from Hugging Face; the People tab stays closed until they are in."));
-    view.append(peopleDownloadRow());
+      + "larger download. One tier per face store; the record names it. The download below "
+      + "fetches the detector and the tier chosen here; the packs you do not choose stay "
+      + "where they are."));
   }
+  if (!tiers.some((m) => m.present)) {
+    view.append(element("p", "note",
+      "Nothing is installed yet — the button below fetches the detector and the tier chosen from Hugging Face; the People tab stays closed until they are in."));
+  }
+  view.append(peopleDownloadRow());
   const line = element("div", "people-line");
   const label = element("label", "people-ack");
   const box = element("input");
   box.type = "checkbox";
   box.checked = People.ack;
   box.title = "Face recognition runs on this computer's folders, with the tier named above";
-  // The closed `Accept` must say WHY it is closed (measured 2026-12-01 on macOS): the gate stays
-  // shut until an embedder pack is in, because the record names a tier and the record's tier is
-  // what the daemon loads. A grey button with no reason reads as a broken button.
-  const closed = "Accept opens once a face model pack is downloaded — press Download face models… above";
+  // The closed `Accept` must say WHY it is closed (measured 2026-12-01 on macOS): the record names
+  // a tier, and the record's tier is what the daemon loads — so the gate opens when the tier CHOSEN
+  // is on disk. A grey button with no reason reads as a broken button.
+  const closed = chosen
+    ? `Accept opens once ${chosen.name} is downloaded — press the Download button above`
+    : "Accept opens once an embedder tier is chosen and downloaded — press the Download button above";
   box.addEventListener("change", () => {
     People.ack = box.checked;
-    accept.disabled = !box.checked || tiers.length === 0;
+    accept.disabled = !box.checked || !(chosen && chosen.present);
     accept.title = accept.disabled ? closed : "Record the acceptance and open the People tab";
   });
   label.append(box, document.createTextNode(" I understand and accept"));
   const accept = element("button", "primary", "Accept");
   accept.title = "Record the acceptance and open the People tab";
-  accept.disabled = !People.ack || tiers.length === 0;
+  accept.disabled = !People.ack || !(chosen && chosen.present);
   if (accept.disabled) accept.title = closed;
   accept.onclick = peopleAccept;
   line.append(label, accept);
@@ -462,10 +479,13 @@ function peopleGateView() {
   return view;
 }
 
-/// The packs' download row: the engine's own bytes/total, no invented numbers.
+/// The packs' download row: the engine's own bytes/total, no invented numbers. The button names
+/// the tier the picker chose, because that is what the download fetches (plus the detector).
 function peopleDownloadRow() {
   const row = element("div", "people-download");
-  const button = element("button", "", "Download face models…");
+  const tier = People.embModel || DEFAULT_EMBEDDER;
+  const button = element("button", "", `Download ${tier}…`);
+  button.title = `Fetch the detector and ${tier} from Hugging Face into the models folder`;
   button.onclick = peopleDownload;
   row.append(button);
   const state = element("span", "people-download-state");
