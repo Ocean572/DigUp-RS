@@ -263,6 +263,45 @@ def test_the_find_like_tool_names_the_minted_handle_not_the_path(mcp_scoped):
     assert find["inputSchema"]["required"] == ["media_id"]
 
 
+# The Calendar window (round thirteen, 2026-12-01, METADATA.md §4): the tools publish
+# `after`/`before` and relay the REST answer field for field — including `taken_from`, the
+# window the pool ran on. The tool authors no edge rule of its own: a date the calendar cannot
+# name is the REST route's 422 body, quoted on the tool reply.
+
+def test_the_search_tools_publish_the_calendar_window(mcp_scoped):
+    defs = rpc(mcp_scoped, READ, "tools/list", msg_id=10).json()["result"]["tools"]
+    for name in ("search", "find_like"):
+        schema = next(d for d in defs if d["name"] == name)["inputSchema"]
+        props = schema["properties"]
+        assert {"after", "before"} <= set(props), f"{name} publishes no window"
+        assert all(props[key]["type"] == "string" for key in ("after", "before")), \
+            "dates are spelled, never numeric"
+        assert "after" not in schema.get("required", []) and \
+            "before" not in schema.get("required", []), "the window is always optional"
+
+
+def test_a_windowed_tool_call_relays_the_window_the_pool_ran_on(mcp_scoped):
+    window = {"after": "2024-01-01", "before": "2024-12-31"}
+    body = {"q": "wakeboarding", "limit": 20, **window}
+    direct = mcp_scoped.post("/api/v1/search", json=body,
+                             headers={"Authorization": f"Bearer {READ}"})
+    assert direct.status_code == 200, direct.text
+    result = call(mcp_scoped, READ, "search", body)
+    assert result["isError"] is False
+    relayed, rest = dict(result["structuredContent"]), dict(direct.json())
+    for side in (relayed, rest):
+        side.pop("ms", None)
+        for hit in side["hits"]:
+            hit.pop("media_id", None)
+    assert relayed == rest, "the tool relays the REST answer, taken_from included"
+    assert relayed["taken_from"]["from_day"].startswith("2024-01-01")
+
+    refused = call(mcp_scoped, READ, "search", {"q": "x", "after": "last Tuesday"})
+    assert refused["isError"] is True, "a date the calendar cannot name is refused, not ignored"
+    assert "not a date" in refused["content"][0]["text"], \
+        "the agent's skimming text carries the API's own 422 words, not a shrug"
+
+
 def test_the_find_like_tool_relays_the_rest_answer_field_for_field(mcp_scoped):
     seed = mcp_scoped.post("/api/v1/search", json={"q": "wakeboarding", "limit": 20},
                            headers={"Authorization": f"Bearer {READ}"}).json()

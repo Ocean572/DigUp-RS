@@ -164,6 +164,14 @@ async fn execute(
             if let Some(person) = args.get("person").and_then(Value::as_i64) {
                 body["person"] = json!(person);
             }
+            // The Calendar window (round thirteen, 2026-12-01, METADATA.md §4): relayed as
+            // spelled, so the route's own 422 is what answers a date the calendar cannot
+            // name — the peer core authors no new refusals.
+            for name in ["after", "before"] {
+                if let Some(day) = args.get(name).and_then(Value::as_str) {
+                    body[name] = json!(day);
+                }
+            }
             let response = crate::search(
                 State(app),
                 Extension(ctx.clone()),
@@ -193,6 +201,12 @@ async fn execute(
             }
             if let Some(ext) = args.get("ext").and_then(Value::as_array) {
                 body["ext"] = json!(ext);
+            }
+            // The Calendar window pools the pool the reference's vector ranks (METADATA.md §4).
+            for name in ["after", "before"] {
+                if let Some(day) = args.get(name).and_then(Value::as_str) {
+                    body[name] = json!(day);
+                }
             }
             let response = crate::find_like(
                 State(app),

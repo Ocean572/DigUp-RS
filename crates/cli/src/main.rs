@@ -33,13 +33,16 @@ struct Arguments {
 }
 
 /// `Arguments.valued`: flags that need a value.
-const VALUED: [&str; 29] = [
+const VALUED: [&str; 31] = [
     "--index",
     "--limit",
     "--kind",
     "-n",
     "--zgate",
     "--z-gate",
+    // The Calendar window (`docs/implementation/METADATA.md` §4): `search` and `find-similar`.
+    "--after",
+    "--before",
     "--word-weight",
     "--new-limit",
     "--linger",
@@ -471,6 +474,36 @@ impl Arguments {
                 .map(|p| digup_core::folder_selection::upper_drive(p, cfg!(windows)))
                 .collect(),
         )
+    }
+
+    /// `--after`/`--before` (round thirteen, `docs/implementation/METADATA.md` §4): the
+    /// capture-date window. `YYYY-MM-DD` is that day whole, `YYYY-MM` its month, `YYYY` its year,
+    /// a bare integer is an epoch; both edges inclusive, and both optional (a "since" or an
+    /// "until" search). An `--after` past its `--before` is a refusal, not a window said quietly.
+    fn taken_window(&self) -> Result<Option<digup_core::dates::TakenWindow>, String> {
+        let edge = |name: &str, last: bool| -> Result<Option<i64>, String> {
+            match self.value(name) {
+                None => Ok(None),
+                Some(text) => digup_core::dates::window_edge(text, last)
+                    .map(Some)
+                    .ok_or_else(|| format!("{name} is not a date: {text} (say YYYY-MM-DD)")),
+            }
+        };
+        let from = edge("--after", false)?;
+        let to = edge("--before", true)?;
+        if let (Some(from), Some(to)) = (from, to) {
+            if from > to {
+                return Err(format!(
+                    "--after {} is after --before {}",
+                    self.value("--after").unwrap_or_default(),
+                    self.value("--before").unwrap_or_default()
+                ));
+            }
+        }
+        Ok(match (from, to) {
+            (None, None) => None,
+            (from, to) => Some((from, to)),
+        })
     }
 
     /// `Arguments.options` (main.swift:104-114): what the crawl and the estimate run under.
@@ -1988,6 +2021,7 @@ fn search(args: &Arguments) -> Result<(), String> {
     let keyword = args.keyword();
     let word_weight = args.value("--word-weight").and_then(|v| v.parse().ok());
     let z_gate = args.z_gate();
+    let taken = args.taken_window()?;
     let started = Instant::now();
 
     /// `search_all`/`search_one`'s answer: the hits paired with the store that
@@ -2022,6 +2056,8 @@ fn search(args: &Arguments) -> Result<(), String> {
         scope: &'a Option<Vec<String>>,
         word_weight: Option<f64>,
         z_gate: f64,
+        /// `--after`/`--before` (round thirteen): the capture-date window, seconds, inclusive.
+        taken: Option<digup_core::dates::TakenWindow>,
         started: Instant,
     }
 
@@ -2095,6 +2131,7 @@ fn search(args: &Arguments) -> Result<(), String> {
             prefix_last: false,
             under: scope_of(p.scope),
             person_files: None,
+            taken_between: p.taken,
         };
         let mut paired: Vec<(usize, SearchHit)> = Vec::new();
         let main_hits = searchers[0]
@@ -2158,6 +2195,7 @@ fn search(args: &Arguments) -> Result<(), String> {
             prefix_last: false,
             under: scope_of(p.scope),
             person_files: None,
+            taken_between: p.taken,
         };
         let hits = searchers[0]
             .search(p.query, vector.as_deref(), &opts)
@@ -2183,6 +2221,7 @@ fn search(args: &Arguments) -> Result<(), String> {
         scope: &scope,
         word_weight,
         z_gate,
+        taken,
         started,
     };
     let flow = if args.all() && !use_code {
@@ -2319,6 +2358,13 @@ fn search(args: &Arguments) -> Result<(), String> {
             }
         }
     }
+    // The Calendar window's own line (round thirteen, 2026-12-01, METADATA.md §3): the z's
+    // above are the POOL's, so the footer names the pool — the engine's day spellings
+    // (`window_label`), nothing the CLI invented.
+    if let Some((from, to)) = taken {
+        let (from_day, to_day) = digup_core::dates::window_label(from, to);
+        println!("(taken {from_day} → {to_day})");
+    }
     if keyword {
         println!("(keyword search · {:.0} ms)", search_ms.max(0.0));
     } else {
@@ -2367,6 +2413,7 @@ fn find(args: &Arguments) -> Result<(), String> {
     let scope = args.scope_paths();
     let ext = extensions_allow(&args.list("--ext"));
     let z_gate = args.z_gate();
+    let taken = args.taken_window()?;
     let started = Instant::now();
 
     let index = args.index_folder();
@@ -2430,6 +2477,7 @@ fn find(args: &Arguments) -> Result<(), String> {
         // Find like this answers pictures across the field: the People pool (#195-era
         // round twelve) is a text-search act, the CLI's find verb carries no pool.
         person_files: None,
+        taken_between: taken,
     };
     let mut paired: Vec<SearchHit> = searcher
         .search("", Some(&vector), &opts)
@@ -2503,6 +2551,13 @@ fn find(args: &Arguments) -> Result<(), String> {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         println!("      {}", formats::tilde(&folder, &home));
+    }
+    // The window the reference's pool was cut from (round thirteen, METADATA.md §3–§4): the
+    // verb publishes `--after`/`--before` for API/CLI clients, and the answer says the pool its
+    // z's belong to. The app's own find-like never pools (a window is a text-search act).
+    if let Some((from, to)) = taken {
+        let (from_day, to_day) = digup_core::dates::window_label(from, to);
+        println!("(taken {from_day} → {to_day})");
     }
     println!(
         "({} vectors · media encoder {:.2} s incl. start-up · search {:.0} ms)",
@@ -2799,6 +2854,7 @@ fn evaluate(args: &Arguments) -> Result<(), String> {
             prefix_last: false,
             under: None,
             person_files: None,
+            taken_between: None,
         };
         let hits = searcher
             .search(&texts[i], vectors[i].as_deref(), &opts)

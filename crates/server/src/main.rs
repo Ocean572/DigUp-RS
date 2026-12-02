@@ -1696,6 +1696,7 @@ async fn search(
             under: req.under.unwrap_or_default(),
             ext: req.ext.unwrap_or_default(),
             person: req.person,
+            taken: req.taken,
         })?;
         let mut row = match strip(reply) {
             Value::Object(row) => row,
@@ -1811,6 +1812,7 @@ async fn find_like(
             limit: req.limit,
             under: req.under.unwrap_or_default(),
             ext: req.ext.unwrap_or_default(),
+            taken: req.taken,
         })?;
         let mut row = match strip(reply) {
             Value::Object(row) => row,

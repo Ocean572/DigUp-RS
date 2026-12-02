@@ -205,6 +205,13 @@ fn execute(
             if let Some(ext) = call.get("ext").and_then(Value::as_array) {
                 fields.insert("ext".into(), json!(ext));
             }
+            // The Calendar window (round thirteen, METADATA.md §4): the spelled date rides
+            // the daemon verb verbatim — the daemon's own edge rules answer a bad spelling.
+            for name in ["after", "before"] {
+                if let Some(day) = call.get(name).and_then(Value::as_str) {
+                    fields.insert(name.into(), json!(day));
+                }
+            }
             let reply = daemon.send(fields).map_err(|e| (mcp::INTERNAL_ERROR, e))?;
             Ok(CallOutcome {
                 is_error: refused(&reply),
@@ -234,6 +241,12 @@ fn execute(
             }
             if let Some(ext) = call.get("ext").and_then(Value::as_array) {
                 fields.insert("ext".into(), json!(ext));
+            }
+            // The Calendar window is the pool the reference's vector ranks (METADATA.md §4).
+            for name in ["after", "before"] {
+                if let Some(day) = call.get(name).and_then(Value::as_str) {
+                    fields.insert(name.into(), json!(day));
+                }
             }
             let reply = daemon.send(fields).map_err(|e| (mcp::INTERNAL_ERROR, e))?;
             Ok(CallOutcome {

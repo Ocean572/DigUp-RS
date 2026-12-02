@@ -76,6 +76,8 @@ One query, the engine's answer.
 | `person` | int ≥ 1 | absent | **the People search (round twelve, 2026-11-27)**: the search is POOLED into that person's photos — the face store's rows for the person are the candidate set, and the engine's z-gate is computed **inside that pool** (modality means, pool mean, deviation all see the pool's rows), so her own standouts stand out instead of being crowded out by the global field. The store's read is consent-gated engine-side and consent-gated here: no accepted consent record for the target → the **400** faces wall, before any daemon call. A person with no photos answers empty (the honest pool, like an empty scope). Never with `code` — faces live on photos, never on code rows → 502-shaped engine refusal relayed. The field is absent in the verb when unset: every pre-round pin stays byte-identical |
 | `under` | array of folder paths | absent | **#206/#132/#188 folder scope**: the engine answers only for files under these paths — z's stay the WHOLE field's, rows outside the scope are dropped after ranking (the pinned #178/#189 shape: a keep-scope, not a pool — which is exactly why `person` above is its own field). An empty scope answers no hits |
 | `ext` | array of extensions | absent | file-type keep (lowercase, no dot): post-ranking, the engine's ranked rows ride verbatim, the filter KEEPS, it never re-scores |
+| `after` | string date | absent | **the Calendar filter (round thirteen, 2026-12-01, [`METADATA.md`](../../docs/implementation/METADATA.md) §1–§4)**: the search is POOLED into the files **taken** on or after this day — the engine's capture-date chain (`info.taken_at`: EXIF → GPS → container `creation_time` → the name → the file's own time, and every hit says which one answered, `info.taken_from`), and the z-gate is computed **inside that pool** exactly like `person`. `YYYY-MM-DD` names that day whole, `YYYY-MM` a month, `YYYY` a year, a digit string an epoch. A `number` is refused (pydantic's `string_type`: the epoch spelling is the digits as a string); a spelling the calendar cannot name answers 422 `value_error` naming its own field (`after is not a date: … (say YYYY-MM-DD)`) |
+| `before` | string date | absent | the window's last day, **inclusive on both edges**; one-sided windows are a "since" / an "until" search. `after` past its `before` is the 422 `value_error` said on **both** fields ("that window holds no day, so it has no answer") — a pool with no day has no z to report. Absent/`null` on both is the byte-parity verb. Never with `code`: code files carry no capture date. The answer says the window it ran on (`taken_from`, § below) |
 
 **Prefixes inside `q`** (the engine parses them, so every client gets them through one path):
 
@@ -90,12 +92,21 @@ search bars the typed prefixes are the surface: the **2026-11-27 bar law** retir
 toggle and the folder-scope control — the only extra control right of the kind chips is the
 **People** dropdown (`person`, above); `code` stays a box, and `name: …` / `code: …` typed in
 the field do what the flags and prefixes do. The verb fields the retired controls rode
-(`under`, `ext`) stay published — CLI and API clients keep them.
+(`under`, `ext`) stay published — CLI and API clients keep them. The **2026-12-01** round adds one
+control to the bar: the **Calendar** window (`after` / `before`), right of the People dropdown on
+both the web UI and the desktop app (a pool, like People — never a filter on the answer, and never
+on the code side).
 
 ```sh
 curl -s -X POST http://127.0.0.1:8787/api/v1/search \
   -H 'content-type: application/json' \
   -d '{"q": "wakeboarding", "limit": 5}' | jq '{strong, meaning, ms, n: (.hits|length)}'
+
+# The Calendar window: the same query, POOLED into the files taken in 2022.
+curl -s -X POST http://127.0.0.1:8787/api/v1/search \
+  -H 'content-type: application/json' \
+  -d '{"q": "wakeboarding", "limit": 5, "after": "2022-01-01", "before": "2022-12-31"}' \
+  | jq '{taken_from, strong, n: (.hits|length), from: [.hits[].info | fromjson | .taken_from]}'
 ```
 
 ```json
@@ -123,6 +134,17 @@ Field notes (engine truth, published as the engine made it):
   (`embed` of seconds, not milliseconds); after prewarm the same query embeds in hundreds.
 * `meaning: false` requests answer without the embedding path; `warning` carries the engine's
   own warning when there is one.
+* **`taken_from` rides the answer only when the query named a date window**:
+  `{"from": 1640992800, "to": 1672531199, "from_day": "2022-01-01", "to_day": "2022-12-31"}` —
+  the pool the search ran inside, spelled by the engine (its epochs and their day spellings in
+  the indexing machine's zone). A window's `z` and `strong` are **that window's**: read them
+  beside this line, never as the whole field's. Absent is the unwindowed answer, and the server
+  relays it verbatim — it authors no window of its own.
+* `hits[].info` carries the file's facts as the engine stored them, the capture date among them:
+  `taken_at` (seconds since 1970) and `taken_from` (`exif` | `gps` | `container` | `name` |
+  `file`) say the day the file was taken and **which source named it** — the chain is
+  [METADATA.md §1–§2](../../docs/implementation/METADATA.md). Every info value is a string, the
+  engine's own map shape included.
 * An empty answer is honest, not an error: `hits: []` with the engine's `strong`/`meaning` as
   it answered. `200` with no hits beats any invented explanation.
 
@@ -155,6 +177,7 @@ verbatim rows, z-scores and timings.
 | `limit` | int 1–100 | **40** | the engine's own default |
 | `under` | array of paths | unscoped | the `/search` scope law, same field |
 | `ext` | array of extensions | all | the `/search` extension keep, same field |
+| `after` / `before` | string date | absent | the `/search` Calendar window, same fields and the same 422 shapes — here the window is the **pool the reference's vector ranks**: only the pictures taken inside it compete, and the answer carries `taken_from`. The web UI and the desktop app never pool a reference search (find-like answers pictures across the field; a window is a text-search act — both fronts state that law), so these fields are for API and CLI clients |
 
 ```sh
 curl -s -X POST http://127.0.0.1:8787/api/v1/find-like \
@@ -165,7 +188,8 @@ curl -s -X POST http://127.0.0.1:8787/api/v1/find-like \
 ```json
 {"hits": [{"path": "/media/photos/IMG_2043.jpg", "kind": "image", "segment": 1,
            "segment_id": 87, "score": 0.512, "z": 3.02, "cosine": 0.71,
-           "modified": 1730000000.0, "size": 2097152, "info": {},
+           "modified": 1730000000.0, "size": 2097152,
+           "info": {"width": "4000", "taken_at": "1683504000", "taken_from": "exif"},
            "media_id": "3d91c0a7e512"}],
  "strong": 1, "meaning": true,
  "ms": {"embed": 3850, "search": 12},
@@ -765,7 +789,7 @@ what its REST admin routes answer key-free.
 
 | tool | scope | what it relays |
 |---|---|---|
-| `search` | read | the `POST /api/v1/search` answer: `hits` (path, kind, segment, score, z, loc, excerpt…), `strong`, `meaning`. `limit` defaults to **10** (max 100 — the engine's own cap) to keep agent context small; `kinds`, `code`, `name_only`, `under`, `ext` ride the REST model; the API surface adds `person` (the People filter) |
+| `search` | read | the `POST /api/v1/search` answer: `hits` (path, kind, segment, score, z, loc, excerpt…), `strong`, `meaning`. `limit` defaults to **10** (max 100 — the engine's own cap) to keep agent context small; `kinds`, `code`, `name_only`, `under`, `ext` ride the REST model; the API surface adds `person` (the People filter) and `after`/`before` (the Calendar window — a POOL, so the answer's z's are the window's and it carries `taken_from`) |
 | `status` | read | the `GET /api/v1/status` counts, verbatim |
 | `show` | read | one segment's stored full text by its `segment_id` (from a hit row) — the search daemon's `text` verb |
 | `find_like` | read | **#162/#121**: the `POST /api/v1/find-like` answer relayed. The API surface names the reference by the clicked hit's `media_id` (REST: paths never cross the API); the stdio surface is local and names it by `path`. Same gate, same rows, `found_from` relayed (stdio: with its path, local only) |

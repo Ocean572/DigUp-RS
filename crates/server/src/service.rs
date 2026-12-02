@@ -92,6 +92,10 @@ pub struct SearchParams<'a> {
     /// the search into the person's photos (z computed in the pool, the consent gate
     /// engine-side). `None` = the field-less verb, every existing pin stays byte-parity.
     pub person: Option<i64>,
+    /// `after`/`before` (round thirteen, 2026-12-01, `docs/implementation/METADATA.md` §4): the
+    /// capture-date window in seconds, inclusive on both edges, validated at the API edge.
+    /// `None` = the field-less verb (the kinds-law shape: byte-parity for every existing pin).
+    pub taken: Option<digup_services::search_service::TakenWindow>,
 }
 
 /// The `find_similar` verb's params (#162/#121, 2026-11-25): `path` is the
@@ -105,6 +109,25 @@ pub struct FindParams<'a> {
     pub limit: i64,
     pub under: Vec<String>,
     pub ext: Vec<String>,
+    /// The Calendar window (`METADATA.md` §4): the pool the reference's vector ranks.
+    pub taken: Option<digup_services::search_service::TakenWindow>,
+}
+
+/// `after`/`before` ride only when named (the kinds-law shape: a field-less verb keeps every
+/// existing pin byte-identical). The seconds are the API's validated edges, inclusive on both
+/// sides; the daemon pools the search into them (`METADATA.md` §3).
+fn insert_taken(
+    fields: &mut serde_json::Map<String, Value>,
+    taken: &Option<digup_services::search_service::TakenWindow>,
+) {
+    if let Some((from, to)) = taken {
+        if let Some(from) = from {
+            fields.insert("after".into(), Value::from(*from));
+        }
+        if let Some(to) = to {
+            fields.insert("before".into(), Value::from(*to));
+        }
+    }
 }
 
 impl SearchService {
@@ -165,6 +188,7 @@ impl SearchService {
             under,
             ext,
             person,
+            taken,
         } = params;
         let mut fields = op_fields("search");
         fields.insert("q".into(), Value::String(q.to_string()));
@@ -196,6 +220,7 @@ impl SearchService {
         if let Some(person) = *person {
             fields.insert("person".into(), Value::from(person));
         }
+        insert_taken(&mut fields, taken);
         // `if kinds:` — an empty list means "no kinds filter" in Python; None rides
         // identically, so an empty Vec also drops the field.
         if let Some(kinds) = kinds.clone().filter(|kinds| !kinds.is_empty()) {
@@ -227,10 +252,12 @@ impl SearchService {
             limit,
             under,
             ext,
+            taken,
         } = params;
         let mut fields = op_fields("find_similar");
         fields.insert("path".into(), Value::String(path.to_string()));
         fields.insert("limit".into(), Value::from(*limit));
+        insert_taken(&mut fields, taken);
         if !under.is_empty() {
             fields.insert(
                 "under".into(),

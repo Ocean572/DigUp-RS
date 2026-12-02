@@ -61,6 +61,9 @@ pub struct SearchReq {
     pub under: Option<Vec<String>>,
     /// `ext: list[str] | None = None`: extension allow-list; null/empty = no filter.
     pub ext: Option<Vec<String>>,
+    /// `after`/`before` (round thirteen, `METADATA.md` §4): the capture-date window, validated to
+    /// seconds and inclusive on both edges; `None` is the field-less verb.
+    pub taken: Option<digup_services::search_service::TakenWindow>,
 }
 
 pub struct EmbedAheadReq {
@@ -78,6 +81,8 @@ pub struct FindLikeReq {
     pub limit: i64,
     pub under: Option<Vec<String>>,
     pub ext: Option<Vec<String>>,
+    /// The Calendar window, validated edges (`METADATA.md` §4).
+    pub taken: Option<digup_services::search_service::TakenWindow>,
 }
 
 /// `q: str = Field(max_length=512)` + `code: bool` — shared by both models.
@@ -252,6 +257,53 @@ fn check_kinds(body: &Value, errors: &mut Vec<Value>) -> Option<Vec<String>> {
 /// which of the reply's paths carry this person's face. Same lax int rules as
 /// `limit` (ints, numeric strings, lossless floats), the lower bound only; null
 /// means "no filter".
+/// `after` / `before` (round thirteen, 2026-12-01, `docs/implementation/METADATA.md` §4): the
+/// capture-date window. `YYYY-MM-DD` names that day whole, `YYYY-MM` and `YYYY` a month and a year,
+/// a bare digit string an epoch; absent/`null` is the field-less verb. A number is refused like
+/// pydantic v2 refuses it for a `str` field (`string_type`) — the epoch spelling is the digits as a
+/// string. The engine's own edge rules are the gate
+/// (`digup_services::search_service::taken_window_edges`), and every refusal is the 422: a spelling
+/// the calendar cannot name no day, and an `after` past its `before` is said naming both fields,
+/// because that window holds no day at all.
+fn check_taken_window(
+    body: &Value,
+    errors: &mut Vec<Value>,
+) -> Option<digup_services::search_service::TakenWindow> {
+    let mut spelled = |name: &'static str| -> Option<String> {
+        match body.get(name) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(_) => {
+                errors.push(item(
+                    "string_type",
+                    vec![json!("body"), json!(name)],
+                    "Input should be a valid string",
+                ));
+                None
+            }
+        }
+    };
+    let after = spelled("after");
+    let before = spelled("before");
+    match digup_services::search_service::taken_window_edges(after.as_deref(), before.as_deref()) {
+        Ok(window) => window,
+        Err(message) => {
+            // One item per field the client sent: a malformed edge names itself, and the
+            // `after > before` pair puts the same words on both.
+            for (name, given) in [("after", after.as_ref()), ("before", before.as_ref())] {
+                if given.is_some() {
+                    errors.push(item(
+                        "value_error",
+                        vec![json!("body"), json!(name)],
+                        &format!("Value error, {message}"),
+                    ));
+                }
+            }
+            None
+        }
+    }
+}
+
 fn check_person(body: &Value, errors: &mut Vec<Value>) -> Option<i64> {
     let value = match body.get("person") {
         None | Some(Value::Null) => return None,
@@ -350,6 +402,7 @@ pub fn search(body: &Value) -> Result<SearchReq, Vec<Value>> {
     let name_only = check_bool(body, "name_only", false, &mut errors);
     let under = check_string_list(body, "under", &mut errors);
     let ext = check_string_list(body, "ext", &mut errors);
+    let taken = check_taken_window(body, &mut errors);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -364,6 +417,7 @@ pub fn search(body: &Value) -> Result<SearchReq, Vec<Value>> {
         name_only,
         under,
         ext,
+        taken,
     })
 }
 
@@ -439,6 +493,7 @@ pub fn find_like(body: &Value) -> Result<FindLikeReq, Vec<Value>> {
     let limit = check_limit(body, &mut errors);
     let under = check_string_list(body, "under", &mut errors);
     let ext = check_string_list(body, "ext", &mut errors);
+    let taken = check_taken_window(body, &mut errors);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -448,6 +503,7 @@ pub fn find_like(body: &Value) -> Result<FindLikeReq, Vec<Value>> {
         limit,
         under,
         ext,
+        taken,
     })
 }
 

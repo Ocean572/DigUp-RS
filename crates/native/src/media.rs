@@ -62,6 +62,27 @@ pub fn duration_of(url: &Path) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
+/// The container's own creation stamp — ffprobe's `format:creation_time`, ISO 8601 with the offset
+/// it was written with (`2022-01-10T10:20:36Z`). The Calendar filter's `container` source
+/// (`docs/implementation/METADATA.md` §1): MP4/MOV/MKV and the audio containers write it, and
+/// nothing in the engine read it before this. `None` when the container carries no stamp.
+pub fn creation_time_of(url: &Path) -> Option<i64> {
+    let text = ffmpeg::output(
+        ffmpeg::ffprobe().as_deref(),
+        &[
+            "-v".into(),
+            "error".into(),
+            "-show_entries".into(),
+            "format=creation_time".into(),
+            "-of".into(),
+            "default=noprint_wrappers=1:nokey=1".into(),
+            url.to_string_lossy().into_owned(),
+        ],
+    )
+    .ok()?;
+    digup_core::dates::container_date(text.trim())
+}
+
 /// `MediaInfo.streams(of:)`: which kinds of streams the file has.
 pub fn streams_of(url: &Path) -> (bool, bool) {
     let Ok(text) = ffmpeg::output(

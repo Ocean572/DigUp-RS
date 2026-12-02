@@ -26,6 +26,8 @@ class DigupSearch extends LitElement {
     _limit: { state: true },
     _kinds: { state: true },
     _person: { state: true },
+    _after: { state: true },                    // the Calendar window (round thirteen): spelled
+    _before: { state: true },                   // dates, an unset edge is null
   };
 
   static styles = [controlCss, css`
@@ -69,6 +71,20 @@ class DigupSearch extends LitElement {
       border-radius: var(--radius-pill);
       border: 1px solid var(--edge); background: var(--panel); color: var(--text); max-width: 14rem; }
     #people-filter:hover { border-color: var(--accent); }
+    /* The Calendar window (round thirteen, 2026-12-01, METADATA.md §3–§4): the two edges ride
+       NATIVE date inputs (the native-control rule — themed pickers, keyboard, IME), right of the
+       People dropdown. Panel law: no scroller, no height cap — it is one control tall. */
+    #calendar-filter { display: inline-flex; align-items: center; gap: 0.35rem;
+      font-size: 0.8rem; color: var(--soft); }
+    #calendar-filter input { border: 1px solid var(--edge); border-radius: var(--radius-pill);
+      background: var(--panel); color: var(--text); font: inherit; font-size: 0.8rem;
+      padding: 0.24rem 0.55rem; color-scheme: light dark; }
+    #calendar-filter input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    #calendar-filter .calendar-arrow { opacity: 0.6; }
+    #taken-clear { border: 1px solid var(--edge); border-radius: var(--radius-pill);
+      background: var(--panel); color: var(--text); font: inherit; font-size: 0.78rem;
+      padding: 0.22rem 0.6rem; cursor: pointer; }
+    #taken-clear:hover { border-color: var(--accent); color: var(--accent); }
     /* the all button is a TOGGLE (round-7 brief): pressed state while all six are on */
     #kinds-all[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
     @media (max-width: 720px) {
@@ -85,6 +101,8 @@ class DigupSearch extends LitElement {
     this._limit = 40;
     this._kinds = new Set(KINDS.map(([k]) => k));   // all ticked = null = all kinds
     this._person = null;                            // round twelve: null = everyone
+    this._after = null;                             // round thirteen: the window's edges, as spelled
+    this._before = null;
     this._text = "";
     this.names = [];
   }
@@ -99,7 +117,14 @@ class DigupSearch extends LitElement {
                 // person id or null — the ENGINE pools the search into that person's
                 // photos (candidates are her photos, z computed in that pool). The UI
                 // invents nothing; the consent wall answers the faces 400 body.
-                person: this._person },
+                person: this._person,
+                // The Calendar window (round thirteen, 2026-12-01, METADATA.md §3–§4): the
+                // spelled dates, an unset edge left null (a "since" / "until" search). The
+                // window POOLS the search — the files taken inside it are the candidates and
+                // the z's are computed inside the pool; `taken_from` on the answer says the
+                // window ran, and the footer says it. The dates go as spelled; the engine
+                // owns their edges and answers 422 for a day its calendar cannot name.
+                after: this._after || null, before: this._before || null },
     }));
   }
 
@@ -163,6 +188,19 @@ class DigupSearch extends LitElement {
             ${this.names.filter((n) => n.name).map((n) => html`
               <option value=${String(n.id)}>${`${n.name} (${n.count.toLocaleString()})`}</option>`)}
           </select>`}
+        ${this.isCode ? nothing : html`
+          <span id="calendar-filter" role="group" aria-label="Search by the day a file was taken"
+                title="Search files taken between these days (the search re-runs inside the window, and every hit says where its date came from)">
+            <input id="taken-after" type="date" aria-label="Taken on or after" .value=${this._after || ""}
+                   @change=${(e) => { this._after = e.target.value || null; this.#emit(); }}>
+            <span class="calendar-arrow" aria-hidden="true">→</span>
+            <input id="taken-before" type="date" aria-label="Taken on or before" .value=${this._before || ""}
+                   @change=${(e) => { this._before = e.target.value || null; this.#emit(); }}>
+            ${this._after || this._before ? html`
+              <button id="taken-clear" type="button" title="Search every day"
+                      @click=${() => { this._after = null; this._before = null; this.#emit(); }}>any time</button>`
+              : nothing}
+          </span>`}
         <button id="kinds-all" type="button" aria-pressed=${String(this._kinds.size === KINDS.length)}
                 title=${this._kinds.size === KINDS.length
                   ? "All kinds on — click to clear them all" : "Turn all kinds on"}

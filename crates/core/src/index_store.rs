@@ -597,6 +597,7 @@ impl IndexStore {
         }
         if version == SCHEMA_VERSION {
             self.mode.set(StoreMode::V7);
+            self.stamp_capture_dates_quietly();
             return Ok(());
         }
         if version == 6 {
@@ -641,8 +642,17 @@ impl IndexStore {
         self.db.set_busy_timeout_ms(crate::db::BUSY_TIMEOUT_MS)?;
         if self.db.user_version()? == SCHEMA_VERSION {
             self.mode.set(StoreMode::V7);
+            self.stamp_capture_dates_quietly();
         }
         result
+    }
+
+    /// The capture-date fill is best-effort at open: an index on a read-only share cannot be
+    /// stamped, and that must not stop it being read (`status` and the keyword side need no
+    /// dates). The date verbs name the missing stamp when they are asked
+    /// (`file_ids_with_taken_between`).
+    fn stamp_capture_dates_quietly(&self) {
+        let _ = self.stamp_capture_dates();
     }
 
     /// Fresh-store v6 → v7 (schema shape only, `schema::portable_sql`): the anchors table, the
@@ -1758,9 +1768,37 @@ PRAGMA user_version = 5;"
         id: i64,
         state: &str,
         detail: Option<&str>,
-        info: HashMap<String, String>,
+        mut info: HashMap<String, String>,
     ) -> Result<()> {
         self.write_guard()?;
+        // The Calendar filter's floor (`docs/implementation/METADATA.md` §1): a file the EXIF/GPS
+        // chain and the container never dated is dated by its own name, then by its modification
+        // time — the chain's last two steps, which need nothing but the row. The label says which,
+        // so an answer never presents a scanned-by-mtime file as a captured one.
+        //
+        // Only rows the index FINISHED (`done`/`partial` — the rows the searcher answers): a
+        // `skipped` file has no segments, answers no search, and writing an info map onto a row
+        // Swift stored as NULL would move the parity gate's bytes for a fact nothing reads.
+        if !info.contains_key("taken_at") && matches!(state, "done" | "partial") {
+            let mut rows: Vec<(Option<String>, i64)> = Vec::new();
+            self.db.query(
+                "SELECT path, CAST(mtime AS INTEGER) FROM files WHERE id = ?",
+                vec![Sql::Int(id)],
+                |row| {
+                    rows.push((row.text(0), row.int(1)));
+                    Ok(())
+                },
+            )?;
+            if let Some((path, mtime)) = rows.into_iter().next() {
+                let from = crate::dates::name_date(&path.unwrap_or_default())
+                    .map(|epoch| (epoch, "name"))
+                    .or((mtime > 0).then_some((mtime, "file")));
+                if let Some((epoch, label)) = from {
+                    info.insert("taken_at".to_string(), epoch.to_string());
+                    info.insert("taken_from".to_string(), label.to_string());
+                }
+            }
+        }
         let json = if info.is_empty() {
             None
         } else {
@@ -1780,6 +1818,137 @@ PRAGMA user_version = 5;"
                 Sql::Int(id),
             ],
         )
+    }
+
+    // MARK: Capture dates (docs/implementation/METADATA.md)
+
+    /// The one-time capture-date fill (`METADATA.md` §2): every stored `info.taken` (the Swift-era
+    /// EXIF string) becomes `info.taken_at` (seconds) + `info.taken_from` (`exif`), the files with
+    /// no EXIF date are dated by their own name (`name`), and everything left is dated by its
+    /// modification time (`file`); then the expression index the mask query needs.
+    ///
+    /// Measured on this box against the live app index (173 225 files, 90 076 with an EXIF string):
+    /// the fill 0.42 s, the index 0.08 s; the mask query then answers one year's window (9 519 ids)
+    /// in **2.3 ms**, against 48 ms unindexed and 81 ms parsing the string per query. The meta key
+    /// `taken_at_epoch` is the stamp: a store that has it pays nothing at open. New files carry the
+    /// keys from `finish`; this fills only what a pre-Calculator index stored.
+    pub fn stamp_capture_dates(&self) -> Result<()> {
+        if !self.is_v7() || self.meta("taken_at_epoch")?.is_some() {
+            return Ok(()); // a v6 store is a verbatim read: no writes here (the compat law)
+        }
+        let mut rows: Vec<(i64, Option<String>, i64, Option<String>)> = Vec::new();
+        self.db.query(
+            "SELECT id, path, CAST(mtime AS INTEGER), json_extract(info, '$.taken') \
+             FROM files \
+             WHERE state IN ('done', 'partial') AND json_extract(info, '$.taken_at') IS NULL",
+            [],
+            |row| {
+                rows.push((row.int(0), row.text(1), row.int(2), row.text(3)));
+                Ok(())
+            },
+        )?;
+        // One wall clock converts once: a library repeats the same `DateTimeOriginal` across the
+        // burst of a day, and `mktime` is the expensive half of the fill.
+        let mut wall: HashMap<String, Option<i64>> = HashMap::new();
+        let mut updates: Vec<(i64, i64, &'static str)> = Vec::with_capacity(rows.len());
+        for (id, path, mtime, taken) in rows {
+            let chain = taken.as_deref().and_then(|text| {
+                let epoch = match wall.get(text) {
+                    Some(parsed) => *parsed,
+                    None => {
+                        let parsed = crate::dates::exif_date(text, None);
+                        wall.insert(text.to_string(), parsed);
+                        parsed
+                    }
+                };
+                epoch.map(|epoch| (epoch, "exif"))
+            });
+            let from_name =
+                crate::dates::name_date(&path.unwrap_or_default()).map(|epoch| (epoch, "name"));
+            let from_file = (mtime > 0).then_some((mtime, "file"));
+            let chain = chain.or(from_name).or(from_file);
+            if let Some((epoch, label)) = chain {
+                updates.push((id, epoch, label));
+            }
+        }
+        // The meta stamp is the day the fill ran, spelled as a date: `status` shows it, and its
+        // presence is what the date verbs check.
+        let today = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or(0);
+        let stamp = match crate::dates::local_date(today) {
+            Some((year, month, day)) => format!("{year:04}-{month:02}-{day:02}"),
+            None => today.to_string(),
+        };
+        self.db.transaction(|| {
+            let mut pending = updates.iter();
+            self.db.run_keeping(
+                "UPDATE files SET info = json_set(COALESCE(info, '{}'), '$.taken_at', ?, \
+                 '$.taken_from', ?) WHERE id = ?",
+                |send| {
+                    for (id, epoch, label) in pending.by_ref() {
+                        // Both values are STRINGS: the engine's info map is `[String: String]`
+                        // (Swift's cast, `searcher.rs`'s hit loop, `info_of`), and a number in it
+                        // makes the whole map fall back to empty — a file would lose every fact
+                        // the index knows about it. The mask query casts the digits itself.
+                        send(vec![
+                            Sql::Text(epoch.to_string()),
+                            Sql::Text(label.to_string()),
+                            Sql::Int(*id),
+                        ])?;
+                    }
+                    Ok(())
+                },
+            )?;
+            // The query must spell the expression EXACTLY this way, or SQLite scans: measured
+            // 48 ms → 2.3 ms on the 173k-row index.
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS files_taken_at \
+                 ON files(cast(json_extract(info,'$.taken_at') as integer))",
+            )?;
+            self.set_meta("taken_at_epoch", Some(&stamp))
+        })
+    }
+
+    /// The Calendar filter's pool (`METADATA.md` §3): the ids of the files whose capture epoch is
+    /// inside the window, inclusive on **both** edges; an absent edge is unbounded. The window is a
+    /// POOL — the caller intersects it with the other pools and the z-statistics see these rows
+    /// only, exactly as `person:` does. A store the fill has not stamped refuses: a date search
+    /// that quietly ignored the window would answer the whole field's winners for it.
+    pub fn file_ids_with_taken_between(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+    ) -> Result<Vec<i64>> {
+        if !self.is_v7() || self.meta("taken_at_epoch")?.is_none() {
+            return Err(crate::db::Error::Failure(
+                "this index has no capture dates: re-index it with this DigUp to search by date"
+                    .into(),
+            ));
+        }
+        let (sql, args): (&str, Vec<Sql>) = match (from, to) {
+            (Some(from), Some(to)) => (
+                "SELECT id FROM files \
+                 WHERE cast(json_extract(info,'$.taken_at') as integer) BETWEEN ? AND ?",
+                vec![Sql::Int(from), Sql::Int(to)],
+            ),
+            (Some(from), None) => (
+                "SELECT id FROM files WHERE cast(json_extract(info,'$.taken_at') as integer) >= ?",
+                vec![Sql::Int(from)],
+            ),
+            (None, Some(to)) => (
+                "SELECT id FROM files WHERE cast(json_extract(info,'$.taken_at') as integer) <= ?",
+                vec![Sql::Int(to)],
+            ),
+            (None, None) => ("SELECT id FROM files", vec![]),
+        };
+        let mut ids = Vec::new();
+        self.db.query(sql, args, |row| {
+            ids.push(row.int(0));
+            Ok(())
+        })?;
+        Ok(ids)
     }
 
     // MARK: Segments

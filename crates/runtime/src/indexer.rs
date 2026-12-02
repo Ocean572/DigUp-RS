@@ -158,13 +158,28 @@ enum Payload {
     Audio {
         pieces: Vec<media::MediaPiece>,
         duration: f64,
+        /// The container's own `creation_time` as an epoch (`docs/implementation/METADATA.md` §1),
+        /// the Calendar filter's `container` source. `None` when the container carries no stamp.
+        created: Option<i64>,
     },
     Video {
         frames: Vec<media::MediaPiece>,
         sound: Vec<media::MediaPiece>,
         duration: f64,
+        created: Option<i64>,
     },
     Code(code::File),
+}
+
+/// The Calendar filter's keys (`docs/implementation/METADATA.md` §1): the capture epoch the chain
+/// names, and the label saying which source answered it — `exif`, `gps` or `container`. The files
+/// with neither get their date from `IndexStore::finish` (the name, then the file's own time).
+/// `info.taken` keeps its Swift-era bytes: these keys are additive.
+fn stamp_taken(info: &mut HashMap<String, String>, chain: Option<(i64, &str)>) {
+    if let Some((at, from)) = chain {
+        info.insert("taken_at".to_string(), at.to_string());
+        info.insert("taken_from".to_string(), from.to_string());
+    }
 }
 
 /// `Range.clamped(to: 0..<upper)` (`Indexer.swift`'s clamps): an empty range collapses onto
@@ -1213,7 +1228,12 @@ impl Indexer {
             FileKind::Audio => (|| -> std::result::Result<(), ExtractError> {
                 let (pieces, duration) =
                     media::windows(&url, options.audio_window, options.audio_hop, 2.0, folder)?;
-                prepared.payload = Payload::Audio { pieces, duration };
+                let created = media::creation_time_of(&url);
+                prepared.payload = Payload::Audio {
+                    pieces,
+                    duration,
+                    created,
+                };
                 Ok(())
             })(),
             FileKind::Video => (|| -> std::result::Result<(), ExtractError> {
@@ -1224,10 +1244,12 @@ impl Indexer {
                 } else {
                     Vec::new()
                 };
+                let created = media::creation_time_of(&url);
                 prepared.payload = Payload::Video {
                     frames,
                     sound,
                     duration,
+                    created,
                 };
                 Ok(())
             })(),
@@ -1316,15 +1338,20 @@ impl Indexer {
             } => self
                 .doc(&batch[0], chunks, read.clone(), *total, *characters, later)
                 .map(|result| results[0] = result),
-            Payload::Audio { pieces, duration } => self
-                .audio(&batch[0], pieces, *duration)
+            Payload::Audio {
+                pieces,
+                duration,
+                created,
+            } => self
+                .audio(&batch[0], pieces, *duration, *created)
                 .map(|result| results[0] = result),
             Payload::Video {
                 frames,
                 sound,
                 duration,
+                created,
             } => self
-                .video(&batch[0], frames, sound, *duration)
+                .video(&batch[0], frames, sound, *duration, *created)
                 .map(|result| results[0] = result),
             Payload::Code(code) => self.code(&batch[0], code).map(|result| results[0] = result),
         };
@@ -1451,6 +1478,10 @@ impl Indexer {
                 if let Some(taken) = &item.image.taken {
                     info.insert("taken".to_string(), taken.clone());
                 }
+                stamp_taken(
+                    &mut info,
+                    item.image.taken_at.zip(item.image.taken_from.as_deref()),
+                );
                 // Swift counts graphemes for both (`item.ocr.count`, Indexer.swift:563, 565):
                 // an OCR line of marks-on-letters says half the characters the engine says.
                 let ocr_chars = digup_core::xmlscan::grapheme_len(&item.ocr);
@@ -1844,6 +1875,7 @@ impl Indexer {
         file: &FileRecord,
         pieces: &[media::MediaPiece],
         duration: f64,
+        created: Option<i64>,
     ) -> Result<(String, Option<String>)> {
         if pieces.is_empty() {
             self.store
@@ -1887,6 +1919,7 @@ impl Indexer {
             }
             let mut info: HashMap<String, String> = HashMap::new();
             info.insert("duration".to_string(), format!("{duration:.1}"));
+            stamp_taken(&mut info, created.map(|at| (at, "container")));
             self.store.finish(file.id, "done", None, info)?;
             Ok(())
         })?;
@@ -1902,6 +1935,7 @@ impl Indexer {
         frames: &[media::MediaPiece],
         sound: &[media::MediaPiece],
         duration: f64,
+        created: Option<i64>,
     ) -> Result<(String, Option<String>)> {
         if frames.is_empty() && sound.is_empty() {
             self.store
@@ -1971,6 +2005,7 @@ impl Indexer {
             info.insert("duration".to_string(), format!("{duration:.1}"));
             info.insert("frames".to_string(), frames.len().to_string());
             info.insert("sound_windows".to_string(), sound.len().to_string());
+            stamp_taken(&mut info, created.map(|at| (at, "container")));
             self.store.finish(file.id, "done", None, info)?;
             Ok(())
         })?;

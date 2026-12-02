@@ -16,6 +16,9 @@ Companion documents:
 - `api.md`, `deployment.md`, `operations.md` — written as those parts are implemented.
 - [`../RUST_PORT_AUDIT.md`](../RUST_PORT_AUDIT.md) — the Rust port's audit ledger: every seam,
   its parity measurement, and the gates that closed the port (2026-11-15).
+- [METADATA.md](METADATA.md) — capture dates, the Calendar filter: the PhotoPrism and Immich
+  precedence lists quoted from their sources, the epoch's storage with its measured costs, the pool
+  semantics of a date window, and the labels every hit carries (2026-12-01).
 
 ---
 

@@ -212,6 +212,9 @@ svg { display: block; }
    chip-shaped button rides the kind-chip row + its own anchored panel. */
 .dropdown-chip { max-width: 220px; }
 .dropdown-chip .dropdown-caret { opacity: 0.55; font-size: 10px; }
+/* The Calendar chip (round thirteen): its label is a date pair, so it gets more room than a kind. */
+.calendar-chip { max-width: 280px; }
+.calendar-chip > span:first-child { min-width: 0; text-overflow: ellipsis; }
 .dropdown-menu {
   /* LAW 2026-11-24/25 (measured twice): position:absolute INSIDE #content. A fixed
      element paints on the root layer under this app's webview pins — below the photos,
@@ -262,6 +265,46 @@ svg { display: block; }
 }
 .dropdown-row:hover { background: var(--fill-strong); }
 .dropdown-row.selected { background: var(--accent); color: var(--on-accent); }
+
+/* The Calendar panel (round thirteen, 2026-12-01): the window's two edges, the quick ranges, and
+   the two acts. Panel law: no scroller, no height cap — the content is three rows tall. */
+.calendar-menu { gap: 6px; }
+.calendar-edges { display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
+.calendar-date {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--fill);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  /* The native picker follows the app's theme (the panel paints --card). */
+  color-scheme: light dark;
+}
+.calendar-date:focus { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
+.calendar-arrow { opacity: 0.55; font-size: 11px; }
+.calendar-presets { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 4px; }
+.calendar-preset,
+.calendar-act {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--fill);
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.calendar-preset:hover,
+.calendar-act:hover { background: var(--fill-strong); }
+.calendar-acts { display: flex; gap: 4px; padding: 0 4px 2px; }
+.calendar-act { flex: 1; text-align: center; }
+.calendar-act.apply { background: var(--accent); color: var(--on-accent); }
 
 /* Results and the preview beside them */
 

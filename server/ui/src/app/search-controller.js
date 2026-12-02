@@ -32,6 +32,13 @@ export function createSearchController({ api, store, pause = TYPING_PAUSE }) {
       // are her photos, the z-gate computed in that pool; consent-gated server-side,
       // the faces 400 body). An absent field keeps the byte-parity verb.
       if (f.person) body.person = f.person;
+      // The Calendar window (round thirteen, 2026-12-01, METADATA.md §3–§4): the spelled dates
+      // ride the verb, an unset edge left out entirely (the kinds-law shape: a field-less verb
+      // keeps every existing pin byte-identical). The ENGINE pools the search into the files
+      // taken inside the window and computes the z's inside that pool; the answer says which
+      // window it ran on (`taken_from`), and the footer relays it.
+      if (f.after) body.after = f.after;
+      if (f.before) body.before = f.before;
     }
     return body;
   }
@@ -84,7 +91,10 @@ export function createSearchController({ api, store, pause = TYPING_PAUSE }) {
    *  resolves the handle and the engine embeds the reference (media encoder) and
    *  ranks the pool by cosine: the same 2.0σ gate, the same filter chain, the
    *  same verbatim rows. The current kind/scope/ext filters ride the same fields
-   *  as a text search (the People filter does not: find-like answers pictures).
+   *  as a text search (the chip law — the engine's z's ride verbatim, the UI invents
+   *  nothing). The People filter does not ride, and neither does the Calendar window
+   *  (round thirteen): find-like answers pictures across the field, a pool is a
+   *  text-search act — the web UI states that law on both fronts.
    *  The generation law rides (a late answer never overwrites newer typing), and
    *  the rows land in the SAME results machinery — groups, the weaker fold, the
    *  selection bookkeeping. */

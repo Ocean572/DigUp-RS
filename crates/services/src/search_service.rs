@@ -334,6 +334,103 @@ pub fn hit_fields(hit: &SearchHit) -> Value {
     hit_fields_strong_text(hit, None, None)
 }
 
+/// The Calendar window's shape, re-exported for the fronts that read the verb fields (the API's
+/// request models, the MCP relay): the seconds, inclusive on both edges.
+pub use digup_core::dates::TakenWindow;
+
+/// `after`/`before` (round thirteen, 2026-12-01, `docs/implementation/METADATA.md` §4): the
+/// capture-date window from the verb's fields. `YYYY-MM-DD` names that day whole, `YYYY-MM` and
+/// `YYYY` a month and a year, a JSON number an epoch; both edges inclusive, and both optional (a
+/// "since" or an "until" search). A spelling the calendar cannot name is a refusal, and so is an
+/// `after` past its `before`: a window answered quietly as the whole field's answer would be the
+/// engine inventing a number. The answer's own rows carry their dates and their sources
+/// (`info.taken_at`, `info.taken_from`), relayed verbatim by `hit_fields`.
+fn taken_window(
+    request: &serde_json::Map<String, Value>,
+) -> Result<Option<digup_core::dates::TakenWindow>, String> {
+    let edge = |name: &str, last: bool| -> Result<Option<i64>, String> {
+        let spelled = match request.get(name) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Number(number)) => {
+                let seconds = number
+                    .as_i64()
+                    .ok_or(format!("{name}: not a whole number"))?;
+                return if seconds >= 0 {
+                    Ok(Some(seconds))
+                } else {
+                    Err(format!("{name}: {seconds} is before the epoch"))
+                };
+            }
+            Some(Value::String(text)) => text.clone(),
+            Some(other) => return Err(format!("{name}: not a date ({other})")),
+        };
+        digup_core::dates::window_edge(&spelled, last)
+            .map(Some)
+            .ok_or_else(|| format!("{name} is not a date: {spelled} (say YYYY-MM-DD)"))
+    };
+    let from = edge("after", false)?;
+    let to = edge("before", true)?;
+    if let (Some(from), Some(to)) = (from, to) {
+        if from > to {
+            return Err(
+                "after is after before: that window holds no day, so it has no answer".to_string(),
+            );
+        }
+    }
+    Ok(match (from, to) {
+        (None, None) => None,
+        (from, to) => Some((from, to)),
+    })
+}
+
+/// The API edge's capture-date check (`docs/implementation/METADATA.md` §4): the spellings the
+/// `after`/`before` fields take — `YYYY-MM-DD` (that day, whole), `YYYY-MM`, `YYYY`, or a bare
+/// epoch — and the window they name, seconds, inclusive on both edges. `None` is the field-less
+/// verb; an `Err` is the text the API answers with its 422, and an `after` past its `before` is
+/// one of them, naming both.
+pub fn taken_window_edges(
+    after: Option<&str>,
+    before: Option<&str>,
+) -> Result<Option<digup_core::dates::TakenWindow>, String> {
+    let edge = |name: &str, text: Option<&str>, last: bool| -> Result<Option<i64>, String> {
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        digup_core::dates::window_edge(text, last)
+            .map(Some)
+            .ok_or_else(|| format!("{name} is not a date: {text} (say YYYY-MM-DD)"))
+    };
+    let from = edge("after", after, false)?;
+    let to = edge("before", before, true)?;
+    if let (Some(from), Some(to)) = (from, to) {
+        if from > to {
+            return Err(format!(
+                "after {} is after before {}: that window holds no day, so it has no answer",
+                after.unwrap_or_default(),
+                before.unwrap_or_default()
+            ));
+        }
+    }
+    Ok(match (from, to) {
+        (None, None) => None,
+        (from, to) => Some((from, to)),
+    })
+}
+
+/// The window the answer ran on, spelled for the consumer that must not mistake a window's z's for
+/// the whole field's (`taken_from`, `METADATA.md` §3): the engine's own epochs and their day
+/// spellings in the machine's zone.
+fn taken_from_label(window: Option<digup_core::dates::TakenWindow>) -> Option<Value> {
+    let (from, to) = window?;
+    let (from_day, to_day) = digup_core::dates::window_label(from, to);
+    Some(serde_json::json!({
+        "from": from,
+        "to": to,
+        "from_day": from_day,
+        "to_day": to_day,
+    }))
+}
+
 /// The #178 shape: `strong` (`--strong`'s cutoff, per row) and `text` (`--text`'s
 /// stored segment text) ride in only when the caller knows them.
 pub fn hit_fields_text(hit: &SearchHit, strong: Option<bool>, text: Option<&str>) -> Value {
@@ -744,6 +841,9 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                     }
                     None => None,
                 };
+            // The Calendar window (`METADATA.md` §4): the search pools into the files taken
+            // between the edges, exactly as `person:` pools into a person's photos.
+            let taken = taken_window(request)?;
             let started = Instant::now();
             let mut vector: Option<Vec<f32>> = None;
             let mut warning: Option<String> = None;
@@ -784,6 +884,7 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 prefix_last,
                 under: (!under.is_empty()).then_some(under.as_slice()),
                 person_files: person_pool.as_ref(),
+                taken_between: taken,
             };
             let hits: Vec<SearchHit> = if code {
                 let Some(code_searcher) = state.code_searcher.as_mut() else {
@@ -835,6 +936,11 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 serde_json::json!(digup_core::scoring::strong_count(&scores, 0.5)),
             );
             reply.insert("meaning".into(), Value::Bool(vector.is_some()));
+            // The window the answer ran on, when there was one (`METADATA.md` §3): no consumer
+            // may read a window's z's as the whole field's, so the answer says which it is.
+            if let Some(window) = taken_from_label(taken) {
+                reply.insert("taken_from".into(), window);
+            }
             let embed_ms = {
                 // Int(_:): milliseconds, truncated. embed = embedded − started;
                 // search = now − embedded (Date().timeIntervalSince(embedded)).
@@ -899,6 +1005,9 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                         .collect()
                 })
                 .unwrap_or_default();
+            // The Calendar window rides `find like this` too (`METADATA.md` §4): the pool the
+            // reference's own vector ranks is the window's files.
+            let taken = taken_window(request)?;
             let started = Instant::now();
             let mut vector: Option<Vec<f32>> = None;
             let mut warning: Option<String> = None;
@@ -959,6 +1068,7 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 // text-search act (round twelve), and the merged bar law sends no pool here
                 // on any front (the shell and web panels document the same law).
                 person_files: None,
+                taken_between: taken,
             };
             let reference = path.to_string();
             let (roots, skipped, types) = (
@@ -991,6 +1101,11 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 serde_json::json!(digup_core::scoring::strong_count(&scores, 0.5)),
             );
             reply.insert("meaning".into(), Value::Bool(vector.is_some()));
+            // The window the answer ran on, when there was one (`METADATA.md` §3): no consumer
+            // may read a window's z's as the whole field's, so the answer says which it is.
+            if let Some(window) = taken_from_label(taken) {
+                reply.insert("taken_from".into(), window);
+            }
             reply.insert(
                 "ms".into(),
                 serde_json::json!({

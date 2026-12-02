@@ -5846,3 +5846,70 @@ tag, so it was published in place (`gh release edit --draft=false --latest`) —
   `macos-x86_64`, `macos-universal`, `latest`: every `version=0.9.3 match=yes`, and every URL the feeds
   name answers **200**. The `Update feeds (tag)` job succeeded and committed `update feeds: v0.9.3`
   (`870e24b`), which is `main`'s tip.
+
+# 2026-12-01 — round thirteen: the Calendar filter (capture dates on every front)
+
+The user's ask: search by the day a file was taken, on every front. Canon:
+`docs/implementation/METADATA.md` (the PhotoPrism/Immich precedence lists quoted from their
+sources, the storage measurement, the POOL semantics, the verb names). The chain per file is
+`exif` (0x9003 → 0x9004 → IFD0 0x0132, subsec 0x9006/0x9005/0x9007) → `gps` (0x0011 + 0x0007, UTC)
+→ `container` (ffprobe `format=creation_time`, read with the offset it carries) → `name` → `file`
+(mtime), and the answer says which one answered: `info.taken_at` (seconds, spelled as a string)
+and `info.taken_from` (`exif` | `gps` | `container` | `name` | `file`).
+
+**Storage (measured on this box, ai-ubuntu-computer, against a copy of the live app index —
+173 225 files, 90 076 with an EXIF `taken` string):** the mask the window needs (9 519 ids) costs
+81 ms parsing `info.taken` with `strftime`, 48 ms with the epoch stored and unindexed, **2.3 ms**
+with an expression index on the JSON key, 2.1 ms with a real column. The column is 2.1 ms and
+spends a schema v8 plus a change to the pinned `FILES` bytes; the expression index reaches the same
+speed with `PRAGMA user_version` **staying 7**, so v8 is not spent. `files_taken_at ON
+files(cast(json_extract(info,'$.taken_at') as integer))` — the query must spell that cast exactly,
+or SQLite scans (the pin reads `EXPLAIN QUERY PLAN`). Rust backfill 0.42 s, index build 0.08 s.
+
+**The pool law (METADATA.md §3):** a window is a POOL like `person:`, not a post-keep — the
+window's files are the candidates and the z-statistics see only those rows. The answer carries
+`taken_from: {from, to, from_day, to_day}` so no consumer reads a window's z's as the field's.
+`after > before` refuses (a window with no day has no z to report); a window holding no file answers
+no hits, like an empty scope. `under`/`ext` keep their pinned #178 post-keep shape.
+
+**Surfaces.** Engine: `crates/core/src/dates.rs` (the arithmetic, no new dependency — Hinnant
+civil days, `mktime` for a zone-less wall clock, the container's own offset), `crates/native`
+(EXIF/GPS tags, ffprobe `creation_time`), the indexer (`stamp_taken`), the store (the fill at
+open, the mask, the expression index), the searcher (`taken_between`, the 3-pool intersection).
+Verb: `search`/`find_similar` take `after`/`before` and answer `taken_from`. CLI:
+`--after`/`--before` on `search` and `find`, and a human footer naming the pool. API:
+`POST /api/v1/search` + `/api/v1/find-like`, strings only (a JSON number is pydantic's
+`string_type`), a day the calendar cannot name is a 422 `value_error` naming its field, the
+inverted pair is said naming both. MCP: the `search`/`find_like` schemas publish both dates, the
+tool relays the REST answer verbatim, and a 422's `detail` LIST now reaches the agent's skimming
+text (the API's own words joined — it was "the engine refused"). Shell: the Calendar chip right of
+People, an anchored panel with two native date inputs, five quick ranges, Apply / Any time; the
+status line says `Taken <from_day> → <to_day>`. Web UI: the same window right of the People
+dropdown, two native `<input type=date>`, `any time`, and the footer line. Code mode drops the
+window (code files carry no capture date) and find-like never pools on both fronts.
+
+**Gates on this box.**
+- `cargo test -p digup-core --lib dates::` 6 passed; `crates/native/tests/exif_dates.rs` 8;
+  `crates/core/tests/capture_dates.rs` **7** (chain stamps every `done` file, per-source
+  precedence, the string-typed keys, inclusive edges + the expression index present, the
+  pre-Calculator fill (idempotent, `taken` bytes kept, an unstamped store refuses with "no
+  capture dates"), the skipped-row law, a reindex never replaces an answered date).
+- `cargo test -p digup-core -p digup-native -p digup-services -p digup-cli -p digup-server`:
+  0 failed. `cargo fmt --all` + `cargo clippy --all-targets -- -D warnings`: clean.
+- Cross-engine parity (`cargo test -p digup-runtime --test index`): the dump canonicalizes what
+  the frozen Swift twin cannot have — `USER_VERSION` 7 → 6, `taken_at`/`taken_from` out of the
+  `info` bytes, and the fill's own `META|taken_at_epoch` line. The stamp writes only rows the
+  index FINISHED (`done`/`partial`): a `skipped` row keeps its NULL info, which is the byte the
+  gate compares (measured: stamping skipped rows moved 15 dump lines and the gate said so).
+- Web UI: `npm test` **104 passed** (16 files; new Calendar pins in `digup-search.test.js`,
+  `search-controller.test.js`, and a new `digup-footer.test.js`), `npm run build` green.
+- Shell: `node --test shell/tests/*.test.cjs` **49 passed** (7 Calendar pins: the verb fields as
+  spelled dates with an unset edge left out, the chip's words, the panel's shape and its acts,
+  the panel law — no scroller, no height cap — and the bar order kinds → People → Calendar → Code).
+- HTTP edge, measured against the shipped binary on this box (a 4-file smoke index): a 2024 window
+  answers 1 hit with `taken_from {from:1704088800, from_day:"2024-01-01", to:1735711199,
+  to_day:"2024-12-31"}`; 1971 answers `hits []` + `strong 0` with its window; `after` alone answers
+  `to_day:"latest"`, `before` alone `from_day:"earliest"`; `"2024"`/`"2024-03"` reach a year and a
+  month; a number is `{"type":"string_type","loc":["body","after"],…}`; `"last Tuesday"` is
+  `value_error` naming `after`; the inverted pair is `value_error` on both fields on `/search` and
+  on `/find-like`; `null` edges are the field-less verb (no `taken_from` on the reply at all).

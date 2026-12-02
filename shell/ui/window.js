@@ -34,6 +34,9 @@ const state = {
   filter: null,         // a FILTERS key, "code", or null for everything
   person: null,         // the People search (round twelve, 2026-11-27): a person id, null =
                         // everyone — the engine POOLS the search into that person's photos
+  taken: null,          // the Calendar search (round thirteen, 2026-12-01): {from, to} spelled as
+                        // dates ("YYYY-MM-DD", either side optional), null = any time — the engine
+                        // POOLS the search into the files taken inside the window (METADATA.md §3)
   people: [],           // the store's NAMED people (the dropdown's list; empty = no consent, hidden)
   text: "",             // what was searched (without "code:")
   ranked: [],           // the strong results, best first
@@ -51,6 +54,8 @@ const state = {
   composing: false,
   error: null,
   findFrom: null,       // the last answer is a "find like this" (#162/#121): {path, kind} of the reference
+  takenFrom: null,      // the Calendar window the last answer ran on, verbatim from the engine
+                        // ({from, to, from_day, to_day}): the z's are that window's, not the field's
   warning: null,        // the engine's own warning on the last answer, relayed verbatim
   info: { folders: [], hotkey: null, hasCode: false },
   app: {},              // indexing and the model, from the shell (status.rs): line, progress, caveat, counts
@@ -73,6 +78,7 @@ function run() {
   state.navigated = false;
   state.error = null;
   state.findFrom = null;   // the query answers a query — the find-like marker is the last answer's
+  state.takenFrom = null;
   state.warning = null;
   const typed = state.query.trim();
   const code = isCode();
@@ -94,7 +100,7 @@ function run() {
   // that person's photos, z computed inside that pool, the store's membership its own
   // consent-gated read. The UI invents no filter; a closed store (no consent) leaves
   // the dropdown out and the field out (plain search, byte-parity).
-  const scope = { person: code ? undefined : (state.person || undefined) };
+  const scope = { person: code ? undefined : (state.person || undefined), ...takenFields(code) };
   state.timer = setTimeout(async () => {
     try {
       const all = await ask({ op: "search", q: text, code, meaning: true, limit: LIMIT, ...scope });
@@ -111,7 +117,7 @@ function run() {
       const ranked = shown.hits.slice(0, shown.strong);
       const weaker = shown.hits.slice(shown.strong);
       Object.assign(state, { counts, text, meaning: shown.meaning, hasResults: true, showWeaker: false,
-                             ranked, weaker });
+                             ranked, weaker, takenFrom: shown.taken_from ?? null });
       if (!rows().some((hit) => rowKey(hit) === state.selection)) state.selection = rowKey(rows()[0] ?? {}) ?? null;
       render();
       if (debugPending) report();
@@ -163,6 +169,101 @@ function setPerson(id) {
   if (state.person === id) return;
   state.person = id;
   run();
+}
+
+/// The Calendar search (round thirteen, 2026-12-01, `docs/implementation/METADATA.md` §3): the
+/// window's fields as the verb takes them — the spelled dates, an unset side left out entirely (a
+/// "since" / "until" search; an empty string would be a date the engine cannot name). Both edges
+/// are inclusive, and the POOL law is the engine's: only the files taken inside the window are
+/// candidates, and the z's are computed inside that pool. The UI sends the words the human picked
+/// and relays the engine's answer; `taken_from` on the reply says the window ran.
+function takenFields(code) {
+  if (code || !state.taken) return {};
+  const fields = {};
+  if (state.taken.from) fields.after = state.taken.from;
+  if (state.taken.to) fields.before = state.taken.to;
+  return fields;
+}
+
+function setTaken(window) {
+  const same = (state.taken ?? null) === (window ?? null)
+    || (state.taken?.from === window?.from && state.taken?.to === window?.to);
+  if (same) return;
+  state.taken = window ?? null;
+  run();
+}
+
+/// The chip's label: the window in the fewest words that still say both edges.
+function takenLabel(window) {
+  if (!window || (!window.from && !window.to)) return "Calendar: any time";
+  const day = (text) => (text || "").replace(/^0+(\d)/, "$1").replace(/-/g, ".");
+  if (window.from && window.to) return `${day(window.from)} → ${day(window.to)}`;
+  return window.from ? `from ${day(window.from)}` : `until ${day(window.to)}`;
+}
+
+/// The panel's quick ranges, computed from the machine's own clock (the engine reads a date
+/// window in the same zone it stamped the files in, so a local day is a local day on both sides).
+function takenPresets() {
+  const now = new Date();
+  const day = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const yearStart = new Date(now.getFullYear(), 0, 1);
+  const lastYearStart = new Date(now.getFullYear() - 1, 0, 1);
+  const lastYearEnd = new Date(now.getFullYear() - 1, 11, 31);
+  const monthAgo = new Date(now.getFullYear(), now.getMonth() - 1, now.getDate());
+  const yearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+  return [
+    { label: "Today", from: day(now), to: day(now) },
+    { label: "Last 30 days", from: day(monthAgo), to: day(now) },
+    { label: "This year", from: day(yearStart), to: day(now) },
+    { label: "Last year", from: day(lastYearStart), to: day(lastYearEnd) },
+    { label: "Past year", from: day(yearAgo), to: day(now) },
+  ];
+}
+
+/// The Calendar panel: two dates and the two acts. It is a panel of the chip, anchored under it
+/// by the shared law (the People dropdown's shape), inside #content, closed by every exit.
+function openCalendarMenu(button) {
+  const menu = element("div", "dropdown-menu calendar-menu");
+  const pick = (value, placeholder) => {
+    const input = element("input", "calendar-date");
+    input.type = "date";
+    input.value = value ?? "";
+    input.placeholder = placeholder;
+    input.setAttribute("aria-label", placeholder);
+    return input;
+  };
+  const from = pick(state.taken?.from, "Taken on or after");
+  const to = pick(state.taken?.to, "Taken on or before");
+  const edges = element("div", "calendar-edges");
+  edges.append(from, element("span", "calendar-arrow", "→"), to);
+  menu.append(element("div", "dropdown-title", "Taken between"), edges);
+
+  const apply = () => setTaken({ from: from.value || null, to: to.value || null });
+  const chips = element("div", "calendar-presets");
+  for (const preset of takenPresets()) {
+    const chip = element("button", "calendar-preset", preset.label);
+    chip.onclick = () => {
+      from.value = preset.from;
+      to.value = preset.to;
+      closeAnchored();
+      setTaken({ from: preset.from, to: preset.to });
+    };
+    chips.append(chip);
+  }
+  menu.append(chips);
+
+  const acts = element("div", "calendar-acts");
+  const ok = element("button", "calendar-act apply", "Apply");
+  ok.onclick = () => { closeAnchored(); apply(); };
+  const clear = element("button", "calendar-act clear", "Any time");
+  clear.onclick = () => { closeAnchored(); setTaken(null); };
+  acts.append(ok, clear);
+  menu.append(acts);
+  // Enter in either field is Apply; Escape is the shared panel exit.
+  menu.onkeydown = (event) => {
+    if (event.key === "Enter") { closeAnchored(); apply(); }
+  };
+  openAnchored(button, menu);
 }
 
 /// The dropdown's list: the named people only (`?named` law) — names the human has given are
@@ -300,6 +401,25 @@ function renderBar() {
     box.setAttribute("aria-haspopup", "listbox");
     box.setAttribute("aria-expanded", String(anchored?.button === box));
     box.onclick = () => (anchored?.button === box ? closeAnchored() : openPeopleMenu(box));
+    $kinds.append(box);
+  }
+  // The Calendar control (round thirteen, 2026-12-01, the user's Calendar filter): RIGHT OF THE
+  // PEOPLE DROPDOWN, the same anchored-panel law. It is a POOL, not a filter on the answer: the
+  // engine pools the search into the files taken inside the window and computes the z's inside it,
+  // and every hit says where its date came from (`info.taken_from`). No consent and no model
+  // setting is involved, so the chip is always on the files side; code files have no capture date,
+  // so it leaves the bar with the code filter.
+  if (!code) {
+    $kinds.append(element("span", "divider"));
+    const active = state.taken && (state.taken.from || state.taken.to);
+    const box = element("button", "chip dropdown-chip calendar-chip" + (active ? " selected" : ""));
+    box.append(element("span", "", takenLabel(state.taken)), element("span", "dropdown-caret", "▾"));
+    box.title = "Search files taken between these days (the search re-runs inside the window, "
+      + "and every hit says where its date came from)";
+    box.setAttribute("aria-label", "Search by the day a file was taken");
+    box.setAttribute("aria-haspopup", "dialog");
+    box.setAttribute("aria-expanded", String(anchored?.button === box));
+    box.onclick = () => (anchored?.button === box ? closeAnchored() : openCalendarMenu(box));
     $kinds.append(box);
   }
   if (state.info.hasCode) {
@@ -591,12 +711,14 @@ async function findLike(hit) {
   state.navigated = false;
   state.error = null;
   state.warning = null;
+  state.takenFrom = null;
   const filter = FILTERS.find((item) => item.key === state.filter);
   // The bar law (2026-11-27): the Scope panel and its keeps left the bar, so the
   // reference search rides the plain verb — and the People dropdown does not pool
   // it (the web UI states the same law: find-like answers pictures, the pool is a
-  // text-search act). The verb's `under`/`ext` fields stay published for CLI/API
-  // clients; the UI sends neither.
+  // text-search act). The Calendar window is a text-search pool too (round thirteen):
+  // the chip leaves the verb alone here. The verb's `under`/`ext`/`after`/`before`
+  // fields stay published for CLI/API clients; the UI sends none of them.
   try {
     const all = await ask({ op: "find_similar", path: hit.path, limit: LIMIT });
     const shown = filter
@@ -1121,6 +1243,11 @@ function renderStatus() {
     // it answers one.
     count = app.caveat || (!state.meaning ? "Words only: meaning search isn't available"
       : (state.findFrom ? `Find like this · ${state.findFrom.kind} · ` : "")
+        // The window the answer ran on, spelled by the engine (`taken_from`): the z's and the
+        // strong count are the window's, and the line says so rather than letting them read as
+        // the whole field's (`METADATA.md` §3).
+        + (state.takenFrom
+            ? `Taken ${state.takenFrom.from_day} → ${state.takenFrom.to_day} · ` : "")
         + `${strong} ${strong === 1 ? "result" : "results"}`
         + (weaker ? ` · ${weaker} weaker` : "")
         + (strong ? " · only strong matches shown" : "")

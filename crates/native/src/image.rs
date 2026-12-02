@@ -44,13 +44,17 @@ pub fn set_decode_memory_budget(bytes: u64) {
 }
 
 /// `ImageExtractor.Prepared`: the copy the model reads, the size the index records (as STORED, the
-/// way ImageIO reports it), and the camera's own `DateTimeOriginal`.
+/// way ImageIO reports it), the camera's own `DateTimeOriginal`, and the capture date the chain
+/// names with the label saying which tag answered it (`exif` | `gps`,
+/// `docs/implementation/METADATA.md` §1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
     pub path: String,
     pub width: i64,
     pub height: i64,
     pub taken: Option<String>,
+    pub taken_at: Option<i64>,
+    pub taken_from: Option<String>,
 }
 
 /// `ImageExtractor.notReadYet(_:)`: why a RAW picture is not readable on this system, `None` for
@@ -176,11 +180,14 @@ pub fn prepare(
     let name = format!("{}.{}", uuid_string(), if png { "png" } else { "jpg" });
     let out = folder.join(name);
     image.write(&out, png)?;
+    let taken_chain = meta.as_ref().and_then(|exif| exif.taken());
     Ok(Prepared {
         path: out.to_string_lossy().into_owned(),
         width,
         height,
         taken: meta.and_then(|exif| exif.date_time_original),
+        taken_at: taken_chain.map(|(epoch, _)| epoch),
+        taken_from: taken_chain.map(|(_, label)| label.to_string()),
     })
 }
 

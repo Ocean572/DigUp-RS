@@ -20,7 +20,13 @@ class DigupFooter extends LitElement {
     else if (r.phase === "wordsOnly") summary = "Words only: meaning search isn't available";
     else if (r.phase === "codeHint") summary = "Searching your code";
     else if (r.phase === "empty") summary = "";
-    else summary = `${r.strong.length} ${r.strong.length === 1 ? "result" : "results"}`
+    else summary = (r.lastReply && r.lastReply.taken_from
+                   // The window the answer ran on, spelled by the engine (`taken_from`,
+                   // METADATA.md §3): the z's and the counts are that window's, so the line says
+                   // it rather than letting them read as the whole field's.
+                   ? `Taken ${r.lastReply.taken_from.from_day} → ${r.lastReply.taken_from.to_day} · `
+                   : "")
+                 + `${r.strong.length} ${r.strong.length === 1 ? "result" : "results"}`
                  + (r.weaker.length ? ` · ${r.weaker.length} weaker` : "");
     if (this.indexing) {
       const j = this.indexing;

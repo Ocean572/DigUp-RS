@@ -364,6 +364,15 @@ pub struct SearchOptions<'a> {
     /// the store's own crawl spellings, joined by exact match against the index rows. An
     /// empty pool answers no hits, like an empty scope.
     pub person_files: Option<&'a std::collections::HashSet<String>>,
+    /// `Calendar:` (round thirteen, 2026-12-01, `docs/implementation/METADATA.md` §3): the
+    /// capture-date window, seconds and **inclusive on both edges**; an absent edge is unbounded
+    /// (a "since" or "until" search). Like `person:` this is a POOL: only the files taken in the
+    /// window are candidates, and the z-statistics see the window's rows only — the engine's honest
+    /// numbers for the query WITHIN those dates. The window's files are the ones whose
+    /// `info.taken_at` is in it, which is every file the engine can date: the EXIF/GPS chain, the
+    /// container's `creation_time`, a date written in the file's name, then its modification time,
+    /// and every hit says which one answered (`info.taken_from`). An empty window answers no hits.
+    pub taken_between: Option<crate::dates::TakenWindow>,
 }
 
 impl Default for SearchOptions<'_> {
@@ -376,6 +385,7 @@ impl Default for SearchOptions<'_> {
             prefix_last: false,
             under: None,
             person_files: None,
+            taken_between: None,
         }
     }
 }
@@ -891,12 +901,36 @@ impl<'a> Searcher<'a> {
                         .map(|(id, _)| *id)
                         .collect()
                 });
-            match (under_ids, person_ids) {
-                (None, None) => None,
-                (Some(under), None) => Some(under),
-                (None, Some(person)) => Some(person),
-                (Some(under), Some(person)) => Some(under.intersection(&person).copied().collect()),
-            }
+            // `Calendar:` (round thirteen, METADATA.md §3): the window's ids, from the store's
+            // indexed mask query. The kind filter folds in exactly as `under:` and `person:` fold
+            // it: with a pool present, `allowed` never consults `file_kind`.
+            let taken_ids: Option<std::collections::HashSet<i64>> = match opts.taken_between {
+                Some((from, to)) => {
+                    let ids: std::collections::HashSet<i64> = self
+                        .store
+                        .file_ids_with_taken_between(from, to)?
+                        .into_iter()
+                        .collect();
+                    Some(match opts.kinds {
+                        None => ids,
+                        Some(kinds) => ids
+                            .into_iter()
+                            .filter(|id| {
+                                self.file_kind
+                                    .get(id)
+                                    .is_some_and(|kind| kinds.contains(kind))
+                            })
+                            .collect(),
+                    })
+                }
+                None => None,
+            };
+            // Every pool a file must satisfy: a window ∩ a person ∩ a scope is their intersection,
+            // and an empty one answers no hits (the empty-scope rule).
+            [under_ids, person_ids, taken_ids]
+                .into_iter()
+                .flatten()
+                .reduce(|pool, other| pool.intersection(&other).copied().collect())
         };
         if allowed_ids.as_ref().is_some_and(|set| set.is_empty()) {
             return Ok(Vec::new());
@@ -922,21 +956,23 @@ impl<'a> Searcher<'a> {
         if let Some(query) = &query_vector {
             if query.len() == DIMENSION && !self.row_file.is_empty() {
                 let scores = self.score(query);
-                // The pool law (round twelve, the user's People-scoped search): with a
-                // person pool, the z-statistics see ONLY the pool's rows — modality means,
-                // pool mean, deviation all computed over the person's photos, so her own
-                // standouts stand out (`under:` stays its pinned #178 shape: z's from the
-                // whole field, rows dropped after ranking — that is the pool's difference).
-                let pool_mask: Option<Vec<bool>> = opts.person_files.map(|_| {
-                    (0..scores.len())
-                        .map(|row| {
-                            self.row_sets_scale[row]
-                                && allowed_ids
-                                    .as_ref()
-                                    .is_some_and(|ids| ids.contains(&self.row_file[row]))
-                        })
-                        .collect()
-                });
+                // The pool law (round twelve, the user's People-scoped search; round thirteen,
+                // the Calendar window): with a person pool or a date window, the z-statistics see
+                // ONLY the pool's rows — modality means, pool mean, deviation all computed over
+                // the pool, so its own standouts stand out (`under:` stays its pinned #178 shape:
+                // z's from the whole field, rows dropped after ranking — that is the pool's
+                // difference).
+                let pool_mask: Option<Vec<bool>> =
+                    (opts.person_files.is_some() || opts.taken_between.is_some()).then(|| {
+                        (0..scores.len())
+                            .map(|row| {
+                                self.row_sets_scale[row]
+                                    && allowed_ids
+                                        .as_ref()
+                                        .is_some_and(|ids| ids.contains(&self.row_file[row]))
+                            })
+                            .collect()
+                    });
                 let scale: &[bool] = pool_mask.as_deref().unwrap_or(&self.row_sets_scale);
                 let meaning = scoring::meaning(&scores, &self.row_modality, Some(scale));
                 for row in 0..scores.len() {

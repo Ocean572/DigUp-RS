@@ -95,7 +95,10 @@ pub fn tool_defs(surface: Surface, allow_admin: bool) -> Vec<Value> {
              verbatim — no server-side re-ranking or invented numbers. The optional \
              `person` filter drops whole rows on the faces store's own membership fact \
              (which photos carry that person's face); the surviving rows' numbers ride \
-             unchanged.",
+             unchanged. The optional `after`/`before` capture-date window POOLS the \
+             search: only files taken inside it are candidates, the z-statistics are \
+             computed inside that pool, and the answer says which window it ran on \
+             (`taken_from`) so its z's are never read as the whole field's.",
             object(
                 vec![
                     ("q", serde_json::json!({"type": "string", "description": "the words to search for"})),
@@ -105,6 +108,8 @@ pub fn tool_defs(surface: Surface, allow_admin: bool) -> Vec<Value> {
                     ("name_only", serde_json::json!({"type": "boolean", "default": false, "description": "Names only (#66): match file names, the engine's names-only path, no model; the query rides verbatim"})),
                     ("under", serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Folder scope (#206/#132/#188): keep only rows inside these folder/file paths, narrowed inside the server's own roots; omit = unscoped"})),
                     ("ext", serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Extension allow-list: keep only rows whose file carries one of these extensions (mp4, .pdf, …); omit = all"})),
+                    ("after", serde_json::json!({"type": "string", "description": "Calendar window, first day: keep only files taken on or after this date — YYYY-MM-DD names that day whole, YYYY-MM and YYYY a month and a year, a digit string an epoch; the window POOLS the search (z is computed inside it) and every row says where its date came from (info.taken_from); omit = open end"})),
+                    ("before", serde_json::json!({"type": "string", "description": "Calendar window, last day (inclusive on both edges): keep only files taken on or before this date; omit = open end"})),
                 ],
                 &["q"],
             ),
@@ -140,7 +145,9 @@ pub fn tool_defs(surface: Surface, allow_admin: bool) -> Vec<Value> {
                     ("limit", serde_json::json!({"type": "integer", "minimum": 1, "maximum": 100, "default": 10, "description": "max answer rows (the engine caps at 100)"})),
                     ("kinds", serde_json::json!({"type": "array", "items": {"type": "string", "enum": ["screenshot", "image", "pdf", "doc", "audio", "video"]}, "description": "kind filter on the answer rows; omit = all kinds"})),
                     ("under", serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Folder scope (#206/#132/#188): keep only rows inside these folder/file paths, narrowed inside the server's own roots; omit = unscoped"})),
-                    ("ext", serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Extension allow-list: keep only rows whose file carries one of these extensions (mp4, .pdf, …); omit = all"})),
+                    ("ext", serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Extension allow-list on the answer rows; omit = all"})),
+                    ("after", serde_json::json!({"type": "string", "description": "Calendar window, first day: rank only the pictures taken on or after this date (YYYY-MM-DD, YYYY-MM, YYYY, or an epoch as digits); the window is the pool the reference's vector ranks; omit = open end"})),
+                    ("before", serde_json::json!({"type": "string", "description": "Calendar window, last day (inclusive on both edges); omit = open end"})),
                 ],
                 &["path"],
             ),
@@ -283,9 +290,24 @@ pub fn tool_result(name: &str, id: Value, outcome: CallOutcome) -> Value {
 fn summary(name: &str, outcome: &CallOutcome) -> String {
     let value = &outcome.value;
     if outcome.is_error {
-        return match value.get("detail").and_then(Value::as_str) {
-            Some(text) => text.to_string(),
-            None => value
+        return match value.get("detail") {
+            Some(Value::String(text)) => text.to_string(),
+            // The 422 shape: `detail` is a LIST of `{type, loc, msg}` items (the API's own
+            // validation body, relayed). An agent reading the tool reply gets those words, not a
+            // shrug — the messages are quoted verbatim, joined.
+            Some(Value::Array(items)) => {
+                let words: Vec<String> = items
+                    .iter()
+                    .filter_map(|item| item.get("msg").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect();
+                if words.is_empty() {
+                    "the API refused the request".to_string()
+                } else {
+                    words.join("; ")
+                }
+            }
+            _ => value
                 .get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("the engine refused")

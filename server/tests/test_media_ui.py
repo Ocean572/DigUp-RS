@@ -101,6 +101,17 @@ def test_root_serves_the_lit_ui(media_client):
     # its own panel there).
     assert 'id="people-filter"' in bundle and 'aria-label="Search by person"' in bundle
     assert '"person"' in bundle
+    # The Calendar window (round thirteen, 2026-12-01, METADATA.md §4): two NATIVE date inputs
+    # right of the People dropdown, relaying the verb's `after`/`before` as spelled; the footer
+    # line says which window the engine ran the pool on (`taken_from`, relayed — the UI invents
+    # no date and no label of its own).
+    assert 'id="calendar-filter"' in bundle and 'id="taken-after"' in bundle
+    assert 'id="taken-before"' in bundle and 'type="date"' in bundle
+    assert 'aria-label="Taken on or after"' in bundle and 'aria-label="Taken on or before"' in bundle
+    assert "after:" in bundle and "before:" in bundle          # the query-change detail's fields
+    assert "taken_from.from_day" in bundle and "taken_from.to_day" in bundle
+    assert "Taken ${" in bundle                                # the footer's window line
+    assert 'id="taken-clear"' in bundle and "any time" in bundle
     assert "prefix_last" in bundle and "embed_ahead" in bundle
     assert "localStorage" in bundle                          # the theme is kept in the browser
     assert "↑↓" in bundle and "Space" in bundle

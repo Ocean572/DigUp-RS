@@ -132,6 +132,51 @@ describe("digup-search", () => {
     expect(el.shadowRoot.getElementById("people-filter")).toBe(null);
   });
 
+  // The Calendar window (round thirteen, 2026-12-01, METADATA.md §3–§4): the two edges ride
+  // NATIVE date inputs (`<input type=date>` — the native-control rule) right of the People
+  // dropdown, and the search re-runs POOLED: the engine pools the files taken inside the window
+  // and computes its z's inside that pool. The UI sends the dates exactly as spelled and relays
+  // `taken_from`; the engine owns the edges and answers 422 for a day its calendar cannot name.
+  it("the Calendar dates ride the same search event, an unset edge emits null", async () => {
+    const after = el.shadowRoot.getElementById("taken-after");
+    const before = el.shadowRoot.getElementById("taken-before");
+    expect(after.type).toBe("date");
+    expect(before.type).toBe("date");
+    expect(el.shadowRoot.getElementById("taken-clear")).toBe(null);   // no window, no clear act
+
+    const p = onceEvent(document, "digup:query-change");
+    after.value = "2022-01-01";
+    after.dispatchEvent(new Event("change"));
+    const detail = (await p).detail;
+    expect(detail.after).toBe("2022-01-01");
+    expect(detail.before).toBe(null);                       // a "since" search
+
+    const p2 = onceEvent(document, "digup:query-change");
+    before.value = "2022-12-31";
+    before.dispatchEvent(new Event("change"));
+    expect((await p2).detail).toMatchObject({ after: "2022-01-01", before: "2022-12-31" });
+
+    // "any time" clears both edges on the same route, and the fields show it.
+    await el.updateComplete;
+    const clear = el.shadowRoot.getElementById("taken-clear");
+    expect(clear).not.toBe(null);
+    const p3 = onceEvent(document, "digup:query-change");
+    clear.click();
+    const cleared = (await p3).detail;
+    expect(cleared.after).toBe(null);
+    expect(cleared.before).toBe(null);
+    await el.updateComplete;
+    expect(el.shadowRoot.getElementById("taken-after").value).toBe("");
+    expect(el.shadowRoot.getElementById("taken-clear")).toBe(null);
+  });
+
+  it("the Calendar control hides in code mode (code files carry no capture date)", async () => {
+    el.isCode = true;
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.shadowRoot.getElementById("calendar-filter")).toBe(null);
+  });
+
   // (The scope-select tests retired 2026-11-27 with the controls themselves — the
   // "no names box and no scope selects" pin above is the bar's law now.)
 

@@ -360,6 +360,9 @@ fn search_answer(
         word_weight: sc.get("wordWeight").and_then(Value::as_f64),
         under: None,
         person_files: None,
+        // The scenarios pin the field-less verb: the Calendar window pools the search, and no
+        // scenario here names one (`METADATA.md` §3).
+        taken_between: None,
         prefix_last: sc
             .get("prefixLast")
             .and_then(Value::as_bool)

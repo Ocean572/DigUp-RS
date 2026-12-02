@@ -4,9 +4,10 @@ digup: search your files by meaning (DigUp developer CLI)
   digup index <folder>... [--limit N]     sync the index with these folders, embed what's new, then the rest
                                           of long PDFs and documents
   digup search <words>... [--code | --all] [--in DIR]... [--here] [--kind K,K] [--keyword] [--strong]
-                          [--text] [--ext EXT] [-n 10] [--json]
+                          [--text] [--ext EXT] [--after DAY] [--before DAY] [-n 10] [--json]
                                           "code: <words>" or --code searches the code index; --all searches both
-  digup find <photo> [--in DIR]... [--here] [--kind K,K] [--ext EXT] [--strong] [-n 10] [--json]
+  digup find <photo> [--in DIR]... [--here] [--kind K,K] [--ext EXT] [--strong]
+                     [--after DAY] [--before DAY] [-n 10] [--json]
                                           find pictures like this one: the reference's own vector (media
                                           encoder, its indexed budget) ranks the pool — the reference itself
                                           never answers its own search
@@ -50,6 +51,10 @@ Options:
                        source files, their repos' docs and notebooks, minus what git ignores
   --all                search, show or inspect both the main index and the code index together
   --in DIR             scope search or status to files inside this folder or file path (repeatable)
+  --after DAY          search only files taken on or after this day (YYYY-MM-DD; YYYY-MM and YYYY name a
+                       month and a year, a bare number is an epoch); the window POOLS the search, so the
+                       z's are the window's own, and every hit says where its date came from
+  --before DAY         search only files taken on or before this day, inclusive on both edges
   --here, -C           scope search or status to the current working directory (resolves git worktrees)
   --text               include the full matched segment text (page, passage, OCR or code lines) in search output
   --keyword            keyword-only search (FTS5 + symbol definition lookup, skips loading the embedding model)

@@ -14,12 +14,67 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// The EXIF `read` answers: orientation 1…8 (1 when the file says nothing), the camera's own
-/// `DateTimeOriginal` string, and the tiled flag.
+/// `DateTimeOriginal` string, the tiled flag, and the rest of the capture-date chain
+/// (`docs/implementation/METADATA.md` §1) — every date tag the file carries, each as written, so
+/// `taken` can pick the one the chain names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exif {
     pub orientation: i64,
     pub date_time_original: Option<String>,
     pub tiled: bool,
+    /// `DateTimeDigitized` (0x9004), the Exif IFD — PhotoPrism's and Immich's second capture tag.
+    pub date_time_digitized: Option<String>,
+    /// `DateTime` (0x0132), **IFD0 only** — ExifTool's `CreateDate`, the last-resort capture reading
+    /// (PhotoPrism names it `ModifyDate`, and never lets it stand for a capture date unlabeled:
+    /// here the label is `exif`, said with the string).
+    pub date_time: Option<String>,
+    /// `SubSecTimeOriginal` (0x9006), the fraction of a second on `DateTimeOriginal`.
+    pub sub_sec_original: Option<String>,
+    /// `SubSecTime` (0x9005), IFD0.
+    pub sub_sec: Option<String>,
+    /// `SubSecTimeDigitized` (0x9007).
+    pub sub_sec_digitized: Option<String>,
+    /// GPS `DateStamp` (0x0011) — `2022:01:10`, UTC.
+    pub gps_date: Option<String>,
+    /// GPS `TimeStamp` (0x0007) — three RATIONALs, spelled `10:20:36.00`, UTC.
+    pub gps_time: Option<String>,
+}
+
+impl Exif {
+    /// The capture date the chain names, and the label saying which tag answered it
+    /// (`exif` | `gps`): `DateTimeOriginal` → `DateTimeDigitized` → `DateTime` (IFD0), the fraction
+    /// from the first `SubSecTime*` the file writes, then the GPS timestamp. A tag that is there
+    /// and says nothing (`0000:00:00 00:00:00`, the cameras' blank) does not win the chain —
+    /// PhotoPrism's rule, measured in `internal/meta/exif.go`.
+    ///
+    /// IFD1 (the thumbnail's IFD) is never read, so an IFD0 date always stands: PhotoPrism's issue
+    /// #2231, "thumbnail values must not override the main IFD".
+    pub fn taken(&self) -> Option<(i64, &'static str)> {
+        let fraction = self
+            .sub_sec_original
+            .as_deref()
+            .or(self.sub_sec.as_deref())
+            .or(self.sub_sec_digitized.as_deref());
+        for tag in [
+            self.date_time_original.as_deref(),
+            self.date_time_digitized.as_deref(),
+            self.date_time.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(epoch) = digup_core::dates::exif_date(tag, fraction) {
+                return Some((epoch, "exif"));
+            }
+        }
+        // The GPS timestamp is UTC and says its own date; without the date tag it names no day.
+        let date = self.gps_date.as_deref()?;
+        let stamp = match self.gps_time.as_deref() {
+            Some(time) => format!("{date} {time}"),
+            None => date.to_string(),
+        };
+        digup_core::dates::container_date(&stamp).map(|epoch| (epoch, "gps"))
+    }
 }
 
 impl Default for Exif {
@@ -28,6 +83,13 @@ impl Default for Exif {
             orientation: 1,
             date_time_original: None,
             tiled: false,
+            date_time_digitized: None,
+            date_time: None,
+            sub_sec_original: None,
+            sub_sec: None,
+            sub_sec_digitized: None,
+            gps_date: None,
+            gps_time: None,
         }
     }
 }
@@ -387,6 +449,7 @@ fn parse(file: &mut FileBytes, tiff: i64, end: i64) -> Option<Exif> {
     };
     let mut exif = Exif::default();
     let mut exif_ifd: Option<i64> = None;
+    let mut gps_ifd: Option<i64> = None;
     let ifd0 = u32_at(file, tiff + 4, tiff, end, little)?;
     let ifd0_start = file.offset(tiff, ifd0)?;
     if ifd0_start > end {
@@ -398,7 +461,7 @@ fn parse(file: &mut FileBytes, tiff: i64, end: i64) -> Option<Exif> {
         tiff,
         end,
         little,
-        &mut |file, tag, kind, _count, at| {
+        &mut |file, tag, kind, count, at| {
             if tag == 0x0112 && kind == 3 {
                 if let Some(value) = u16_at(file, at, tiff, end, little) {
                     exif.orientation = value;
@@ -412,6 +475,23 @@ fn parse(file: &mut FileBytes, tiff: i64, end: i64) -> Option<Exif> {
                         }
                     }
                 }
+            }
+            // GPS Info (0x8825): the GPS IFD, where the UTC date stamp sits.
+            if tag == 0x8825 && kind == 4 {
+                if let Some(offset) = u32_at(file, at, tiff, end, little) {
+                    if let Some(start) = file.offset(tiff, offset) {
+                        if start <= end {
+                            gps_ifd = Some(start);
+                        }
+                    }
+                }
+            }
+            // The IFD0 half of the date chain: `DateTime` (0x0132) and `SubSecTime` (0x9005).
+            if tag == 0x0132 && kind == 2 {
+                exif.date_time = text_at(file, at, tiff, end, little, count);
+            }
+            if tag == 0x9005 && kind == 2 {
+                exif.sub_sec = text_at(file, at, tiff, end, little, count);
             }
             // TileWidth, in IFD0 of a TIFF read as itself (a JPEG's APP1 block has its own scope).
             if tag == 0x0142 && tiff == 0 {
@@ -448,8 +528,122 @@ fn parse(file: &mut FileBytes, tiff: i64, end: i64) -> Option<Exif> {
                 exif.date_time_original = Some(String::from_utf8_lossy(&text).into_owned());
             },
         );
+        // The Exif IFD's remaining date tags: `DateTimeDigitized` (0x9004) and the two SubSec tags
+        // that belong to it (0x9006, 0x9007). The pinned 0x9003 read above keeps its own shape: the
+        // Swift parity gate pins its bytes, 19 of them, `count >= 19`.
+        scan(
+            file,
+            start,
+            tiff,
+            end,
+            little,
+            &mut |file, tag, kind, count, at| {
+                if kind != 2 {
+                    return;
+                }
+                match tag {
+                    0x9004 => {
+                        exif.date_time_digitized = text_at(file, at, tiff, end, little, count)
+                    }
+                    0x9006 => exif.sub_sec_original = text_at(file, at, tiff, end, little, count),
+                    0x9007 => exif.sub_sec_digitized = text_at(file, at, tiff, end, little, count),
+                    _ => {}
+                }
+            },
+        );
+    }
+    if let Some(start) = gps_ifd {
+        scan(
+            file,
+            start,
+            tiff,
+            end,
+            little,
+            &mut |file, tag, kind, count, at| {
+                if tag == 0x0011 && kind == 2 {
+                    exif.gps_date = text_at(file, at, tiff, end, little, count);
+                }
+                // Three RATIONALs (hours, minutes, seconds) as `10:20:36.00` — the spelling the
+                // date parsers read, and the one the tag itself prints as.
+                if tag == 0x0007 && kind == 5 && count >= 3 {
+                    exif.gps_time = rational_time_at(file, at, tiff, end, little, count);
+                }
+            },
+        );
     }
     Some(exif)
+}
+
+/// An ASCII tag's text: `count` bytes inline where they fit the 4-byte value field, at the offset
+/// the field names where they do not (TIFF's own rule). The NUL the writers include is dropped, and
+/// a tag that says nothing answers `None` — a blank `0000:00:00 00:00:00` is not a date.
+fn text_at(
+    file: &mut FileBytes,
+    at: i64,
+    tiff: i64,
+    end: i64,
+    little: bool,
+    count: i64,
+) -> Option<String> {
+    if count <= 0 {
+        return None;
+    }
+    let start = if count <= 4 {
+        at
+    } else {
+        let offset = u32_at(file, at, tiff, end, little)?;
+        file.offset(tiff, offset)?
+    };
+    let text = String::from_utf8_lossy(&file.bytes(start, count)?).into_owned();
+    let text = text.trim_end_matches('\0').trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// GPS `TimeStamp`: `count` RATIONALs (an 8-byte numerator/denominator pair each) as
+/// `10:20:36.00`. A zero denominator is a writer's lie and refuses the whole stamp.
+fn rational_time_at(
+    file: &mut FileBytes,
+    at: i64,
+    tiff: i64,
+    end: i64,
+    little: bool,
+    count: i64,
+) -> Option<String> {
+    let offset = u32_at(file, at, tiff, end, little)?;
+    let start = file.offset(tiff, offset)?;
+    let count = count.min(6) as usize;
+    let mut parts = Vec::with_capacity(count);
+    for n in 0..count {
+        let where_at = file.offset(start, (n * 8) as i64)?;
+        let numerator = u32_at(file, where_at, tiff, end, little)?;
+        let denominator = u32_at(file, where_at + 4, tiff, end, little)?;
+        if denominator == 0 {
+            return None;
+        }
+        parts.push((numerator, denominator));
+    }
+    let whole = |part: (i64, i64), show: usize| -> String {
+        let value = part.0 as f64 / part.1 as f64;
+        if show == 0 {
+            format!("{}", value.trunc() as i64)
+        } else {
+            format!("{:.*}", show, value)
+        }
+    };
+    // Hours and minutes are whole; the seconds keep the writer's fraction (`36.00` from a GPS chip,
+    // `36.5` from one that measured it).
+    let seconds = parts[2].0 as f64 / parts[2].1 as f64;
+    let seconds_text = if seconds.fract() == 0.0 {
+        format!("{}", seconds.trunc() as i64)
+    } else {
+        format!("{:.3}", seconds)
+    };
+    Some(format!(
+        "{}:{}:{}",
+        whole(parts[0], 0),
+        whole(parts[1], 0),
+        seconds_text
+    ))
 }
 
 fn u16_at(file: &mut FileBytes, at: i64, tiff: i64, end: i64, little: bool) -> Option<i64> {

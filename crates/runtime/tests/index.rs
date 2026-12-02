@@ -658,8 +658,17 @@ fn cell(value: rusqlite::types::Value) -> String {
 /// Foundation's JSONEncoder escapes `/` as `\/` and serde_json does not — the documents are
 /// equal, so `info` prints canonically: parsed, sorted keys, the `": "`/`", "` spacing
 /// Python's json.dumps gives (the dump spells it that way on both sides).
+///
+/// The capture-date keys (`taken_at`, `taken_from`, `docs/implementation/METADATA.md` §1) are
+/// dropped: the twin this dump compares against is the Swift-era record, which knows no capture
+/// dates, so a byte-parity gate on keys the Swift engine never wrote compares nothing real. The
+/// new keys have their own pins in this suite (`the_capture_date_chain_stamps_every_done_file`).
 fn canonical_json(text: &str) -> String {
-    let value: Value = serde_json::from_str(text).expect("stored JSON");
+    let mut value: Value = serde_json::from_str(text).expect("stored JSON");
+    if let Value::Object(map) = &mut value {
+        map.remove("taken_at");
+        map.remove("taken_from");
+    }
     fn emit(value: &Value, out: &mut String) {
         match value {
             Value::Object(map) => {
@@ -719,6 +728,12 @@ fn dump_lines(index: &Path, file: &str, root: &str) -> Vec<String> {
         .expect("meta rows")
     {
         let row = row.expect("a meta row");
+        // v7 + the Calculator (2026-12-01, METADATA.md §1): the fill's stamp is a layout fact
+        // the frozen Swift twin never wrote — same canon as the `USER_VERSION` line above. Its
+        // own pins are in `crates/core/tests/capture_dates.rs`.
+        if matches!(row[0], rusqlite::types::Value::Text(ref key) if key == "taken_at_epoch") {
+            continue;
+        }
         lines.push(format!(
             "META|{}|{}",
             cell(row[0].clone()),

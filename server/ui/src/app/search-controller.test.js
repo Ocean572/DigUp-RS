@@ -187,6 +187,33 @@ describe("search-controller — the name: prefix rides the text", () => {
     expect(JSON.parse(calls[0].options.body).person).toBe(undefined);
   });
 
+  // The Calendar window (round thirteen, 2026-12-01, METADATA.md §3–§4): the spelled dates ride
+  // the verb on both keyword-first calls and the ENGINE pools the search into the files taken
+  // inside the window (its z's are the window's; the answer carries `taken_from`). Code mode
+  // drops them — code files carry no capture date. An unset edge is left out of the body
+  // entirely, so every existing verb pin stays byte-identical.
+  it("the calendar window rides the search body; code mode drops it", async () => {
+    const { calls, c } = setup();
+    c.queryChanged("dog", { ...filters, after: "2022-01-01", before: "2022-12-31" });
+    expect(JSON.parse(calls[0].options.body))
+      .toMatchObject({ after: "2022-01-01", before: "2022-12-31" });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(JSON.parse(calls[2].options.body))
+      .toMatchObject({ after: "2022-01-01", before: "2022-12-31" });
+
+    calls.length = 0;
+    c.queryChanged("dog", { ...filters, after: "2024-03-05" });
+    const since = JSON.parse(calls[0].options.body);
+    expect(since.after).toBe("2024-03-05");
+    expect("before" in since).toBe(false);
+
+    calls.length = 0;
+    c.queryChanged("rope", { ...filters, code: true, after: "2022-01-01", before: "2022-12-31" });
+    const codeBody = JSON.parse(calls[0].options.body);
+    expect("after" in codeBody).toBe(false);
+    expect("before" in codeBody).toBe(false);
+  });
+
   // (The scope keeps test retired 2026-11-27: the scope/extension selects left the
   // search bar; the verb fields they rode stay on the API for CLI clients, pinned
   // server-side in test_api.py.)
@@ -227,6 +254,8 @@ describe("search-controller — findLike (the picture IS the query)", () => {
     expect(body).toMatchObject({ media_id: "m7", limit: 40, kinds: null });
     expect("q" in body).toBe(false);          // the picture IS the query — no words ride
     expect("person" in body).toBe(false);     // the People filter does not ride
+    expect("after" in body).toBe(false);      // neither does the Calendar window (round thirteen):
+    expect("before" in body).toBe(false);     // find-like ranks the field, a pool is a text act
     expect("under" in body).toBe(false);      // unset keeps keep the verb minimal
     expect("ext" in body).toBe(false);
     await vi.advanceTimersByTimeAsync(0);     // the reply rides microtasks: flush them
@@ -238,13 +267,18 @@ describe("search-controller — findLike (the picture IS the query)", () => {
   it("the scope keeps and the ticked kinds ride the body; the person filter does not", async () => {
     const { calls, c } = setup();
     c.queryChanged("", { ...filters, kinds: ["image", "screenshot"],
-                         under: ["/photos/vienna"], ext: ["jpg"], person: 3 });
+                         under: ["/photos/vienna"], ext: ["jpg"], person: 3,
+                         after: "2022-01-01", before: "2022-12-31" });
     expect(calls.length).toBe(0);             // empty text asks the engine nothing
     c.findLike("m7");
     const body = JSON.parse(calls[0].options.body);
     expect(body).toMatchObject({ media_id: "m7", kinds: ["image", "screenshot"],
                                  under: ["/photos/vienna"], ext: ["jpg"] });
     expect("person" in body).toBe(false);
+    // The Calendar window never pools a reference search (round thirteen, both fronts state
+    // the law): a set window is on the filters here and is not on the verb.
+    expect("after" in body).toBe(false);
+    expect("before" in body).toBe(false);
   });
 
   it("findLike silences the paused typing — no meaning call lands after it", async () => {
