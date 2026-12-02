@@ -404,7 +404,10 @@ mod search_launch_tests {
         );
         // Round twelve: the faces home and consent record ride the saved argv too —
         // a helper reborn from disk keeps the People-scoped search answering.
-        assert!(joined.contains("--faces-dir|C:\\digup-config\\faces"), "{joined}");
+        assert!(
+            joined.contains("--faces-dir|C:\\digup-config\\faces"),
+            "{joined}"
+        );
         assert!(
             joined.contains("--faces-consent|C:\\digup-config\\faces-consent.json"),
             "{joined}"
@@ -426,23 +429,32 @@ mod search_launch_tests {
 // MARK: Commands
 
 /// The panel's and the window's questions for `search-service`.
+///
+/// The list IS the bridge's door: a verb the UI asks that is not here never reaches the
+/// helper. Measured 2026-12-01 on the v0.9.3 app: the window's `Find like this` (added in
+/// `9416fe5`, `shell/ui/window.js`'s `findLike`) asks `op: "find_similar"`, and the bridge
+/// answered `not a question the panel asks: find_similar` — the UI's own test
+/// (`shell/tests/findlike.test.cjs`) pins the verb it sends, and nothing pinned that the
+/// bridge accepts it. The services implement the verb (`crates/services/src/search_service.rs`);
+/// the desktop never reached it.
+const PANEL_OPS: [&str; 8] = [
+    "search",
+    "embed_ahead",
+    "text",
+    "render",
+    "prewarm",
+    "status",
+    "summaries",
+    "find_similar",
+];
+
 #[tauri::command]
 async fn ask(shell: State<'_, Arc<Shell>>, request: Value) -> Result<Value, String> {
     let op = request
         .get("op")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if ![
-        "search",
-        "embed_ahead",
-        "text",
-        "render",
-        "prewarm",
-        "status",
-        "summaries",
-    ]
-    .contains(&op)
-    {
+    if !PANEL_OPS.contains(&op) {
         return Err(format!("not a question the panel asks: {op}"));
     }
     shell.search.ask(request).await
@@ -3414,5 +3426,88 @@ mod crash_class_tests {
         }
         assert!(!names_file(None, 9, false));
         assert!(names_file(None, 9, true));
+    }
+}
+
+#[cfg(test)]
+mod panel_op_tests {
+    use super::PANEL_OPS;
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    /// The bridge's door, pinned from the UI's side: every `op:` literal the shell's own JS asks
+    /// through `ask` must be in `PANEL_OPS`, or the button is dead and a refusal is its only
+    /// answer. Measured 2026-12-01 on the v0.9.3 app: `Find like this` (`window.js`'s `findLike`)
+    /// asks `find_similar`, the list never gained it, and the panel printed "DigUp's helper: not a
+    /// question the panel asks: find_similar" while the results grid kept the previous query's rows.
+    /// The UI's test (`shell/tests/findlike.test.cjs`) pinned the verb it SENDS; nothing pinned the
+    /// bridge ACCEPTING it. A UI verb needs both sides pinned.
+    ///
+    /// The scan is literal: a quote-delimited verb at a word boundary. The faces bridge speaks
+    /// `verb:` to `faces_ask`, not `op:` to `ask`, so the People verbs are not this list's business
+    /// (their door is `faces.rs`'s consent wall).
+    #[test]
+    fn every_op_the_ui_asks_is_a_question_the_bridge_accepts() {
+        let mut asked = BTreeSet::new();
+        for name in [
+            "window.js",
+            "panel.js",
+            "results.js",
+            "settings.js",
+            "setup.js",
+            "faces.js",
+            "shortcut.js",
+        ] {
+            let path = format!("../ui/{name}");
+            let Ok(text) = fs::read_to_string(&path) else {
+                panic!("the panel's own JS must be readable to check the door: {path}");
+            };
+            for (at, matched) in text.match_indices("op:") {
+                assert_eq!(matched, "op:");
+                // "loop:", "crop:" — the verb is the whole word before the colon.
+                if text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    continue;
+                }
+                let rest = text[at + matched.len()..].trim_start();
+                let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                    continue; // a computed verb (`op: verb`): the literal scan cannot see it
+                };
+                let word = rest[quote.len_utf8()..]
+                    .split(quote)
+                    .next()
+                    .unwrap_or_default();
+                if word.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    asked.insert(word.to_string());
+                }
+            }
+        }
+        assert!(
+            asked.contains("find_similar"),
+            "the UI asks find_similar, the scan missed it: {asked:?}"
+        );
+        for op in &asked {
+            assert!(
+                PANEL_OPS.contains(&op.as_str()),
+                "the UI asks {op} and the bridge refuses it"
+            );
+        }
+        // The list is the daemons' verbs, no more: `search-service`'s answers, one door.
+        for verb in [
+            "search",
+            "embed_ahead",
+            "text",
+            "render",
+            "prewarm",
+            "status",
+            "summaries",
+            "find_similar",
+        ] {
+            assert!(PANEL_OPS.contains(&verb), "{verb} missing from PANEL_OPS");
+        }
+        assert_eq!(PANEL_OPS.len(), 8);
     }
 }
