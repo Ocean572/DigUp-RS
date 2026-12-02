@@ -17,7 +17,7 @@
 import { LitElement, html, css } from "lit";
 import { storeController } from "../app/store.js";
 import { duration } from "../lib/format.js";
-import { controlCss, badgeCss, keyRowCss, jobStateCss, spinCss } from "../styles/controls.js";
+import { controlCss, badgeCss, keyRowCss, jobStateCss, spinCss, noteCss } from "../styles/controls.js";
 
 /* Section icons: 15 px, 1.8 stroke, currentColor, aria-hidden (the heading carries the
    name). They ride the accent — the panel's one decorative color. */
@@ -40,7 +40,7 @@ const KEY_ICON = icon(html`
 class DigupSettings extends LitElement {
   static properties = { theme: {} };
 
-  static styles = [controlCss, badgeCss, keyRowCss, jobStateCss, spinCss, css`
+  static styles = [controlCss, badgeCss, keyRowCss, jobStateCss, spinCss, noteCss, css`
     /* :host is the panel hanging off the header's right edge, directly under the gear
        (the gear IS the anchor — header.bar is position:relative). The frame is the
        measured one: same width, same anchor, same shadow, overflow-x: clip. */
@@ -242,6 +242,13 @@ class DigupSettings extends LitElement {
           <a class="key-icon" href="/api/v1/docs" target="_blank" rel="noopener"
              aria-label="Open this server's API docs" title="Open this server's API docs">?</a>
         </div>
+        <!-- The MCP peer, stated where the key is stated: the web surface adds no second server —
+             the same gate, the same engine answer, over POST /api/v1/mcp (server/docs/API.md). -->
+        <p class="note" id="mcp-note">AI agents: this server answers the Model Context Protocol as
+          JSON-RPC 2.0 over <code>POST /api/v1/mcp</code> — a tool reply carries the engine's rows and
+          scores verbatim, behind the same key gate as the search endpoint. The desktop app's
+          <code>digup mcp</code> is the same peer over a pipe, and its Settings panel copies the
+          entry any agent's MCP settings take.</p>
         <!-- One key per row: the key in a field (click selects all), the clipboard and
              the refresh as square icon buttons at its right (round-3 brief; names in
              aria-label + title). -->

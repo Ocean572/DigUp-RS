@@ -48,6 +48,9 @@ pub struct Settings {
     /// Connect Claude Desktop (Settings → General): the app's MCP server is in Claude Desktop's
     /// settings file, refreshed whenever the folders change (mcp.rs).
     pub mcp_claude: bool,
+    /// The project folder whose `.mcp.json` carries our entry (Settings → General; "" when the
+    /// panel has written none). The entry names the folders, so a folder change rewrites it (mcp.rs).
+    pub mcp_project: String,
     /// When DigUp last checked for updates (seconds since 1970).
     pub update_checked: u64,
 }

@@ -64,20 +64,37 @@
         </span>
       </label>
 
+      <h3>AI agents (MCP server)</h3>
+      <p class="note">The Model Context Protocol is the standard way an AI agent reaches local tools.
+        DigUp's search <em>is</em> an MCP server: the command <code>digup mcp</code> answers an agent
+        over its own stdin and stdout, on the folders this app indexes — nothing runs as a service,
+        nothing listens on a port, and the agent starts the command itself. What this panel does is
+        hand the agent the entry that starts it, in the shape its settings read. Files stay on this
+        computer; what the agent gets are the engine's own rows and scores.</p>
+
+      <div class="update-row">
+        <button id="mcp-copy">Copy the MCP config</button>
+        <span class="info">The <code>mcpServers</code> block — the text every MCP client's settings
+          take: Claude Desktop, Cursor, Claude Code, Codex CLI, Gemini CLI, opencode, and the rest.
+          Paste it where your agent asks for an MCP server; this needs nothing installed here.</span>
+      </div>
+
+      <div class="update-row">
+        <button id="mcp-write">Add to a project (.mcp.json)…</button>
+        <button id="mcp-remove" hidden>Remove from .mcp.json</button>
+        <span class="info" id="mcp-project-state"></span>
+      </div>
+
       <label class="option">
         <input type="checkbox" id="mcp-claude">
         <span class="text">
-          <span class="name">AI agents (MCP server)</span>
-          <span class="info">DigUp includes an MCP server — the Model Context Protocol is the
-            standard way AI agents reach local tools. Any MCP-capable agent (Claude Desktop,
-            Cursor, Claude Code, opencode, …) adds DigUp to its MCP settings as the command
-            <code>digup mcp</code>, run over stdio; the agent can then search your indexed
-            folders, and what comes back are the engine's own rows and scores, with your files
-            staying on this computer. Folders you add later are picked up automatically. The
-            checkbox is the one-click version for Claude Desktop: it writes (or removes)
-            DigUp's line in Claude Desktop's own settings file, nothing else.</span>
+          <span class="name">Claude Desktop: add DigUp automatically</span>
+          <span class="info">The one-click version for Claude Desktop alone: DigUp writes (or
+            removes) its own line in Claude Desktop's settings file, and touches nothing else in it.
+            Folders you add later are picked up automatically.</span>
         </span>
       </label>
+      <p class="note" id="mcp-claude-state"></p>
 
       <h3>The shortcut</h3>
       <div class="keys" id="keys"></div>

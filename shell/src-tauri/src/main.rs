@@ -578,6 +578,24 @@ async fn pick_folders(app: AppHandle) -> Vec<String> {
         .collect()
 }
 
+/// One folder from the system's picker (none when it's cancelled) — the shape the `.mcp.json`
+/// writer asks for.
+async fn pick_one_folder(app: &AppHandle, title: &str) -> Option<String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title(title)
+        .pick_folder(move |folder| {
+            let _ = sender.send(folder);
+        });
+    receiver
+        .await
+        .ok()
+        .flatten()
+        .and_then(|folder| folder.into_path().ok())
+        .map(|path| path.display().to_string())
+}
+
 /// Setup's folders, kept on leaving its folders step (or on Save, choosing folders later): indexing starts on them at
 /// once (once the model is in), while the rest of setup goes on, as on the Mac. `skipped`: folders inside them that
 /// aren't searched.
@@ -1082,6 +1100,9 @@ fn main() {
             offer_update,
             set_update_checks,
             set_mcp_claude,
+            mcp_config,
+            mcp_add_project,
+            mcp_remove_project,
             open_licenses,
             faces_status,
             faces_consent,
@@ -1351,22 +1372,24 @@ fn apply_folders(app: &AppHandle) {
     }
     send_folders_request(&shell);
     watch_folders(app);
-    // Connect Claude Desktop (Settings → General): the entry names the folders, so a folder
-    // change rewrites it — an agent searching a stale folder list is worse than a silent
-    // rewrite of our own entry (the rest of the person's file is left where it is).
+    // The MCP entry names the folders, so a folder change rewrites it — an agent searching a stale
+    // folder list is worse than a silent rewrite of our own entry (the rest of the person's file is
+    // left where it is). Both shapes that carry it: Claude Desktop's settings file, and a project's
+    // `.mcp.json` the panel wrote (mcp.rs).
     let settings = shell.settings.lock().unwrap().clone();
-    if settings.mcp_claude {
-        let (faces_dir, faces_consent) = faces_scope(&shell.settings_path);
-        let args = search_arguments(
-            shell.options.index.as_deref(),
-            &settings,
-            &shell.code_folders(),
-            &folders,
-            Some(&faces_dir),
-            Some(&faces_consent),
-        );
-        if let Some(path) = mcp::config_file() {
-            let _ = mcp::enable(&path, &shell.options.helper, &args);
+    if settings.mcp_claude || !settings.mcp_project.is_empty() {
+        let args = mcp_daemon_args(&shell);
+        if settings.mcp_claude {
+            if let Some(path) = mcp::config_file() {
+                let _ = mcp::enable(&path, &shell.options.helper, &args);
+            }
+        }
+        if !settings.mcp_project.is_empty() {
+            let _ = mcp::write_project_config(
+                Path::new(&settings.mcp_project),
+                &shell.options.helper,
+                &args,
+            );
         }
     }
 }
@@ -1874,6 +1897,14 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
         "processorOnly": settings.processor_only,
         "includeDatasets": settings.include_datasets,
         "mcpClaude": settings.mcp_claude,
+        // The MCP row states the facts it can check: where Claude Desktop keeps its settings,
+        // whether our entry is in it, and which project folder's `.mcp.json` carries our entry.
+        // The engine's `digup mcp` is the server itself — the panel's Copy button hands the entry
+        // to any other agent, and that route needs no install here at all (mcp.rs).
+        "mcpHelper": shell.options.helper.display().to_string(),
+        "mcpClaudeFile": mcp::config_file().map(|path| path.display().to_string()),
+        "mcpClaudeEntry": mcp::config_file().is_some_and(|path| mcp::entry_is_present(&path)),
+        "mcpProject": settings.mcp_project,
         // Windows' tray reports clicks (Linux's open the menu, a Mac's too).
         "canChooseTrayClick": cfg!(windows),
         "trayClick": if settings.tray_click == "panel" { "panel" } else { "window" },
@@ -2432,22 +2463,30 @@ fn set_include_datasets(
     Ok(())
 }
 
-/// Settings → General: Connect Claude Desktop (mcp.rs). The entry carries the app's own
-/// daemon arguments — the folders, exclusions, code folders and index exactly as
-/// `search_arguments` builds them for the helper — so Claude answers what this app
-/// indexes. Turning off removes just our entry from the person's file.
-#[tauri::command]
-fn set_mcp_claude(shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), String> {
+/// The daemon arguments the MCP entry carries: the app's own folders, exclusions, code folders and
+/// index, exactly as `search_arguments` builds them for the search helper — so an agent answers
+/// what this app indexes. One fact for every shape the entry takes: Claude Desktop's file, a
+/// project's `.mcp.json`, and the text the panel copies for any other client.
+fn mcp_daemon_args(shell: &Arc<Shell>) -> Vec<String> {
     let settings = shell.settings.lock().unwrap().clone();
     let (faces_dir, faces_consent) = faces_scope(&shell.settings_path);
-    let args = search_arguments(
+    search_arguments(
         shell.options.index.as_deref(),
         &settings,
         &shell.code_folders(),
         &shell.folders(),
         Some(&faces_dir),
         Some(&faces_consent),
-    );
+    )
+}
+
+/// Settings → General: Connect Claude Desktop (mcp.rs). The entry carries the app's own
+/// daemon arguments — the folders, exclusions, code folders and index exactly as
+/// `search_arguments` builds them for the helper — so Claude answers what this app
+/// indexes. Turning off removes just our entry from the person's file.
+#[tauri::command]
+fn set_mcp_claude(shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), String> {
+    let args = mcp_daemon_args(&shell);
     let path = mcp::config_file().ok_or("this computer names no user settings folder")?;
     if on {
         mcp::enable(&path, &shell.options.helper, &args)?;
@@ -2456,6 +2495,57 @@ fn set_mcp_claude(shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), String> 
     }
     let mut settings = shell.settings.lock().unwrap();
     settings.mcp_claude = on;
+    settings
+        .save(&shell.settings_path)
+        .map_err(|error| format!("can't save the settings: {error}"))
+}
+
+/// Settings → General: the MCP config any agent reads — the same `mcpServers` document Claude
+/// Desktop's file carries, as text (`mcp::config_text`). The engine's `digup mcp` IS the server;
+/// every MCP client takes this entry into its own settings, and no install is needed on this
+/// computer for that route (the checkbox is the one-click version for Claude Desktop alone).
+#[tauri::command]
+fn mcp_config(shell: State<'_, Arc<Shell>>) -> Result<String, String> {
+    Ok(mcp::config_text(
+        &shell.options.helper,
+        &mcp_daemon_args(&shell),
+    ))
+}
+
+/// Settings → General: add our entry to a folder's `.mcp.json` — the project file Claude Code,
+/// Cursor, Codex CLI and opencode read. The folder comes from the system's picker; the last folder
+/// written is remembered, so the panel can name it and take the entry back out.
+#[tauri::command]
+async fn mcp_add_project(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Result<String, String> {
+    let folder = pick_one_folder(&app, "Add DigUp to a project (.mcp.json)").await;
+    let folder = folder.ok_or("no folder was chosen")?;
+    mcp::write_project_config(
+        Path::new(&folder),
+        &shell.options.helper,
+        &mcp_daemon_args(&shell),
+    )?;
+    let mut settings = shell.settings.lock().unwrap();
+    settings.mcp_project = folder.clone();
+    settings
+        .save(&shell.settings_path)
+        .map_err(|error| format!("can't save the settings: {error}"))?;
+    Ok(folder)
+}
+
+/// Settings → General: remove our entry from the folder's `.mcp.json`, leaving every server the
+/// folder's own file lists.
+#[tauri::command]
+fn mcp_remove_project(shell: State<'_, Arc<Shell>>) -> Result<(), String> {
+    let folder = {
+        let settings = shell.settings.lock().unwrap();
+        settings.mcp_project.clone()
+    };
+    if folder.is_empty() {
+        return Err("no project folder has been written from here".into());
+    }
+    mcp::clear_project_config(Path::new(&folder))?;
+    let mut settings = shell.settings.lock().unwrap();
+    settings.mcp_project = String::new();
     settings
         .save(&shell.settings_path)
         .map_err(|error| format!("can't save the settings: {error}"))

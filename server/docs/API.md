@@ -742,6 +742,18 @@ The `index` tool does not exist in this shape (a stdio run has no job runner to 
 } } }
 ```
 
+The desktop app hands over that entry in the three shapes agents read (shell `mcp.rs`): the
+checkbox writes it into **Claude Desktop's** own file, **Copy the MCP config** puts exactly this
+document on the clipboard for any other client's MCP settings (Cursor, Claude Code, Codex CLI,
+Gemini CLI, opencode, …), and **Add to a project (.mcp.json)** merges it into a folder's
+`.mcp.json` — the project file Claude Code, Cursor, Codex CLI and opencode read. All three carry
+the app's live daemon arguments, and a folder change rewrites the entries it wrote (an agent
+searching a stale folder list is worse than a rewrite of our own line). Only our one key is
+touched in a person's file: every other server stays where it is, the first write keeps a
+`.digupbak`, a file that does not read as JSON is refused untouched, and a machine with no Claude
+folder is told so — the copy route needs no install here at all. `shell/tests/mcp.test.cjs` pins
+the row's states and the Copy route; `mcp.rs`'s tests pin the entry, the merges and the refusals.
+
 **HTTP** — for remote and LAN agents: `POST /api/v1/mcp`, the stateless streamable shape
 (one JSON-RPC 2.0 message per POST, one JSON answer per POST, an `mcp-session-id` header
 echoed on every answer). A notification answers `202` with an empty body; a malformed

@@ -50,7 +50,7 @@ function renderGeneral() {
   $("center").checked = info.centered;
   $("processor").checked = info.processorOnly;
   $("datasets").checked = !!info.includeDatasets;
-  $("mcp-claude").checked = !!info.mcpClaude;
+  renderMcp();
   $("keys").replaceChildren(...info.hotkey.split("+").filter(Boolean).map((key) => element("span", "key", key)));
   const note = notes[info.shortcut.method];
   $("shortcut-note").hidden = !note;
@@ -61,6 +61,70 @@ function renderGeneral() {
   $("recording").hidden = !recording;
   renderUpdates();
 }
+
+/// The MCP row (mcp.rs). The engine's `digup mcp` is the server — an agent spawns it and talks
+/// JSON-RPC over stdin/stdout, on the folders this app indexes. The panel hands over the entry that
+/// starts it, in the shape each client reads: the copied block (any agent), a project's `.mcp.json`
+/// (Claude Code, Cursor, Codex CLI, opencode), and Claude Desktop's own file (the checkbox).
+/// The state lines state only what the shell can check: the file's path, and whether our one key
+/// is in it.
+function renderMcp() {
+  $("mcp-claude").checked = !!info.mcpClaude;
+  const claude = $("mcp-claude-state");
+  if (info.mcpClaudeEntry) claude.textContent = `Added — ${info.mcpClaudeFile}.`;
+  else if (!info.mcpClaudeFile) {
+    claude.textContent = "Claude Desktop is not installed here: its settings folder is not on this "
+      + "computer. Copy the config above for any agent — that route needs nothing installed.";
+  } else {
+    claude.textContent = `Not added — ${info.mcpClaudeFile}. Copy the config above for any agent — `
+      + "that route needs nothing installed.";
+  }
+  const written = Boolean(info.mcpProject);
+  $("mcp-project-state").textContent = written
+    ? `Our line is in ${info.mcpProject}/.mcp.json — the MCP file that project's agents read.`
+    : "Writes our line into a folder's .mcp.json — the MCP file Claude Code, Cursor, Codex CLI and "
+      + "opencode read in a project. Every other server that file lists stays where it is.";
+  $("mcp-remove").hidden = !written;
+}
+
+/// Copy: the same native clipboard Ctrl+C uses (results.js) — the web clipboard is absent on
+/// Windows' and Linux's app origins, which are not secure contexts.
+$("mcp-copy").onclick = async () => {
+  $("problem").hidden = true;
+  const button = $("mcp-copy");
+  try {
+    const text = await invoke("mcp_config");
+    await invoke("copy_text", { text });
+    button.textContent = "Copied ✓";
+    setTimeout(() => { button.textContent = "Copy the MCP config"; }, 2500);
+  } catch (error) {
+    fail(error);
+  }
+};
+
+$("mcp-write").onclick = async () => {
+  $("problem").hidden = true;
+  $("mcp-write").disabled = true;
+  try {
+    await invoke("mcp_add_project");
+    info = await invoke("settings_info");
+  } catch (error) {
+    fail(error);
+  }
+  $("mcp-write").disabled = false;
+  renderMcp();
+};
+
+$("mcp-remove").onclick = async () => {
+  $("problem").hidden = true;
+  try {
+    await invoke("mcp_remove_project");
+    info = await invoke("settings_info");
+  } catch (error) {
+    fail(error);
+  }
+  renderMcp();
+};
 
 /// Updates: the daily check, and this version or the one waiting (updates.rs).
 function renderUpdates() {
@@ -109,8 +173,21 @@ wire($("login"), "set_open_at_login");
 wire($("center"), "set_center_panel");
 wire($("processor"), "set_processor_only");
 wire($("datasets"), "set_include_datasets");
-wire($("mcp-claude"), "set_mcp_claude");
 wire($("update-checks"), "set_update_checks");
+// The Claude writer, with its state line: the box is the switch, and after the write the row
+// re-reads the file's one key (`mcp::entry_is_present`), so the line says what the file says.
+$("mcp-claude").addEventListener("change", async () => {
+  $("problem").hidden = true;
+  const on = $("mcp-claude").checked;
+  try {
+    await invoke("set_mcp_claude", { on });
+  } catch (error) {
+    $("mcp-claude").checked = !on;
+    fail(error);
+  }
+  info = await invoke("settings_info");
+  renderMcp();
+});
 for (const choice of document.querySelectorAll('input[name="tray-click"]')) {
   choice.addEventListener("change", () => {
     $("problem").hidden = true;

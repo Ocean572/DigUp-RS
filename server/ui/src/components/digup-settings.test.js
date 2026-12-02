@@ -66,6 +66,11 @@ describe("digup-settings", () => {
     expect(base.value).toBe(`${location.origin}/api/v1`);
     const docs = el.shadowRoot.querySelector("a.key-icon");
     expect(docs.getAttribute("href")).toBe("/api/v1/docs");
+    // The MCP peer is stated beside the key: the endpoint literal, and no claim of a web server —
+    // the same gate and the same engine answer (server/docs/API.md's MCP section).
+    const mcp = el.shadowRoot.getElementById("mcp-note");
+    expect(mcp.textContent).toContain("POST /api/v1/mcp");
+    expect(mcp.textContent).toContain("digup mcp");
   });
 
   it("the panel's controls speak through events: theme, estimate toggle, Estimate, Regenerate, index", async () => {
