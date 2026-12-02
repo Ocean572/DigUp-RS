@@ -441,11 +441,20 @@ function peopleGateView() {
   box.type = "checkbox";
   box.checked = People.ack;
   box.title = "Face recognition runs on this computer's folders, with the tier named above";
-  box.addEventListener("change", () => { People.ack = box.checked; accept.disabled = !box.checked || tiers.length === 0; });
+  // The closed `Accept` must say WHY it is closed (measured 2026-12-01 on macOS): the gate stays
+  // shut until an embedder pack is in, because the record names a tier and the record's tier is
+  // what the daemon loads. A grey button with no reason reads as a broken button.
+  const closed = "Accept opens once a face model pack is downloaded — press Download face models… above";
+  box.addEventListener("change", () => {
+    People.ack = box.checked;
+    accept.disabled = !box.checked || tiers.length === 0;
+    accept.title = accept.disabled ? closed : "Record the acceptance and open the People tab";
+  });
   label.append(box, document.createTextNode(" I understand and accept"));
   const accept = element("button", "primary", "Accept");
   accept.title = "Record the acceptance and open the People tab";
   accept.disabled = !People.ack || tiers.length === 0;
+  if (accept.disabled) accept.title = closed;
   accept.onclick = peopleAccept;
   line.append(label, accept);
   view.append(line);

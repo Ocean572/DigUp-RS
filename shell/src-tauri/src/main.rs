@@ -201,7 +201,12 @@ impl Shell {
     /// themselves are user-supplied — the payload ships code, never weights.
     fn faces_download_launch(&self) -> Launch {
         let mut download = vec!["download-model".to_string(), "--faces".to_string()];
-        if let Some(models) = &self.options.models {
+        // The packs must land in the folder the People panel reads: `faces::models_folder` is the
+        // presence check, the tier picker, the `Accept` gate and the faces daemon's
+        // `--faces-models` — one fact, so the download names it too (measured 2026-12-01: on a
+        // Mac with no `--models` the download rode the engine's default while the panel read the
+        // shell's, and the packs arrived where nothing looked for them).
+        if let Some(models) = faces::models_folder(self) {
             download.extend(["--to".to_string(), models.display().to_string()]);
         }
         self.launch(download, "faces-model.log")
@@ -1897,6 +1902,57 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
     })
 }
 
+/// The models folder when nothing names one (`--models` absent, the Settings line empty): the
+/// **engine's** law, folder for folder — `ModelFiles::installed()` = `application_support()/Models`
+/// (`crates/runtime/src/models.rs:61` + `:363`, `AppPaths.applicationSupport`, Portable.swift:44-63):
+/// macOS `~/Library/Application Support/DigUp/Models`, Windows `%LOCALAPPDATA%\DigUp\Models`,
+/// Linux `$XDG_DATA_HOME/digup/Models` or `~/.local/share/digup/Models`.
+///
+/// Measured 2026-12-01 on macOS: the shell spelled the default with the Linux shape
+/// (`~/.local/share/digup/Models`), so on a Mac launched without `--models` the People panel read a
+/// folder the engine never fills. Every face pack reported "not installed", the tier picker was
+/// empty, and the consent screen's `Accept` button stayed disabled forever
+/// (`faces.js`: `accept.disabled = !People.ack || tiers.length === 0`), while the packs the
+/// download put in the engine's folder sat beside the text model the app was using. The same folder
+/// is the faces daemon's `--faces-models` (`faces::faces_arguments`), so the scan was pointed at the
+/// empty folder too. The default IS the engine's folder; a shell default that differs splits the
+/// app in two.
+fn default_models_folder() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(|home| PathBuf::from(home).join("Library/Application Support/DigUp/Models"))
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map(|local| PathBuf::from(local).join("DigUp").join("Models"))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| {
+                        PathBuf::from(home)
+                            .join("AppData/Local/DigUp")
+                            .join("Models")
+                    })
+            })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local/share"))
+            })
+            .map(|data| data.join("digup").join("Models"))
+    }
+}
+
 /// Where the model and the index are, and how big the index is on disk (its database and write-ahead log).
 fn storage(shell: &Shell) -> Value {
     let index = shell.options.index_folder();
@@ -1908,20 +1964,7 @@ fn storage(shell: &Shell) -> Value {
             .map(|file| file.len())
             .sum()
     };
-    let models = shell.options.models.clone().or_else(|| {
-        if cfg!(windows) {
-            std::env::var_os("LOCALAPPDATA")
-                .map(|local| PathBuf::from(local).join("DigUp").join("Models"))
-        } else {
-            let data = std::env::var_os("XDG_DATA_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-                });
-            data.map(|data| data.join("digup").join("Models"))
-        }
-    });
+    let models = shell.options.models.clone().or_else(default_models_folder);
     json!({
         "index": index.as_ref().map(|folder| folder.display().to_string()),
         "indexBytes": size("index.sqlite"),
@@ -3426,6 +3469,55 @@ mod crash_class_tests {
         }
         assert!(!names_file(None, 9, false));
         assert!(names_file(None, 9, true));
+    }
+}
+
+#[cfg(test)]
+mod models_folder_law_tests {
+    use super::default_models_folder;
+    use std::path::PathBuf;
+
+    /// The engine's own models folder — `ModelFiles::installed()` = `application_support()/Models`
+    /// (`crates/runtime/src/models.rs:61` + `:363`, `AppPaths.applicationSupport`, Portable.swift
+    /// 44-63). The shell's default must be that folder on every platform: the People panel's pack
+    /// list, its tier picker, the consent `Accept` gate, the faces daemon's `--faces-models` and the
+    /// packs' download target ALL read this one value, so a default that differs from the engine's
+    /// splits the app in two. Measured 2026-12-01 on macOS: the Linux spelling under a Mac's HOME
+    /// kept `Accept` permanently disabled after a successful pack download.
+    ///
+    /// All three spellings are pinned as strings so a drift in an arm shows in the diff even when
+    /// only one arm compiles on the host running the test.
+    const MACOS: &str = "Library/Application Support/DigUp/Models";
+    const WINDOWS: &str = "DigUp/Models";
+    const LINUX: &str = "digup/Models";
+
+    #[test]
+    fn the_default_models_folder_is_the_engines_folder() {
+        assert_eq!(MACOS, "Library/Application Support/DigUp/Models");
+        assert_eq!(WINDOWS, "DigUp/Models");
+        assert_eq!(LINUX, "digup/Models");
+
+        let folder =
+            default_models_folder().expect("HOME (LOCALAPPDATA on Windows) names a folder here");
+        let path = folder.to_string_lossy().replace('\\', "/");
+        #[cfg(target_os = "macos")]
+        let law = MACOS;
+        #[cfg(windows)]
+        let law = WINDOWS;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let law = LINUX;
+        assert!(!law.is_empty(), "one arm compiles");
+        assert!(path.ends_with(law), "{path} does not end with {law}");
+
+        // The env pin: `XDG_DATA_HOME` wins over `~/.local/share` when it is set, as the engine's
+        // `env_dir` does (the Linux arm), and LOCALAPPDATA wins over the HOME fallback (Windows).
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+            assert!(
+                path.starts_with(&PathBuf::from(xdg).to_string_lossy().to_string()),
+                "{path} ignores XDG_DATA_HOME"
+            );
+        }
     }
 }
 

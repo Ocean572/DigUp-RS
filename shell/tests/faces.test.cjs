@@ -77,3 +77,79 @@ test('a row without a map shows the whole photo — the fallback the server pane
   assert.equal(img.className, 'plain');
   assert.equal(box.style.aspectRatio, undefined);
 });
+
+// MARK: the consent gate (measured 2026-12-01 on macOS: `Accept` never became clickable)
+//
+// `peopleGateView` (shell/ui/faces.js) gates the acceptance: `accept.disabled = !People.ack ||
+// tiers.length === 0`, `tiers` = the packs the shell reports present, minus the detector. The
+// presence facts come from the shell's `faces::models_folder` (shell/src-tauri/src/faces.rs:199),
+// whose default must be the engine's `ModelFiles::installed()` — that law is pinned Rust-side by
+// `models_folder_law_tests` (shell/src-tauri/src/main.rs): on a Mac the shell read the Linux
+// spelling of the folder, so a completed pack download left every badge "not installed", the tier
+// picker empty, and `Accept` shut with no reason on screen. Pinned here: the gate's own shape —
+// closed WITH A REASON when no embedder is installed, open when the box is checked and one is.
+const gateView = (models, ack = false) => {
+  const context = vm.createContext({
+    DETECTOR: 'scrfd_10g_bnkps.onnx',
+    People: { models, ack, embModel: null, download: null, error: null },
+    element(tag, className, text) {
+      return {
+        tag, className, textContent: text || '', children: [], style: {}, handlers: {},
+        title: '', disabled: false, value: '', selected: false,
+        append(...kids) { this.children.push(...kids); },
+        replaceChildren(...kids) { this.children = [...kids]; },
+        addEventListener(kind, handler) { this.handlers[kind] = handler; },
+      };
+    },
+    peopleDownload() {}, peopleAccept() {}, peopleRender() {}, fInvoke: () => Promise.resolve({}),
+    document: { createTextNode: (text) => ({ text }) },
+  });
+  vm.runInContext(
+    source.slice(source.indexOf('function peopleFacts('), source.indexOf('function peopleDownloadLine(')),
+    context,
+  );
+  const view = context.peopleGateView();
+  const hits = [];
+  const walk = (node) => { hits.push(node); (node.children || []).forEach(walk); };
+  walk(view);
+  return {
+    view,
+    box: hits.find((n) => n.tag === 'input'),
+    accept: hits.find((n) => n.tag === 'button' && n.className === 'primary'),
+    select: hits.find((n) => n.tag === 'select'),
+    notes: hits.filter((n) => n.tag === 'p').map((n) => n.textContent).join('\n'),
+  };
+};
+
+const PACKS = (detector, embedder) => [
+  { name: 'scrfd_10g_bnkps.onnx', present: detector },
+  { name: 'w600k_mbf.onnx', present: embedder },
+];
+
+test('no embedder pack: Accept stays closed after the box is checked, and names the download', () => {
+  const { box, accept, notes } = gateView(PACKS(false, false));
+  assert.equal(accept.disabled, true, 'no packs: Accept closed at render');
+  box.checked = true;
+  box.handlers.change();
+  assert.equal(box.checked, true, 'the box takes the check');
+  assert.equal(accept.disabled, true, 'the checkbox alone cannot open it: the record names a tier with no weights behind it');
+  assert.match(accept.title, /Download face models/, 'the closed button says why');
+  assert.match(notes, /not installed/, 'the gate explains the packs, in the engine\'s words');
+});
+
+test('the detector is not a tier: the picker lists embedders only, Accept opens with one', () => {
+  const { box, accept, select, notes } = gateView(PACKS(true, false));
+  assert.equal(select, undefined, 'no tier → no picker, the download row shows instead');
+  assert.match(notes, /pinned face packs are not installed/);
+  box.checked = true;
+  box.handlers.change();
+  assert.equal(accept.disabled, true, 'the detector alone is not a tier (faces.js filters DETECTOR out)');
+
+  const open = gateView(PACKS(true, true), true);
+  assert.equal(open.accept.disabled, false, 'ack + an embedder pack: the record can name a real tier');
+  assert.equal(open.accept.title, 'Record the acceptance and open the People tab');
+  assert.deepEqual(open.select.children.map((o) => o.textContent), ['w600k_mbf.onnx'], 'the detector is not a tier option');
+  open.box.checked = false;
+  open.box.handlers.change();
+  assert.equal(open.accept.disabled, true, 'un-checking closes it again');
+});
