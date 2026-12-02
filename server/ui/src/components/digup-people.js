@@ -209,8 +209,8 @@ class DigupPeople extends LitElement {
             ${present.map((m) => html`<option value=${m.name} ?selected=${m.name === (this.embModel || "w600k_mbf.onnx")}>${m.name}</option>`)}
           </select>`
         : html`<p class="note warn-text">The pinned face packs are not installed —
-            <code>digup download-model --faces</code> fetches them; the People tab stays
-            closed until then.</p>`}
+            <code>digup download-model --faces --faces-tier w600k_mbf.onnx</code> fetches the
+            detector and that one tier; the People tab stays closed until they are in.</p>`}
         <div class="set-line">
           <label title="Face recognition runs on this deployment's folders, with the tier named above">
             <input id="consent-ack" type="checkbox" .checked=${this.ack}

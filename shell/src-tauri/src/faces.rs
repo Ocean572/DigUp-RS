@@ -275,6 +275,20 @@ pub fn faces_arguments(
     args
 }
 
+/// The `download-model` launch: the pinned packs, into `models` when the app names a folder, and
+/// the tier the People panel picked (`--faces-tier`: the engine fetches the detector + that one
+/// embedder, `FaceModelFiles::set_for_tier`). No tier → the verb's own default, every missing pack.
+pub fn faces_download_arguments(models: Option<&Path>, tier: Option<&str>) -> Vec<String> {
+    let mut args = vec!["download-model".to_string(), "--faces".to_string()];
+    if let Some(tier) = tier {
+        args.extend(["--faces-tier".to_string(), tier.to_string()]);
+    }
+    if let Some(models) = models {
+        args.extend(["--to".to_string(), models.display().to_string()]);
+    }
+    args
+}
+
 /// One call to `faces-service`: spawn, the `ready` handshake, one request, the reply — events on the
 /// way (the scan streams crawl/face-scan/cluster lines) go to `on_event` — then `quit` and reap.
 /// Per-call, like the server: the store open is the daemon's only boot work, the models load on the
@@ -596,6 +610,36 @@ mod faces_port_tests {
             .any(|a| a == "--index" || a == "--faces-models" || a == "--exclude"));
         assert!(args.iter().any(|a| a == "--faces-consent"));
         assert!(args.iter().any(|a| a == "--faces-dir"));
+    }
+
+    /// The packs' download names the tier the panel picked, and the folder the panel reads — the
+    /// two facts that decide what "Accept opens" costs (the user's ask 2026-12-01: choosing People
+    /// must fetch the tier chosen, not the six packs). No tier → the verb's own default; no folder
+    /// → the engine's own, which `models_folder` already mirrors.
+    #[test]
+    fn the_download_names_the_tier_and_the_folder_it_lands_in() {
+        let args = faces_download_arguments(
+            Some(Path::new("/home/me/digup-models")),
+            Some("adaface_ir_50.onnx"),
+        );
+        assert_eq!(args[0], "download-model");
+        assert!(args.iter().any(|a| a == "--faces"));
+        assert_eq!(
+            args.windows(2)
+                .find(|w| w[0] == "--faces-tier")
+                .map(|w| w[1].as_str()),
+            Some("adaface_ir_50.onnx")
+        );
+        assert_eq!(
+            args.windows(2)
+                .find(|w| w[0] == "--to")
+                .map(|w| w[1].as_str()),
+            Some("/home/me/digup-models")
+        );
+
+        let all = faces_download_arguments(None, None);
+        assert_eq!(all, ["download-model", "--faces"], "the verb's own default");
+        assert!(!all.iter().any(|a| a == "--faces-tier" || a == "--to"));
     }
 
     /// A record that parses but is not the server's shape reads as absent — a malformed record is

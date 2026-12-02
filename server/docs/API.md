@@ -337,7 +337,10 @@ curl -s http://127.0.0.1:8787/api/v1/faces/status
 
 `counts` are the engine's (`0` before any scan); `models` names the pinned user-supplied packs
 and whether each is in the models folder — the People tab offers the model download only for
-a consented target and pins it by sha256.
+a consented target and pins it by sha256. There is **no download endpoint**: the weights enter a
+deployment through the engine's own verb on the machine, and the tier the user picked is what that
+fetch costs — `digup download-model --faces --faces-tier w600k_mbf.onnx` takes the detector + that
+one pack (FACES.md §3's download gate; the name is a pin, so an unknown tier is a refusal).
 
 ### `GET/POST/DELETE /api/v1/faces/consent`
 

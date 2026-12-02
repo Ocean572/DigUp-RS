@@ -196,19 +196,20 @@ impl Shell {
         self.launch(download, "model.log")
     }
 
-    /// `download-model --faces`: the six pinned face packs into the same models folder
-    /// (crates/cli/src/usage.txt:26-29). The People tab's consent gates every verb; the packs
-    /// themselves are user-supplied — the payload ships code, never weights.
-    fn faces_download_launch(&self) -> Launch {
-        let mut download = vec!["download-model".to_string(), "--faces".to_string()];
+    /// `download-model --faces`: the pinned face packs into the folder the People panel reads.
+    /// With the tier the panel names (`--faces-tier`), the engine fetches the detector + that ONE
+    /// embedder — the user's ask 2026-12-01, `FaceModelFiles::set_for_tier`
+    /// (crates/runtime/src/models.rs): a scan needs the detector and one face store rides one
+    /// embedder (FACES.md §3), so choosing People costs the tier chosen, not the six packs.
+    /// The People tab's consent gates every verb; the packs themselves are user-supplied — the
+    /// payload ships code, never weights.
+    fn faces_download_launch(&self, tier: Option<&str>) -> Launch {
         // The packs must land in the folder the People panel reads: `faces::models_folder` is the
         // presence check, the tier picker, the `Accept` gate and the faces daemon's
         // `--faces-models` — one fact, so the download names it too (measured 2026-12-01: on a
         // Mac with no `--models` the download rode the engine's default while the panel read the
         // shell's, and the packs arrived where nothing looked for them).
-        if let Some(models) = faces::models_folder(self) {
-            download.extend(["--to".to_string(), models.display().to_string()]);
-        }
+        let download = faces::faces_download_arguments(faces::models_folder(self).as_deref(), tier);
         self.launch(download, "faces-model.log")
     }
 
@@ -2687,12 +2688,25 @@ async fn faces_confirm(
     .await
 }
 
-/// The six face packs, into the app's models folder: the engine's download, its events relayed as
-/// `faces-model`. Consent is not asked here — fetching pinned files is inert; every verb on them
-/// is gated by the record (faces.rs).
+/// The face packs, into the app's models folder: the engine's download, its events relayed as
+/// `faces-model`. The tier the panel picked rides `--faces-tier`, so the download is the detector +
+/// the embedder the user chose (the engine refuses a name that is not a pin; the shell's default is
+/// the record's default tier, `faces::DEFAULT_EMBEDDER`). Consent is not asked here — fetching
+/// pinned files is inert; every verb on them is gated by the record (faces.rs).
 #[tauri::command]
-fn faces_download(shell: State<'_, Arc<Shell>>) -> Result<(), String> {
-    shell.faces_model.run(&shell.faces_download_launch())
+fn faces_download(shell: State<'_, Arc<Shell>>, emb_model: Option<String>) -> Result<(), String> {
+    let tier = emb_model
+        .as_deref()
+        .map(str::to_string)
+        .unwrap_or_else(|| faces::DEFAULT_EMBEDDER.to_string());
+    if !faces::valid_embedder(&tier) {
+        return Err(format!(
+            "faces: {tier} is not a pinned embedder — the tier picker names the pins"
+        ));
+    }
+    shell
+        .faces_model
+        .run(&shell.faces_download_launch(Some(&tier)))
 }
 
 #[tauri::command]

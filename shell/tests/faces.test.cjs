@@ -91,6 +91,7 @@ test('a row without a map shows the whole photo — the fallback the server pane
 const gateView = (models, ack = false) => {
   const context = vm.createContext({
     DETECTOR: 'scrfd_10g_bnkps.onnx',
+    DEFAULT_EMBEDDER: 'w600k_mbf.onnx',
     People: { models, ack, embModel: null, download: null, error: null },
     element(tag, className, text) {
       return {
@@ -101,55 +102,90 @@ const gateView = (models, ack = false) => {
         addEventListener(kind, handler) { this.handlers[kind] = handler; },
       };
     },
-    peopleDownload() {}, peopleAccept() {}, peopleRender() {}, fInvoke: () => Promise.resolve({}),
+    peopleAccept() {}, peopleRender() {}, fInvoke: () => Promise.resolve({}),
+    $: () => ({ hidden: true, textContent: '' }),
     document: { createTextNode: (text) => ({ text }) },
   });
+  // The gate region (peopleFacts → paintDownloadLine) plus the download act itself: the act is
+  // what carries the chosen tier to the bridge, so it is in the tested region.
+  const gateStart = source.indexOf('function peopleFacts(');
   vm.runInContext(
-    source.slice(source.indexOf('function peopleFacts('), source.indexOf('function peopleDownloadLine(')),
+    source.slice(gateStart, source.indexOf('function peopleDownloadLine(')),
     context,
   );
+  const actStart = source.indexOf('async function peopleDownload(');
+  vm.runInContext(source.slice(actStart, source.indexOf('\n}\n', actStart) + 3), context);
   const view = context.peopleGateView();
   const hits = [];
   const walk = (node) => { hits.push(node); (node.children || []).forEach(walk); };
   walk(view);
   return {
+    context,
     view,
     box: hits.find((n) => n.tag === 'input'),
     accept: hits.find((n) => n.tag === 'button' && n.className === 'primary'),
+    download: hits.find((n) => n.tag === 'button' && n.className === ''),
     select: hits.find((n) => n.tag === 'select'),
     notes: hits.filter((n) => n.tag === 'p').map((n) => n.textContent).join('\n'),
   };
 };
 
-const PACKS = (detector, embedder) => [
-  { name: 'scrfd_10g_bnkps.onnx', present: detector },
-  { name: 'w600k_mbf.onnx', present: embedder },
+const TIER_NAMES = [
+  'w600k_mbf.onnx',
+  'w600k_r50.onnx',
+  'adaface_ir_18.onnx',
+  'adaface_ir_50.onnx',
+  'adaface_ir_101.onnx',
 ];
 
-test('no embedder pack: Accept stays closed after the box is checked, and names the download', () => {
-  const { box, accept, notes } = gateView(PACKS(false, false));
-  assert.equal(accept.disabled, true, 'no packs: Accept closed at render');
+// The six pins as the shell's `faces_status` reports them: the detector + the five embedders,
+// each with the presence fact (`faces.rs::status` reads the models folder — the folder law is
+// `default_models_folder` in main.rs).
+const PACKS = (present) => [
+  { name: 'scrfd_10g_bnkps.onnx', present: present.detector === true },
+  ...TIER_NAMES.map((name) => ({ name, present: (present.tiers || []).includes(name) })),
+];
+
+test('nothing installed: every tier is pickable, the download names the chosen tier, Accept says why', () => {
+  const { box, accept, download, select, notes, context } = gateView(PACKS({}));
+  assert.deepEqual(
+    select.children.map((o) => o.textContent),
+    TIER_NAMES.map((n) => `${n} — not installed`),
+    'the picker lists every embedder pin, installed or not: the pick names the download',
+  );
+  assert.equal(select.children.map((o) => o.value).includes('scrfd_10g_bnkps.onnx'), false, 'the detector is not a tier option');
+  assert.equal(context.People.embModel, 'w600k_mbf.onnx', "the default pick is the record's default tier");
+  assert.equal(download.textContent, 'Download w600k_mbf.onnx…', 'the button says what it fetches');
+  assert.equal(accept.disabled, true, 'nothing installed: Accept closed at render');
   box.checked = true;
   box.handlers.change();
-  assert.equal(box.checked, true, 'the box takes the check');
   assert.equal(accept.disabled, true, 'the checkbox alone cannot open it: the record names a tier with no weights behind it');
-  assert.match(accept.title, /Download face models/, 'the closed button says why');
-  assert.match(notes, /not installed/, 'the gate explains the packs, in the engine\'s words');
+  assert.match(accept.title, /Accept opens once w600k_mbf.onnx is downloaded/);
+  assert.match(notes, /Nothing is installed yet/);
 });
 
-test('the detector is not a tier: the picker lists embedders only, Accept opens with one', () => {
-  const { box, accept, select, notes } = gateView(PACKS(true, false));
-  assert.equal(select, undefined, 'no tier → no picker, the download row shows instead');
-  assert.match(notes, /pinned face packs are not installed/);
-  box.checked = true;
-  box.handlers.change();
-  assert.equal(accept.disabled, true, 'the detector alone is not a tier (faces.js filters DETECTOR out)');
+test('the picker choice moves the download, and Accept opens only for the tier CHOSEN', () => {
+  const picked = gateView(PACKS({ detector: true, tiers: ['adaface_ir_18.onnx'] }), true);
+  assert.equal(picked.accept.disabled, true, 'the installed tier is not the chosen one: the record would name weights that are not there');
+  assert.match(picked.accept.title, /Accept opens once w600k_mbf.onnx is downloaded/);
 
-  const open = gateView(PACKS(true, true), true);
-  assert.equal(open.accept.disabled, false, 'ack + an embedder pack: the record can name a real tier');
+  picked.select.value = 'adaface_ir_18.onnx';
+  picked.select.handlers.change();
+  assert.equal(picked.context.People.embModel, 'adaface_ir_18.onnx', 'the pick rides the panel state');
+
+  const open = gateView(PACKS({ detector: true, tiers: ['w600k_mbf.onnx'] }), true);
+  assert.equal(open.accept.disabled, false, 'ack + the chosen tier on disk: the record can name a real tier');
   assert.equal(open.accept.title, 'Record the acceptance and open the People tab');
-  assert.deepEqual(open.select.children.map((o) => o.textContent), ['w600k_mbf.onnx'], 'the detector is not a tier option');
   open.box.checked = false;
   open.box.handlers.change();
   assert.equal(open.accept.disabled, true, 'un-checking closes it again');
+});
+
+test('the download act carries the chosen tier to the bridge', async () => {
+  const asked = [];
+  const { context } = gateView(PACKS({}));
+  context.fInvoke = (command, args) => { asked.push({ command, args }); return Promise.resolve({}); };
+  context.peopleDownload();
+  await settle();
+  assert.deepEqual(plain(asked[0]), { command: 'faces_download', args: { embModel: 'w600k_mbf.onnx' } });
 });

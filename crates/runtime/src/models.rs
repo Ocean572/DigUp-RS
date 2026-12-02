@@ -203,6 +203,49 @@ impl FaceModelFiles {
             .collect()
     }
 
+    /// One pinned pack by the name the record and the UIs speak (`w600k_mbf.onnx`), None for any
+    /// other string. The names are the pins, so an unknown name is a refusal, never a guess.
+    pub fn by_name(name: &str) -> Option<&'static FaceModelFile> {
+        Self::ALL.iter().find(|file| file.name == name)
+    }
+
+    /// What a tier download fetches: the detector **plus that embedder** — a scan needs the
+    /// detector before any embed (`ALL`'s own order says so), and the store's law is ONE embedder
+    /// per face store (FACES.md §3), so the six packs are never the price of turning People on.
+    /// The detector is not a tier: naming it is a refusal. So is any name that is not a pin.
+    pub fn set_for_tier(tier: &str) -> Result<Vec<&'static FaceModelFile>, String> {
+        match Self::by_name(tier) {
+            None => Err(format!(
+                "no face model by that name: {tier} (the pins are {})",
+                Self::ALL
+                    .iter()
+                    .map(|file| file.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            Some(file) if file.name == Self::DET.name => {
+                Err("the detector is not a tier — name an embedder".to_string())
+            }
+            Some(file) => Ok(vec![&Self::DET, file]),
+        }
+    }
+
+    /// The chosen set's files that aren't in `folder` yet.
+    pub fn missing_in(
+        folder: &Path,
+        set: &[&'static FaceModelFile],
+    ) -> Vec<&'static FaceModelFile> {
+        set.iter()
+            .filter(|file| !folder.join(file.name).exists())
+            .copied()
+            .collect()
+    }
+
+    /// The bytes a set costs — the denominator of the download's own progress (`all_total`).
+    pub fn bytes_of(set: &[&'static FaceModelFile]) -> i64 {
+        set.iter().map(|file| file.bytes).sum()
+    }
+
     /// `FaceModelFiles.totalBytes`.
     pub fn total_bytes() -> i64 {
         Self::ALL.iter().map(|file| file.bytes).sum()
@@ -427,5 +470,101 @@ bfcd298762cc34d0357ece5ebdd31791a3a374d8/embeddinggemma-2-Q8_0.gguf"
             "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/\
 bfcd298762cc34d0357ece5ebdd31791a3a374d8/mmproj-embeddinggemma-2-Q8_0.gguf"
         );
+    }
+}
+
+#[cfg(test)]
+mod face_tier_set_tests {
+    use super::{FaceModelFiles as Faces, ModelFiles};
+    use std::path::Path;
+
+    /// `by_name` is the pins, exactly: the six names answer, and anything else is a refusal,
+    /// never a guess (the record, the tier picker and the download verb all speak these strings).
+    #[test]
+    fn the_pinned_names_answer_and_nothing_else_does() {
+        for file in &Faces::ALL {
+            assert_eq!(Faces::by_name(file.name).map(|f| f.name), Some(file.name));
+        }
+        assert_eq!(Faces::by_name("embeddinggemma-2-Q8_0.gguf"), None);
+        assert_eq!(Faces::by_name(""), None);
+        assert_eq!(
+            Faces::by_name("W600K_MBF.onnx"),
+            None,
+            "names are case-exact"
+        );
+    }
+
+    /// A tier download is the detector + that embedder, in that order: a scan needs the detector
+    /// before any embed, and one face store rides ONE embedder (FACES.md §3). The six packs are
+    /// never the price of turning People on.
+    #[test]
+    fn a_tier_is_the_detector_plus_that_one_embedder() {
+        for file in &Faces::ALL {
+            if file.name == Faces::DET.name {
+                continue; // the detector alone is a refusal, asserted below
+            }
+            let set = Faces::set_for_tier(file.name).unwrap();
+            assert_eq!(
+                set.iter().map(|f| f.name).collect::<Vec<_>>(),
+                vec![Faces::DET.name, file.name],
+                "{file:?}'s set"
+            );
+            assert_eq!(
+                Faces::bytes_of(&set),
+                Faces::DET.bytes + file.bytes,
+                "the set's bytes are the download's own total"
+            );
+        }
+        assert!(
+            Faces::set_for_tier(Faces::DET.name)
+                .unwrap_err()
+                .contains("not a tier"),
+            "the detector is not a tier"
+        );
+        let refusal = Faces::set_for_tier("buffalo_l.onnx").unwrap_err();
+        assert!(refusal.contains("no face model by that name"), "{refusal}");
+        for name in Faces::ALL.iter().map(|f| f.name) {
+            assert!(
+                refusal.contains(name),
+                "the refusal names the pins: {refusal}"
+            );
+        }
+        // The old, unfiltered price: the whole set is the six packs.
+        assert_eq!(
+            Faces::bytes_of(&Faces::ALL.iter().collect::<Vec<_>>()),
+            Faces::total_bytes()
+        );
+        assert!(
+            Faces::bytes_of(&Faces::set_for_tier(Faces::W600K_MBF.name).unwrap())
+                < Faces::total_bytes() / 4,
+            "the smallest tier is a fraction of the six"
+        );
+    }
+
+    /// `missing_in` is the set ∩ not-yet-installed: an already-fetched pack costs no bytes and no
+    /// event, and a set that is fully installed downloads nothing.
+    #[test]
+    fn missing_in_is_the_set_minus_what_is_already_there() {
+        let folder = Path::new("/nonexistent-digup-tier-test");
+        let set = Faces::set_for_tier(Faces::W600K_R50.name).unwrap();
+        assert_eq!(
+            Faces::missing_in(folder, &set)
+                .iter()
+                .map(|f| f.name)
+                .collect::<Vec<_>>(),
+            vec![Faces::DET.name, Faces::W600K_R50.name]
+        );
+        let real = std::env::temp_dir();
+        std::fs::create_dir_all(&real).unwrap();
+        let held = real.join(format!("digup-tier-{}", ModelFiles::REVISION));
+        std::fs::create_dir_all(&held).unwrap();
+        for name in [Faces::DET.name, Faces::W600K_R50.name] {
+            std::fs::write(held.join(name), b"x").unwrap();
+        }
+        assert!(
+            Faces::missing_in(&held, &set).is_empty(),
+            "both packs are in: nothing to fetch"
+        );
+        std::fs::remove_dir_all(&held).ok();
     }
 }

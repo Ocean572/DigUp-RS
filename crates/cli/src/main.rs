@@ -33,7 +33,7 @@ struct Arguments {
 }
 
 /// `Arguments.valued`: flags that need a value.
-const VALUED: [&str; 28] = [
+const VALUED: [&str; 29] = [
     "--index",
     "--limit",
     "--kind",
@@ -53,6 +53,7 @@ const VALUED: [&str; 28] = [
     "--det-model",
     "--emb-model",
     "--faces-consent",
+    "--faces-tier",
     "--merge-threshold",
     "--collision-margin",
     "--model-idle",
@@ -3031,6 +3032,16 @@ fn download_model(args: &Arguments) -> i32 {
     // payload tile: the code is Apache-2.0 and the models train on HierText (CC-BY-SA 4.0), so
     // the weights are user-initiated, as `OcrModelFiles` records.
     let ocr = args.flag("--ocr");
+    // The tier the People tab names (2026-12-01, the user's ask): `--faces-tier w600k_mbf.onnx`
+    // fetches the detector + that ONE embedder — a scan needs the detector and one face store
+    // rides one embedder (FACES.md §3), so choosing People costs the tier chosen, not the six
+    // packs (~30 MB for `w600k_mbf`, not ~720 MB). Without it the verb is unchanged: every
+    // missing pack. The name is a pin, checked before a byte is fetched.
+    let tier = args.value("--faces-tier");
+    if tier.is_some() && !faces {
+        eprintln!("error: --faces-tier names a face embedder; it goes with --faces");
+        return 1;
+    }
     let folder = match args.value("--to") {
         Some(dir) => folder_url(dir),
         None => ModelFiles::installed(),
@@ -3039,8 +3050,18 @@ fn download_model(args: &Arguments) -> i32 {
         eprintln!("error: {e}");
         return 1;
     }
+    let face_set: Vec<&digup_runtime::models::FaceModelFile> = match &tier {
+        Some(name) => match FaceModelFiles::set_for_tier(name) {
+            Ok(set) => set,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        },
+        None => FaceModelFiles::ALL.iter().collect(),
+    };
     let pins: Vec<Pin> = if faces {
-        FaceModelFiles::missing(&folder)
+        FaceModelFiles::missing_in(&folder, &face_set)
             .into_iter()
             .map(|file| Pin {
                 name: file.name,
@@ -3074,7 +3095,10 @@ fn download_model(args: &Arguments) -> i32 {
             .collect()
     };
     let all_total = if faces {
-        FaceModelFiles::total_bytes()
+        // The chosen set's own bytes: a tier download's percentage is the tier's, not the six
+        // packs' (the shells paint bytes/total from these events, so the denominator IS the
+        // download the user asked for).
+        FaceModelFiles::bytes_of(&face_set)
     } else if ocr {
         OcrModelFiles::total_bytes()
     } else {
