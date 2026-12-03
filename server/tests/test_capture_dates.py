@@ -120,7 +120,8 @@ def test_the_window_mask_runs_on_the_expression_index(index):
     query must spell the cast exactly as the index does, or SQLite scans."""
     db = sqlite3.connect(f"file:{index / 'index.sqlite'}?mode=ro", uri=True)
     try:
-        names = {row[0] for row in db.execute("PRAGMA index_list(files)")}
+        # `PRAGMA index_list` rows are (seq, name, unique, origin, partial) — the NAME is column 1.
+        names = {row[1] for row in db.execute("PRAGMA index_list(files)")}
         assert "files_taken_at" in names, f"the mask has no index: {sorted(names)}"
         plan = db.execute(
             "EXPLAIN QUERY PLAN SELECT id FROM files WHERE "
