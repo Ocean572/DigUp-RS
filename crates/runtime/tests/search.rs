@@ -37,6 +37,8 @@
 //! identical rows is the same rowid artifact (measured on s339). A name segment's
 //! excerpt is the file's folder path FTS-tokenized on `/` and `_`, so the corpus root
 //! appears as words — the root's token prefix canonicalizes to `C` (measured on s343).
+//! The capture-date keys (`info.taken_at`/`info.taken_from`) leave both sides counted: the
+//! pinned bytes predate the capture stamp, the twin never wrote them (see `canonicalize_hits`).
 //! And F-A: a producer the twin does not have has no bar — the pinned answers are the twin's run
 //! ON LINUX, where `OCR.isAvailable` is false (`Images+Portable.swift:100`), so this gate runs
 //! with `DIGUP_OCR=0` (`ocr::available()`'s switch, set in `search_answers_match_the_engine`):
@@ -436,7 +438,18 @@ fn drop_sampler_answer_fields(value: &mut Value) -> (usize, usize) {
     (frames, ends)
 }
 
-fn canonicalize_hits(value: &mut Value, root: &str) {
+/// Also drops the capture-date keys (`info.taken_at` / `info.taken_from`,
+/// `docs/implementation/METADATA.md` §1) from every hit row and returns how many rows carried
+/// them: the pinned bytes were captured by the Swift twin, which never wrote these keys, so a
+/// byte-parity bar on keys the twin cannot have compares nothing real — the same canon as
+/// `canonical_json` in `crates/runtime/tests/index.rs` (measured 2026-12-03 on run 47131539432:
+/// the stamp reaching the relayed `info` made 40 of 45 answers "differ" with every differing
+/// field `…/info/taken_at: missing in swift` — scores, z, cosine, excerpts all byte-equal).
+/// The count is the bar that remains: the answer must relay its stamp on exactly the rows the
+/// index FINISHED, and a dated store answering UNdated rows is a real disagreement, counted
+/// here. The keys' own pins are engine-side (`crates/core/tests/capture_dates.rs`) and
+/// server-side (`server/tests/test_capture_dates.py`).
+fn canonicalize_hits(value: &mut Value, root: &str) -> usize {
     // FTS tokenizes a path on `/` and `_` (dots and hyphens survive inside tokens), so
     // a name segment's excerpt carries the corpus root as WORDS: the root prefix is
     // canonicalized back to `C` by token count (measured on s343: pinned vs suite
@@ -451,11 +464,25 @@ fn canonicalize_hits(value: &mut Value, root: &str) {
         Value::Object(map) if map.contains_key("hits") => map["hits"].as_array_mut(),
         _ => None,
     };
-    let Some(hits) = hits else { return };
+    let Some(hits) = hits else { return 0 };
     let mut ranks: Vec<f64> = Vec::new();
+    let mut dated = 0usize;
     for hit in hits.iter_mut() {
         if let Value::Object(row) = hit {
             row.remove("segment_id");
+            if row
+                .get_mut("info")
+                .and_then(Value::as_object_mut)
+                .map(|info| {
+                    let had = info.contains_key("taken_at");
+                    info.remove("taken_at");
+                    info.remove("taken_from");
+                    had
+                })
+                .unwrap_or(false)
+            {
+                dated += 1;
+            }
             if let Some(rank) = row.remove("keyword_rank").and_then(|v| v.as_f64()) {
                 ranks.push(rank);
             }
@@ -504,6 +531,7 @@ fn canonicalize_hits(value: &mut Value, root: &str) {
             Value::Array(ranks.into_iter().map(Value::from).collect()),
         );
     }
+    dated
 }
 
 /// The engine's noise floor for floats: 2 ulps of f64.
@@ -846,8 +874,20 @@ fn search_answers_match_the_engine() {
         };
         let (a, b) = (trim(&want), trim(&got));
         let (mut a, mut b) = (a, b);
-        canonicalize_hits(&mut a, ANSWER_ROOT);
-        canonicalize_hits(&mut b, root);
+        let pinned_dates = canonicalize_hits(&mut a, ANSWER_ROOT);
+        let rust_dates = canonicalize_hits(&mut b, root);
+        assert_eq!(
+            pinned_dates, 0,
+            "⑩c {id}: the pinned bytes carry {pinned_dates} capture-date key(s) — the Swift twin \
+             that vendored them never wrote these keys, so no pinned answer can name one"
+        );
+        if rust_dates > 0 {
+            println!(
+                "⑩c {id}: {rust_dates} hit row(s) carried the capture stamp — keyed out of both \
+                 sides, the pinned bytes predate it (the stamp's own pins: capture_dates.rs, \
+                 test_capture_dates.py)"
+            );
+        }
         // The sampling bar (#102/#118, `drop_sampler_answer_fields`): the frame counts and the
         // frame rows' stretches the sampler decides leave both sides — counted, and their
         // NUMBERS must line up per answer (the hit sets themselves still compare exactly).
