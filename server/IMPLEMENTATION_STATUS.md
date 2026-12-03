@@ -5942,3 +5942,87 @@ window (code files carry no capture date) and find-like never pools on both fron
   instance held **65,019** inotify watches of the 65,536 limit (`max_user_watches`), so the build
   must run after the old instance is killed (the faces law kills it first anyway): 65,403 → 384
   watches, and the build proceeds.
+
+# 2026-12-03 — v0.9.4 released: the Calendar filter (capture dates) on every front
+
+**What shipped.** `after`/`before` pool a search by the day a file was taken. Canon:
+`docs/implementation/METADATA.md`. One number per file (`info.taken_at`, seconds spelled as a
+string, + `info.taken_from` = `exif` | `gps` | `container` | `name` | `file`), the chain EXIF →
+GPS → container `creation_time` → name → mtime; `PRAGMA user_version` stays **7** with the
+expression index `files_taken_at ON files(cast(json_extract(info,'$.taken_at') as integer))`
+(2.3 ms indexed / 48 ms unindexed on 173 225 rows — a real column was 2.1 ms and would spend a
+schema v8 plus the pinned `FILES` bytes, so v8 was not spent). A window is a POOL (the `person:`
+law): the z's are computed inside it, the answer carries
+`taken_from {from, to, from_day, to_day}`, edges are inclusive, an open edge spells
+`earliest`/`latest`, `after > before` refuses naming both fields, a window with no day answers no
+hits. Fronts: engine, `search-service` verbs, CLI (`--after`/`--before` + the footer),
+`POST /api/v1/search` + `/api/v1/find-like` (strings only; `string_type` for a number,
+`value_error` naming the field), MCP (`search`/`find_like` publish both dates, relay REST
+verbatim, and the 422 `detail` list now reaches the agent's skimming text), the desktop shell's
+Calendar chip (two native date inputs, five quick ranges, Apply/Any time, the status line), the
+web UI's same window + the footer line.
+
+**Stamps (one commit, all at once):** `Cargo.toml [workspace.package]`, `server/pyproject.toml`,
+`shell/src-tauri/tauri.conf.json`, `Cargo.lock` from cargo → `cargo check --workspace` green on
+this box first.
+
+**Gates on this box (ai-ubuntu-computer; driver 580.178.04, GTX 1070 = card 0).**
+- Engine: `cargo test -p digup-core -p digup-native -p digup-services -p digup-cli -p digup-server`
+  0 failed; `cargo test -p digup-core --lib dates::` 6; `crates/native/tests/exif_dates.rs` 8;
+  `crates/core/tests/capture_dates.rs` **7**. `cargo fmt --all` +
+  `cargo clippy --all-targets -- -D warnings` clean.
+- Cross-engine parity: `cargo test -p digup-runtime --test index` **5 passed / 0 failed**
+  (460.08 s). The dump canonicalizes what the frozen Swift twin cannot have (`USER_VERSION` 7→6,
+  `taken_at`/`taken_from` out of the `info` bytes, the fill's `META|taken_at_epoch` line), and the
+  stamp writes only rows the index FINISHED: stamping `skipped` rows turned NULL info into `{}` on
+  15 dump rows and the gate said so.
+- Cross-engine ⑩c (the pinned 45-scenario answer gate, `cargo test -p digup-runtime --test
+  search`): **1 passed / 0 failed in 336.24 s** on this box with the pinned models. Its first
+  CI pass FAILED on the release chain (run `47131539432`, gates job): 40 of 45 answers "differed"
+  with every differing field `…/info/taken_at: missing in swift` — the stamp reaching the relayed
+  hits against bytes the Swift twin never wrote (scores/z/cosine/excerpts byte-equal). The
+  comparator now canonicalizes the two keys out of both sides like `canonical_json` does in
+  `index.rs`, asserting the pinned side names zero of them and printing the rust side's dated-row
+  count per scenario (`cb5feae`). The CI engine job cannot see this test: ⑩c needs the pinned
+  models, which engine CI does not fetch — the release chain is its gate.
+- Contract suite in the shipping container (four mounts, full pytest path, `-rs`):
+  **204 passed, 0 failed, 0 skipped** (2 deselected).
+- Web UI: `npm test` **104 passed**, `npm run build` green. Shell: `node --test` **49 passed**.
+- Live app (the front the user evaluates): `scripts/package-linux.sh` on the CUDA payload
+  (`rust-engine-payload`, `nvidia/cuda:11.8.0-devel` + `CUDA_ARCHS=61`, the six CUDA runtime
+  families `cp -a`'d from the `cuda-libs` stage) → `DigUp_0.9.4_amd64.AppImage` 782,809,592 B
+  (deb 775,953,080 B), extracted and launched with the CUDA pair (no WEBKIT pins). Its shipped
+  helper measured **`device=gpu`, agreement 0.9997703053244544** on card 0, and answered the
+  window on the live index (486,611 vectors): 2024 → 5 hits, `--after 2025-01-01` → 5 hits,
+  1971 → 0 hits.
+- The live index after the app's first open: **172,556 `done` rows, all dated** — `exif` 89,152 ·
+  `file` 83,035 · `name` 369 — `user_version` 7, `files_taken_at` present.
+
+**Chain (recut, measured).** v0.9.4 was first published at `ff5001e`; its Rust-release chain
+`47131539432` failed on the ⑩c gate (above) and its Packages run `47131620384` lost `macos` to
+hosted-runner cancellation — so the user chose a **re-cut**: delete tag (the attached release
+became a DRAFT with its assets; `gh release delete --yes` finished the job), new annotated tag at
+the fixed tip `cb5feae` (peel == tip), release republished. Tip gates: CI success, Server
+non-publish success. **Rust release** `47180657860`: gates **success** (the ⑩c fix proven on the
+runner), contract suite success, payload jobs green for linux-x86_64 / linux-aarch64 /
+windows-x86_64 — while `Payload (macos-universal)` was **cancelled 7×** (started→cancelled in
+~15 min, **0 steps**: hosted macOS capacity; GitHub's words from 2026-11: "not acquired by
+Runner of type hosted … capacity constraints"), so `Publish` (the payload tiles) stayed skipped
+until **attempt 8** got the runner (23:08→23:35Z): the serial re-run loop fired
+`rerun-failed-jobs` on each cancellation with exactly one macOS job in flight — no workflow
+edit, per the 2026-11 cure. **Publish success: the CLI tiles are on the release** —
+`digup-0.9.4-linux-x86_64.tar.gz` 49,335,159 · `digup-0.9.4-linux-aarch64.tar.gz` 42,727,024 ·
+`digup-0.9.4-macos-universal.tar.gz` 70,973,393 · `digup-0.9.4-win-x64.zip` 67,558,503 (the
+Windows tile is a .zip) — all four answer HTTP 200. **Packages** dispatched at the tag sha via
+the REST shape (`ref` **and** `inputs.ref` = `v0.9.4`) → `47209215716`: fully green — `linux`,
+`windows`, the three `linux-check` distros, **`macos`** (the serialized dispatch got the runner),
+and `Update feeds (tag)`. Attached from that run: `DigUp_0.9.4_x64-setup.exe` 32,752,435 +
+`.sig`, `DigUp_0.9.4_amd64.AppImage` 134,224,376 + `.sig`, `DigUp_0.9.4_universal.app.tar.gz`
+148,138,499 + `.sig`, `DigUp_0.9.4_amd64.deb` 34,714,312. **Feeds verified:**
+`update feeds: v0.9.4` = `72b13bb` on main; all six `updates/*.json` answer 200 with
+`version 0.9.4`, and every download URL they name answers 200. Release total: **11 assets**.
+**Law learned: serialize every macOS job** (payload re-runs and Packages one at a time) — the
+Packages macOS job landed the moment it was the only queued macOS job, and the payload tile
+needed seven serialized queue deaths before its own runner.
+**Homebrew is inert on this fork, stated as measured:** the chain's `cask` job skipped and
+`ocean572/homebrew-tap/main/Formula/digup.rb` answers 404 — no formula claim is made.
