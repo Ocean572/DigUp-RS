@@ -5913,3 +5913,32 @@ window (code files carry no capture date) and find-like never pools on both fron
   month; a number is `{"type":"string_type","loc":["body","after"],…}`; `"last Tuesday"` is
   `value_error` naming `after`; the inverted pair is `value_error` on both fields on `/search` and
   on `/find-like`; `null` edges are the field-less verb (no `taken_from` on the reply at all).
+
+**Contract suite + live app, measured 2026-12-02/03 (the same box).**
+- Contract suite in the shipping container (all four mounts, full pytest path, `-rs`):
+  **204 passed, 0 failed, 0 skipped** (2 deselected — the `speed --model` timing). The round's
+  pins are `tests/test_capture_dates.py` (12) + the MCP pins in `test_mcp.py` + the bundle pins in
+  `test_media_ui.py`. Two reds were measured on the way and both were the PINS, not the engine:
+  `PRAGMA index_list` rows are `(seq, name, …)`, so a pin reading column 0 compares sequence
+  numbers and "cannot see" `files_taken_at` (which is there); and a hard-coded `2024` window pools
+  NOTHING on this corpus — its 15 files carry one `exif` day (2007) and fourteen `file` days (the
+  fetch time) — so the windows are DERIVED from the index bytes (median→last pools 14 of 15) and a
+  corpus with no dated spread fails loudly. A `pytest.skip` in the pin was itself a red (zero-skip
+  law) and is gone.
+- The suite index was wiped from INSIDE the container (AGENTS law: the cached one predates the
+  Calculator, root-owned) and conftest refilled it with the stamping binary: every `done` row is
+  dated, `files_taken_at` present, `user_version` 7.
+- **Live app (the front the user evaluates):** the CUDA payload chain (`rust-engine-payload` on
+  `nvidia/cuda:11.8.0-devel` + `CUDA_ARCHS=61`, the CUDA llama tree + the six CUDA runtime families
+  staged per `gpu-handoff.md` §4) → `scripts/package-linux.sh` (`--config` carries the helper as a
+  bundle resource: a bare `tauri build` ships 181 MB WITHOUT the helper — measured) → AppImage
+  782,801,400 B, extracted and launched with the CUDA pair (no WEBKIT pins). The app's first open
+  stamped the live index: **172,556 `done` rows, all 172,556 dated** — `exif` 89,152 · `file`
+  83,035 · `name` 369 — with `user_version` staying 7 and `files_taken_at` created.
+  Its shipped helper answers the window on that index (`--after 2024-01-01 --before 2024-12-31`,
+  486,611 vectors, footer `(taken 2024-01-01 → 2024-12-31)`; `--before 2019-12-31` answers
+  `(taken earliest → 2019-12-31)`).
+- App-chain trap (measured): `tauri build` died on "OS file watch limit reached" — the RUNNING app
+  instance held **65,019** inotify watches of the 65,536 limit (`max_user_watches`), so the build
+  must run after the old instance is killed (the faces law kills it first anyway): 65,403 → 384
+  watches, and the build proceeds.
