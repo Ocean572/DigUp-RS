@@ -352,7 +352,10 @@ impl JobRunner {
         // never mints; the id only exists for a job that is accepted. The
         // mint is required randomness (F-11): its failure is the plain 500.
         let (job, record) = {
-            let mut state = inner.state.lock().expect("the runner state");
+            let mut state = inner
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if state.active.is_some() {
                 return Err(StartError::Busy(JobBusy(
                     state.active.clone().expect("checked some"),
@@ -385,7 +388,11 @@ impl JobRunner {
         };
         inner.append(&record);
         {
-            let mut wake = inner.wake.0.lock().expect("the wake flag");
+            let mut wake = inner
+                .wake
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             *wake = true;
             inner.wake.1.notify_all();
         }
@@ -396,14 +403,18 @@ impl JobRunner {
         self.inner
             .state
             .lock()
-            .expect("the runner state")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .by_id
             .get(job_id)
             .cloned()
     }
 
     pub fn jobs(&self) -> Vec<Map<String, Value>> {
-        let state = self.inner.state.lock().expect("the runner state");
+        let state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state
             .order
             .iter()
@@ -426,13 +437,21 @@ impl JobRunner {
         // where the unqueued FastAPI writer answered the same gate in 10.4 s).
         // The engine ends the walk at its safe point, the 8 s linger closes
         // the helper, the loop sees the `exit` event and records the counts.
-        let handle = inner.stopper.lock().expect("the stopper").clone();
+        let handle = inner
+            .stopper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         if let Some(handle) = handle {
             // Already gone is fine: the join below handles the worker.
             let _ = handle.send_line("stop");
         }
         {
-            let mut wake = inner.wake.0.lock().expect("the wake flag");
+            let mut wake = inner
+                .wake
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             *wake = true;
             inner.wake.1.notify_all();
         }
@@ -445,11 +464,15 @@ impl JobRunner {
         // Python's measured self-deadlock (holding a plain Lock across the
         // mark hung the lifespan on docker stop) is structurally impossible
         // here.
-        let worker = self.worker.lock().expect("the worker slot").take();
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         let done = inner
             .worker_done
             .lock()
-            .expect("the worker marker")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .recv_timeout(Duration::from_secs(20));
         if done.is_err() {
             // The marker timed out: wake the thread (it may be parked on a
@@ -459,7 +482,12 @@ impl JobRunner {
                 worker.thread().unpark();
             }
         }
-        let active = inner.state.lock().expect("the runner state").active.clone();
+        let active = inner
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active
+            .clone();
         if let Some(active) = active {
             inner.mark(
                 &active,
@@ -479,15 +507,26 @@ fn run_jobs(inner: Arc<Inner>) {
             break;
         }
         {
-            let mut wake = inner.wake.0.lock().expect("the wake flag");
+            let mut wake = inner
+                .wake
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             while !*wake && !inner.stopping.load(Ordering::SeqCst) {
-                wake = inner.wake.1.wait(wake).expect("the wake condvar");
+                wake = inner
+                    .wake
+                    .1
+                    .wait(wake)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
             *wake = false;
         }
         loop {
             let job_id = {
-                let mut state = inner.state.lock().expect("the runner state");
+                let mut state = inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.queue.pop_front()
             };
             let Some(job_id) = job_id else { break };
@@ -495,9 +534,15 @@ fn run_jobs(inner: Arc<Inner>) {
             // all indexing behind a job that can never run — every later
             // request answering 409 until a restart. The runner marks instead.
             let outcome = inner.run_one(&job_id);
-            *inner.service.lock().expect("the service slot") = None;
+            *inner
+                .service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             {
-                let mut state = inner.state.lock().expect("the runner state");
+                let mut state = inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.active = None;
             }
             if let Err(error) = outcome {
@@ -516,7 +561,10 @@ impl Inner {
     /// `_run_one`: one job from pickup to its published ending.
     fn run_one(&self, job_id: &str) -> Result<(), String> {
         let (prune, started) = {
-            let state = self.state.lock().expect("the runner state");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let job = state.by_id.get(job_id).cloned().unwrap_or_default();
             (
                 job.get("prune").and_then(Value::as_bool).unwrap_or(false),
@@ -524,7 +572,10 @@ impl Inner {
             )
         };
         {
-            let mut state = self.state.lock().expect("the runner state");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(job) = state.by_id.get_mut(job_id) {
                 // The worker has picked it up: GET /jobs says so.
                 job.insert("state".into(), json!(STATE_RUNNING));
@@ -544,23 +595,44 @@ impl Inner {
         let busy = service.start().err().map(|IndexBusy(why)| why);
         let service = Arc::new(Mutex::new(service));
         {
-            let mut slot = self.service.lock().expect("the service slot");
+            let mut slot = self
+                .service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             *slot = Some(service.clone());
         }
         // Mirror the raw process handle for `shutdown()`'s stop line: the
         // writer mutex is the event loop's long-read seat, and the lifespan
         // must be able to write without asking for a seat.
-        *self.stopper.lock().expect("the stopper") = service.lock().expect("the writer").proc();
+        *self
+            .stopper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = service
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .proc();
         if let Some(why) = busy {
             // Answered, not queued blind.
             {
-                let mut state = self.state.lock().expect("the runner state");
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.active = None;
             }
-            *self.service.lock().expect("the service slot") = None;
-            *self.stopper.lock().expect("the stopper") = None;
+            *self
+                .service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            *self
+                .stopper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             self.mark(job_id, STATE_BUSY, Some(&why), Map::new());
-            service.lock().expect("the writer").finish();
+            service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .finish();
             return Ok(());
         }
 
@@ -581,13 +653,19 @@ impl Inner {
         // completed, the record never moved). Python's `_mark` note at
         // jobs.py:137 documents the same trap from the other side.
         let sync_result = {
-            let writer = service.lock().expect("the writer");
+            let writer = service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             writer.sync()
         }; // the guard ENDS here: the loop below takes the writer lock itself.
         match sync_result {
             Ok(()) => {
                 while end_reason.is_none() {
-                    match service.lock().expect("the writer").next_event(timeout) {
+                    match service
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .next_event(timeout)
+                    {
                         Ok(None) => break, // the helper's own exit event
                         Ok(Some(event)) => match event.get("event").and_then(Value::as_str) {
                             Some("file") => {
@@ -643,25 +721,49 @@ impl Inner {
         if let Some(why) = end_reason {
             // The writer is done: a new job may queue.
             {
-                let mut state = self.state.lock().expect("the runner state");
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.active = None;
             }
-            *self.service.lock().expect("the service slot") = None;
-            *self.stopper.lock().expect("the stopper") = None;
-            service.lock().expect("the writer").finish();
+            *self
+                .service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            *self
+                .stopper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            service
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .finish();
             let counts = self.live_counts(job_id);
             self.mark(job_id, STATE_INTERRUPTED, Some(&why), counts);
             return Ok(());
         }
 
-        service.lock().expect("the writer").finish(); // idempotent: releases the lock
-        *self.service.lock().expect("the service slot") = None;
-        *self.stopper.lock().expect("the stopper") = None;
+        service
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finish(); // idempotent: releases the lock
+        *self
+            .service
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self
+            .stopper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         // The writer being finished IS the job being done: clear `active`
         // first, so a client that reads `done` can always start the next job
         // — never a done-then-409 window.
         {
-            let mut state = self.state.lock().expect("the runner state");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.active = None;
         }
 
@@ -712,7 +814,10 @@ impl Inner {
     /// file job carries no second copy of every event in a list.
     fn live_counts(&self, job_id: &str) -> Map<String, Value> {
         let job = {
-            let state = self.state.lock().expect("the runner state");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.by_id.get(job_id).cloned().unwrap_or_default()
         };
         let mut map = Map::new();
@@ -735,7 +840,10 @@ impl Inner {
     /// 50 k-line log; `log=true` rides the engine's own `idle` totals.
     fn progress(&self, job_id: &str, log: bool, updates: Map<String, Value>) {
         {
-            let mut state = self.state.lock().expect("the runner state");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(job) = state.by_id.get_mut(job_id) {
                 for (key, value) in &updates {
                     job.insert(key.clone(), value.clone());
@@ -757,7 +865,10 @@ impl Inner {
     /// record echoes the request's prune flag.
     fn mark(&self, job_id: &str, state_name: &str, why: Option<&str>, extra: Map<String, Value>) {
         let prune = {
-            let mut state = self.state.lock().expect("the runner state");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut prune = false;
             if let Some(job) = state.by_id.get_mut(job_id) {
                 for (key, value) in &extra {
@@ -882,7 +993,10 @@ impl Inner {
                     .unwrap_or("")
                     .to_string();
                 last.insert(id.clone(), state);
-                let mut state_slot = self.state.lock().expect("the runner state");
+                let mut state_slot = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 // `id` is already `&String` here (the pattern matches through `record.get()`,
                 // match ergonomics): `contains(id)` is the plain form the original had —
                 // `contains(&id)` is `&&String` and clippy's `needless_borrow` says so

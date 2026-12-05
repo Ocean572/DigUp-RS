@@ -26,5 +26,8 @@ futures-util = { workspace = true }
 md5 = { workspace = true }
 regex = { workspace = true }
 serde_json = { workspace = true }
+# constant_time_eq hashes both sides before comparing (no length leak); the engine's
+# runtime crate pins the same workspace sha2.
+sha2 = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

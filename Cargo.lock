@@ -519,6 +519,7 @@ dependencies = [
  "md5",
  "regex",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
 ]

@@ -151,7 +151,10 @@ pub struct JsonLinesProcess {
 }
 
 fn notify(inner: &(Mutex<Inner>, Condvar)) {
-    let _guard = inner.0.lock().expect("the protocol lock");
+    let _guard = inner
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     inner.1.notify_all();
 }
 
@@ -178,7 +181,10 @@ impl JsonLinesProcess {
         ready_timeout: Duration,
     ) -> Result<Value, ProtocolError> {
         {
-            let mut started = self.started.lock().expect("the started flag");
+            let mut started = self
+                .started
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if *started {
                 // Python's RuntimeError — unmapped, so 500 (this wrapper never calls
                 // start twice on one process; the variant pins the shape).
@@ -211,8 +217,14 @@ impl JsonLinesProcess {
         let stdin = child.stdin.take().expect("the child's stdin");
         let stdout = child.stdout.take().expect("the child's stdout");
         let stderr = child.stderr.take().expect("the child's stderr");
-        *self.stdin.lock().expect("the stdin lock") = Some(stdin);
-        *self.child.lock().expect("the child lock") = Some(child);
+        *self
+            .stdin
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stdin);
+        *self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child);
 
         std::thread::spawn({
             let inner = self.inner.clone();
@@ -234,7 +246,10 @@ impl JsonLinesProcess {
                         continue;
                     }
                     {
-                        let mut guard = inner.0.lock().expect("the protocol lock");
+                        let mut guard = inner
+                            .0
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         match obj.get("id") {
                             Some(id) if !id.is_null() => {
                                 guard.replies.insert(id.to_string(), obj);
@@ -251,7 +266,9 @@ impl JsonLinesProcess {
                 }
                 // EOF: remember the end so every waiter wakes with EngineExited.
                 let code = {
-                    let mut slot = child_slot.lock().expect("the child lock");
+                    let mut slot = child_slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     match slot.as_mut() {
                         Some(child) => child.wait().ok().map(|status| status.code()),
                         None => None,
@@ -260,12 +277,15 @@ impl JsonLinesProcess {
                 };
                 let tail: Vec<String> = stderr_slot
                     .lock()
-                    .expect("the stderr lock")
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .iter()
                     .cloned()
                     .collect();
                 {
-                    let mut guard = inner.0.lock().expect("the protocol lock");
+                    let mut guard = inner
+                        .0
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if guard.exited.is_none() {
                         guard.exited = Some(EngineExited::new(&name, code, &tail));
                     }
@@ -278,7 +298,9 @@ impl JsonLinesProcess {
             move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().map_while(Result::ok) {
-                    let mut tail = stderr_slot.lock().expect("the stderr lock");
+                    let mut tail = stderr_slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if tail.len() >= 50 {
                         tail.pop_front();
                     }
@@ -319,7 +341,10 @@ impl JsonLinesProcess {
     }
 
     pub fn alive(&self) -> bool {
-        let mut slot = self.child.lock().expect("the child lock");
+        let mut slot = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match slot.as_mut() {
             Some(child) => matches!(child.try_wait(), Ok(None)),
             None => false,
@@ -329,7 +354,7 @@ impl JsonLinesProcess {
     pub fn stderr_tail(&self) -> Vec<String> {
         self.stderr
             .lock()
-            .expect("the stderr lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .cloned()
             .collect()
@@ -339,7 +364,10 @@ impl JsonLinesProcess {
     /// then kill if it must (`close(graceful_s)`: wait, terminate + wait, kill).
     pub fn close(&self, graceful: Duration) {
         {
-            let mut slot = self.stdin.lock().expect("the stdin lock");
+            let mut slot = self
+                .stdin
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(stdin) = slot.take() {
                 drop(stdin); // dropping the pipe closes it: the daemon reads EOF
             }
@@ -348,7 +376,10 @@ impl JsonLinesProcess {
             let deadline = Instant::now() + graceful;
             loop {
                 let done = {
-                    let mut slot = self.child.lock().expect("the child lock");
+                    let mut slot = self
+                        .child
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     match slot.as_mut() {
                         Some(child) => child.try_wait().ok().flatten().is_some(),
                         None => true,
@@ -359,7 +390,10 @@ impl JsonLinesProcess {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            let mut slot = self.child.lock().expect("the child lock");
+            let mut slot = self
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(child) = slot.as_mut() {
                 if matches!(child.try_wait(), Ok(None)) {
                     if phase == 0 {
@@ -379,7 +413,10 @@ impl JsonLinesProcess {
     }
 
     fn write_line(&self, bytes: &[u8]) -> Result<(), ProtocolError> {
-        let mut slot = self.stdin.lock().expect("the stdin lock");
+        let mut slot = self
+            .stdin
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stdin = slot.as_mut().ok_or_else(|| {
             // Python's RuntimeError(f"{name}: not started") — unmapped, 500.
             ProtocolError::Internal(format!("{}: not started", self.name))
@@ -407,7 +444,10 @@ impl JsonLinesProcess {
     ) -> Result<Value, ProtocolError> {
         let mut row = fields.clone();
         let rid = {
-            let mut id = self.ids.lock().expect("the id counter");
+            let mut id = self
+                .ids
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             *id += 1;
             *id
         };
@@ -424,7 +464,11 @@ impl JsonLinesProcess {
         // waiter sleeps out its full timeout — a LOST WAKEUP, measured 2026-11-13
         // as index jobs hanging in `running` for the whole job timeout (the engine
         // had answered, the events were queued, the runner never woke).
-        let mut guard = self.inner.0.lock().expect("the protocol lock");
+        let mut guard = self
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if let Some(reply) = guard.replies.remove(&rid.to_string()) {
                 return Ok(reply);
@@ -439,7 +483,7 @@ impl JsonLinesProcess {
                 self.inner
                     .0
                     .lock()
-                    .expect("the protocol lock")
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .replies
                     .remove(&rid.to_string());
                 // Python: `f"{name}: no reply to {fields.get('op', fields)} within {timeout:g} s"`.
@@ -470,7 +514,7 @@ impl JsonLinesProcess {
                 self.inner
                     .0
                     .lock()
-                    .expect("the protocol lock")
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .replies
                     .remove(&rid.to_string());
                 let op = fields
@@ -501,7 +545,11 @@ impl JsonLinesProcess {
     pub fn next_event(&self, timeout: Duration) -> Result<Value, ProtocolError> {
         let deadline = Instant::now() + timeout;
         // One guard across check + wait — see `request` for the measured race.
-        let mut guard = self.inner.0.lock().expect("the protocol lock");
+        let mut guard = self
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if let Some(event) = guard.events.pop_front() {
                 return Ok(event);
@@ -538,13 +586,20 @@ impl JsonLinesProcess {
     /// if not (`_death`).
     fn death(&self) -> EngineExited {
         let code = {
-            let mut slot = self.child.lock().expect("the child lock");
+            let mut slot = self
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             slot.as_mut()
                 .and_then(|child| child.wait().ok())
                 .and_then(|status| status.code())
         };
         let tail = self.stderr_tail();
-        let mut guard = self.inner.0.lock().expect("the protocol lock");
+        let mut guard = self
+            .inner
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.exited.is_none() {
             guard.exited = Some(EngineExited::new(&self.name, code, &tail));
         }
