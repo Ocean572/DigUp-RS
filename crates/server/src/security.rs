@@ -66,12 +66,19 @@ impl Auth {
     }
 }
 
+/// Constant-time comparison that does not leak either side's LENGTH: hash both sides
+/// with SHA-256 first, so the compared operands are always two fixed 32-byte digests.
+/// The old byte-loop returned early on a length mismatch and its loop count exposed
+/// the length of the stored secret to a timing attacker; the digest domain is
+/// constant-length for every input. (SHA-256 collision probability 2^-256 — far below
+/// any attacker's interest; the same shape `hmac.compare_digest` avoids by consuming
+/// fixed-size digests.)
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    use sha2::{Digest, Sha256};
+    let da = Sha256::digest(a);
+    let db = Sha256::digest(b);
     let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b) {
+    for (x, y) in da.iter().zip(db) {
         diff |= x ^ y;
     }
     diff == 0
@@ -444,8 +451,19 @@ pub const ADMIN_ROUTES: [(&str, &str); 10] = [
 /// endpoints read the SAME live object (Python's `current = {"auth": ...}`).
 pub type AuthState = RwLock<Auth>;
 
+/// Poison carry-on, the law for EVERY shared lock in this crate (the
+/// `unwrap_or_else(|poisoned| poisoned.into_inner())` shape at all acquisition
+/// sites): a panic on some thread poisons the lock; a later `.expect()` would
+/// turn ONE dead job thread into a cascade that kills the whole API — every
+/// subsequent request dies on the same poisoned lock. These guards hold plain
+/// state (no multi-field invariant a panic could leave broken), so the right
+/// move is to take the data and carry on — exactly as `runtime/backend.rs`'s
+/// log state does, and exactly as an NSLock-based Swift lock carries on (Swift
+/// has no lock poisoning at all — the engine cannot poison, the port can).
 pub fn read_auth(state: &AuthState) -> RwLockReadGuard<'_, Auth> {
-    state.read().expect("the auth state")
+    state
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// `_bearer`: the Authorization header's bearer token, if any.
@@ -544,5 +562,42 @@ mod tests {
             trailing_a >= 20,
             "the fallback key {out} ends {trailing_a} literal A chars"
         );
+    }
+
+    #[test]
+    fn token_comparison_is_exact_and_length_silent() {
+        // L3: the comparison answers exact-equality correctly — and because
+        // both sides are hashed to fixed 32-byte digests first, the compared
+        // operands never carry a length (the old byte-loop returned early on a
+        // length mismatch and its loop count exposed the stored secret's
+        // length to a timing attacker).
+        use super::constant_time_eq;
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokes"));
+        assert!(!constant_time_eq(b"", b"x"));
+        assert!(!constant_time_eq(b"short", b"a-much-longer-token-value"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn a_poisoned_auth_lock_carries_on_and_still_reads_the_live_auth() {
+        // M1's law, pinned: a panic on some thread poisons the lock; the read
+        // side must NOT cascade into a panic of its own (that is what took the
+        // API down — every later request died on the same poisoned lock).
+        // Poison it from a thread, then read: `read_auth` takes the data and
+        // carries on, exactly as runtime/backend.rs's log state does.
+        use super::{read_auth, AuthState};
+        let state = std::sync::Arc::new(AuthState::default());
+        let killer_state = std::sync::Arc::clone(&state);
+        let killer = std::thread::spawn(move || {
+            let _guard = killer_state.write().expect("the lock is fresh");
+            panic!("a job thread died holding the write lock");
+        });
+        assert!(killer.join().is_err(), "the panicking thread must poison");
+        // The state is still readable (Auth::default is plain data) — and the
+        // read answers the live value, not a panic.
+        let auth = read_auth(&state);
+        assert!(!auth.enabled());
+        assert!(auth.readers.is_empty());
     }
 }

@@ -150,11 +150,17 @@ impl SearchService {
     /// The process slot, read/owned through its mutex — `&self` methods need a
     /// guard, not `get_mut` (the RLock above is what serializes the callers).
     fn proc_of(&self) -> Option<Arc<JsonLinesProcess>> {
-        self.proc.lock().expect("the process slot").clone()
+        self.proc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn set_proc(&self, proc: Option<Arc<JsonLinesProcess>>) {
-        *self.proc.lock().expect("the process slot") = proc;
+        *self
+            .proc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = proc;
     }
 
     /// `quit()`: ask the engine to quit (`{"op":"quit"} → {"ok":true}`), then join

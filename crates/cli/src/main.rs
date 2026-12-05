@@ -1683,25 +1683,14 @@ fn byte_count(bytes: i64) -> String {
     format!("{text} {unit_name}")
 }
 
-/// The Phase-1 self-test: open a v6 index and report it.
-/// `CodeQuery` (Model.swift:104): the "code:" prefix that routes a query to the
+/// `CodeQuery` (Model.swift:110): the "code:" prefix that routes a query to the
 /// code index. `text(of:)`: what's typed after it ("" for "code:" alone), nil for
-/// anything that isn't a code query.
+/// anything that isn't a code query. The engine's own parser (`digup_core::model::
+/// CodeQuery::text_of`, the mirror of Swift's grapheme-aware + full-lowercase shape —
+/// identical to `NameQuery`); the CLI's old chars+ascii_lowercase copy diverged from
+/// the reference on leading-trim granularity and non-ASCII case (2026-12-05 review M2).
 fn code_query_text(query: &str) -> Option<String> {
-    const PREFIX: &str = "code:";
-    let trimmed = query.trim_start();
-    let head: String = trimmed.chars().take(PREFIX.chars().count()).collect();
-    if head.to_ascii_lowercase() != PREFIX {
-        return None;
-    }
-    Some(
-        trimmed
-            .chars()
-            .skip(PREFIX.chars().count())
-            .collect::<String>()
-            .trim()
-            .to_string(),
-    )
+    digup_core::model::CodeQuery::text_of(query)
 }
 
 /// `Arguments.kinds()` (main.swift:145): the `--kind` list, the refusal worded verbatim.

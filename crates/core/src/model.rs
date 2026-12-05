@@ -394,3 +394,132 @@ impl NameQuery {
         Some(trim_whitespaces_newlines(&body).to_string())
     }
 }
+
+/// What's typed after "code:" ("" for "code:" alone), nil for a search that isn't one of
+/// code (Model.swift:110). The same shape as `NameQuery` — Swift's `CodeQuery.text(of:)`
+/// and `NameQuery.text(of:)` are byte-identical (Model.swift:114 vs :131), so the leading
+/// trim runs on `Character.isWhitespace` (graphemes whose first scalar is White_Space)
+/// and the head compares after a FULL `lowercased()`; the trailing trim is
+/// `trimmingCharacters(in: .whitespacesAndNewlines)` (`SearchText`'s trim). The CLI's
+/// search verbs parse through this, not their own chars+ascii_lowercase copy (the
+/// divergence the 2026-12-05 review caught: ASCII-only lowering and scalar skips).
+pub enum CodeQuery {}
+
+impl CodeQuery {
+    pub const PREFIX: &str = "code:";
+
+    pub fn text_of(query: &str) -> Option<String> {
+        let mut rest = query;
+        loop {
+            match rest.graphemes(true).next() {
+                Some(g) if g.chars().next().is_some_and(char::is_whitespace) => {
+                    rest = &rest[g.len()..]
+                }
+                _ => break,
+            }
+        }
+        let head: String = rest
+            .graphemes(true)
+            .take(Self::PREFIX.graphemes(true).count())
+            .map(|g| g.to_lowercase())
+            .collect();
+        if head != Self::PREFIX {
+            return None;
+        }
+        let body: String = rest.graphemes(true).skip(5).collect();
+        Some(trim_whitespaces_newlines(&body).to_string())
+    }
+}
+
+#[cfg(test)]
+mod code_query_tests {
+    use super::CodeQuery;
+
+    /// The same table the twin gate measures for `NameQuery` (`crates/core/tests/
+    /// fixtures/search-scenarios.jsonl` n167–n184, the Swift engine's own answers),
+    /// prefix-swapped `name:` → `code:`. Sound because Swift's `CodeQuery.text(of:)`
+    /// (Model.swift:114) and `NameQuery.text(of:)` (Model.swift:131) are BYTE-IDENTICAL
+    /// — same leading grapheme trim, same full `lowercased()` head, the same
+    /// `dropFirst(5)` and `.whitespacesAndNewlines` tail — and both prefixes are five
+    /// ASCII chars. These pins lock the mirror until a swift-box run measures the
+    /// codeQuery scenarios independently (the 2026-12-05 review's follow-up; this box
+    /// has no swift).
+    #[test]
+    fn text_of_matches_the_measured_name_query_table_prefix_swapped() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("code: foo", Some("foo")),
+            ("CODE:", Some("")),
+            ("  code:  a b  ", Some("a b")),
+            ("cod", None),
+            ("code", None),
+            ("code:  ", Some("")),
+            ("code:\u{00a0}x\u{00a0}", Some("x")),
+            ("code:x\n", Some("x")),
+            ("cOdE:x", Some("x")),
+            ("codex", None),
+            ("code::", Some(":")),
+            ("code:a\u{200d}b", Some("a\u{200d}b")),
+            ("code:  \u{2028}  ", Some("")),
+            ("code:\u{000b} x \x0C", Some("x")),
+            (" \u{00a0}code: x", Some("x")),
+            ("code: \u{2028}\u{0301}x", Some("\u{0301}x")),
+            // THE DIVERGENCE CASE (n183): the colon + a combining mark is ONE grapheme,
+            // so the head is "code:\u{0301}" != "code:" and the reference answers nil.
+            // The CLI's old chars().take(5) + ascii_lowercase copy read the head as the
+            // five SCALARS "code:" and answered Some("\u{0301}x") — the M2 divergence,
+            // measured against the n167–n184 table.
+            ("code:\u{0301}x", None),
+            ("code:x\u{0301}", Some("x\u{0301}")),
+        ];
+        for (query, want) in cases {
+            assert_eq!(
+                CodeQuery::text_of(query).as_deref(),
+                *want,
+                "query {query:?}"
+            );
+        }
+    }
+
+    /// ASCII identity with the old CLI copy on the inputs it handled correctly: every
+    /// plain-ASCII case above answers the same under both parsers (the divergence is
+    /// grapheme/Unicode-only — the swap changes no ASCII answer).
+    #[test]
+    fn ascii_answers_are_identical_to_the_old_cli_parser() {
+        let old_parser = |query: &str| -> Option<String> {
+            const PREFIX: &str = "code:";
+            let trimmed = query.trim_start();
+            let head: String = trimmed.chars().take(PREFIX.chars().count()).collect();
+            if head.to_ascii_lowercase() != PREFIX {
+                return None;
+            }
+            Some(
+                trimmed
+                    .chars()
+                    .skip(PREFIX.chars().count())
+                    .collect::<String>()
+                    .trim()
+                    .to_string(),
+            )
+        };
+        for query in [
+            "code: foo",
+            "CODE:",
+            "  code:  a b  ",
+            "cod",
+            "code",
+            "code:  ",
+            "code:x\n",
+            "cOdE:x",
+            "codex",
+            "code::",
+            "code:  \u{2028}  ",
+            "code:\u{000b} x \x0C",
+        ] {
+            assert_eq!(
+                CodeQuery::text_of(query).as_deref(),
+                old_parser(query).as_deref(),
+                "query {query:?}"
+            );
+        }
+    }
+}

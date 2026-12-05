@@ -33,7 +33,7 @@
 use std::collections::BTreeSet;
 
 use digup_core::code_lookup;
-use digup_core::model::{FileKind, NameQuery};
+use digup_core::model::{CodeQuery, FileKind, NameQuery};
 use digup_core::search_text::{self as st, is_alphanumeric_scalar, is_letter_character};
 use digup_core::searcher;
 use serde_json::{json, Value};
@@ -172,6 +172,7 @@ fn answer(sc: &Value) -> Value {
         }
         "isLookup" => json!({"out": searcher::is_lookup(&strings_of(sc, "terms"))}),
         "nameQuery" => json!({"out": NameQuery::text_of(&string_of(sc, "query"))}),
+        "codeQuery" => json!({"out": CodeQuery::text_of(&string_of(sc, "query"))}),
         "identifier" => json!({"words": code_lookup::identifier(&string_of(sc, "query"))}),
         "phrase" => json!({"out": code_lookup::phrase(&strings_of(sc, "words"))}),
         "definesSomething" => {

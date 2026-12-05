@@ -127,7 +127,10 @@ impl StatusCache {
                 .unwrap_or("None".into()),
             format_gf64(cfg.encoder_idle)
         );
-        let mut map = self.inner.lock().expect("the status cache");
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
         if let Some((stamp, data)) = map.get(&key) {
             // `now - stamp > ttl` refreshes; equality serves the cache (Python's `>`).
@@ -292,14 +295,17 @@ impl App {
             cfg,
         });
         // `scopes[MAIN_TARGET]` lands with the lifespan (api.py:504).
-        app.scopes.lock().expect("the scopes").insert(
-            MAIN_TARGET.to_string(),
-            Arc::new(Scope {
-                cfg: engine,
-                service: app.main.clone(),
-                jobs: app.main_jobs.clone(),
-            }),
-        );
+        app.scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                MAIN_TARGET.to_string(),
+                Arc::new(Scope {
+                    cfg: engine,
+                    service: app.main.clone(),
+                    jobs: app.main_jobs.clone(),
+                }),
+            );
         Ok(app)
     }
 
@@ -308,13 +314,18 @@ impl App {
     /// must not die here), their own runner, the shared status cache. One
     /// spawn per target, ever (the `scope_build` lock rides the check).
     fn scope_for(&self, name: &str) -> Result<Arc<Scope>, ApiError> {
-        if let Some(scope) = self.scopes.lock().expect("the scopes").get(name) {
+        if let Some(scope) = self
+            .scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+        {
             return Ok(scope.clone());
         }
         let target = self
             .registry
             .read()
-            .expect("the registry")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(name)
             .cloned()
             .ok_or_else(|| {
@@ -326,8 +337,16 @@ impl App {
                     ),
                 )
             })?;
-        let _guard = self.scope_build.lock().expect("the scope builder");
-        if let Some(scope) = self.scopes.lock().expect("the scopes").get(name) {
+        let _guard = self
+            .scope_build
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(scope) = self
+            .scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+        {
             return Ok(scope.clone());
         }
         let cfg = EngineConfig {
@@ -388,7 +407,7 @@ impl App {
         });
         self.scopes
             .lock()
-            .expect("the scopes")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(name.to_string(), scope.clone());
         Ok(scope)
     }
@@ -408,7 +427,7 @@ impl App {
         let scope = self
             .scopes
             .lock()
-            .expect("the scopes")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&target.name)
             .cloned();
         if let Some(scope) = scope {
@@ -470,7 +489,7 @@ impl App {
         let scopes: Vec<(String, Arc<Scope>)> = self
             .scopes
             .lock()
-            .expect("the scopes")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .map(|(name, scope)| (name.clone(), scope.clone()))
             .collect();
@@ -487,7 +506,10 @@ impl App {
 /// longest matching root wins; the registry is read live (registrations
 /// land at runtime).
 fn target_for_path(app: &App, path: &str) -> String {
-    let registry = app.registry.read().expect("the registry");
+    let registry = app
+        .registry
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     targets::target_for_path(&registry, path)
 }
 
@@ -1339,7 +1361,11 @@ async fn api_gate(State(app): State<Shared>, req: Request, next: Next) -> Respon
     // target and nothing else; mutating routes (index/estimate) accept an
     // app token only for its own target.
     if guarded {
-        let auth = app.auth.read().expect("the auth state").clone();
+        let auth = app
+            .auth
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         if auth.enabled() {
             let admin_route = security::ADMIN_ROUTES
                 .iter()
@@ -3019,7 +3045,10 @@ async fn media_file(
     };
     // The target whose roots own it.
     let roots: Vec<String> = {
-        let registry = app.registry.read().expect("the registry");
+        let registry = app
+            .registry
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         registry
             .get(&owner)
             .map(|target| target.roots.clone())
@@ -3160,7 +3189,10 @@ fn admin_scope(app: &App, ctx: &Ctx, bearer: Option<&str>) -> Result<(), ApiErro
     if ctx.principal == "admin" || ctx.principal == "admin (read scope)" {
         return Ok(());
     }
-    let auth = app.auth.read().expect("the auth state");
+    let auth = app
+        .auth
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let (Some(admin), Some(supplied)) = (auth.admin.as_deref(), bearer) {
         if !admin.is_empty() && security::tokens_match(admin, supplied) {
             return Ok(());
@@ -3217,7 +3249,10 @@ async fn targets_endpoint(State(app): State<Shared>, Extension(ctx): Extension<C
     let task = {
         let app = app.clone();
         tokio::task::spawn_blocking(move || {
-            let registry = app.registry.read().expect("the registry");
+            let registry = app
+                .registry
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut rows = Vec::new();
             for target in registry.iter() {
                 if let Some(own) = &app_target {
@@ -3295,7 +3330,7 @@ async fn register_target(
     if app
         .registry
         .read()
-        .expect("the registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&target.name)
         .is_some()
     {
@@ -3310,14 +3345,17 @@ async fn register_target(
     }
     app.registry
         .write()
-        .expect("the registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(target.clone());
 
     // Mint the application's PRIVATE key (shown once, here). Env-bound
     // targets keep their env token; minted keys persist 0600.
     let key = format!("app:{}", target.name);
     let token = {
-        let mut auth = app.auth.write().expect("the auth state");
+        let mut auth = app
+            .auth
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let existing = auth
             .readers
             .iter()
@@ -3357,7 +3395,10 @@ async fn register_target(
     // Persist the registration (main is not a registration; a restart
     // rebuilds it from env).
     let persist: Map<String, Value> = {
-        let registry = app.registry.read().expect("the registry");
+        let registry = app
+            .registry
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         registry
             .iter()
             .filter(|target| !target.main)
@@ -3399,7 +3440,11 @@ async fn tokens_endpoint(
     headers: HeaderMap,
 ) -> Response {
     let principal = ctx.principal.clone();
-    let auth = app.auth.read().expect("the auth state").clone();
+    let auth = app
+        .auth
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     if (principal.is_empty() || principal == "none") && !security::env_secrets(&auth) {
         return Json(tokens_payload(&auth)).into_response();
     }
@@ -3422,7 +3467,11 @@ async fn rotate_tokens(
     if let Err(error) = admin_scope(&app, &ctx, security::bearer_of(&headers).as_deref()) {
         return error.into_response();
     }
-    let auth = app.auth.read().expect("the auth state").clone();
+    let auth = app
+        .auth
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let rotated = match security::rotate_minted(&auth, &app.cfg.config) {
         Ok(Some(rotated)) => rotated,
         Ok(None) => {
@@ -3434,7 +3483,9 @@ async fn rotate_tokens(
         }
         Err(_) => return ApiError::Internal.into_response(),
     };
-    *app.auth.write().expect("the auth state") = rotated.clone();
+    *app.auth
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = rotated.clone();
     let mut payload = match tokens_payload(&rotated) {
         Value::Object(payload) => payload,
         _ => Map::new(),

@@ -99,7 +99,10 @@ impl HitCache {
     /// answers `Result` and its caller relays it.
     pub fn put(&self, entry: HitEntry) -> Result<String, String> {
         let media_id = random_hex12()?;
-        let mut inner = self.inner.lock().expect("the hit cache");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stamp = inner.next_stamp;
         inner.next_stamp += 1;
         inner
@@ -130,7 +133,10 @@ impl HitCache {
     /// (a stamp bump + a queue push — O(log n) + O(1), the answer of
     /// Python's `move_to_end`), and hands out the `Arc`, not a copy.
     pub fn get(&self, media_id: &str) -> Option<Arc<HitEntry>> {
-        let mut inner = self.inner.lock().expect("the hit cache");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stamp = inner.next_stamp;
         inner.next_stamp += 1;
         let entry = match inner.by_id.get_mut(media_id) {
@@ -711,7 +717,10 @@ mod tests {
         // first run proved it the hard way — `let inner = lock()` stayed alive
         // into the gets below and the test hung at 20 000 gets, 60 s+).
         let (queue, live) = {
-            let inner = cache.inner.lock().expect("the hit cache");
+            let inner = cache
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let pair = (inner.order.len(), inner.by_id.len());
             drop(inner);
             pair
