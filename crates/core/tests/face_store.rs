@@ -23,6 +23,17 @@ fn rec(x: f32, y: f32) -> FaceRecord {
     }
 }
 
+/// A face record with a caller-chosen vector (the clustering gate needs
+/// anchors on specific axes; `rec` only spells the 2-D case).
+fn rec_vec(vector: Vec<f32>) -> FaceRecord {
+    FaceRecord {
+        box_: [0.0, 0.0, 10.0, 10.0],
+        kps: [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0], [9.0, 10.0]],
+        score: 0.9,
+        vector,
+    }
+}
+
 fn tmp_store(tag: &str) -> FaceStore {
     let dir = std::env::temp_dir().join(format!("digup-face-gate-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -194,6 +205,51 @@ fn clustering_groups_faces_by_their_vectors() {
     s.confirm_face(q[0].0, persons[0].id, 2.0).unwrap();
     let c = s.counts().unwrap();
     assert_eq!((c.pending, c.assigned), (0, 4));
+}
+
+#[test]
+fn the_collision_guard_defers_through_the_store_with_three_persons() {
+    // Issue #32 at the store level, built the way the engine builds it: three
+    // persons opened by anchor faces whose similarity to the x-axis face is
+    // 0.72 / 0.68 / 0.51 (merge threshold 0.5, collision margin 0.1). The
+    // anchors sit on ORTHOGONAL axes beside the x-axis, so they are mutually
+    // far below the threshold (0.49 / 0.37 / 0.35): they open as three
+    // persons and never collide with each other. The queued face's true
+    // runner-up gap is 0.72 − 0.68 = 0.04 < margin — ambiguous, stays queued.
+    // The person-id order (1, 2, 3 = scan order) is exactly the order in
+    // which the runner-up bug merged the face into person 1: the last
+    // candidate's 0.51 overwrote 0.68 as `second`, inflating the gap to
+    // 0.21 ≥ margin.
+    let s = tmp_store("runnerup");
+    let anchor = |s_: f32, axis: usize| {
+        let mut v = vec![0.0f32; 8];
+        v[0] = s_;
+        v[axis] = (1.0 - s_ * s_).max(0.0).sqrt();
+        v
+    };
+    let anchors = vec![
+        rec_vec(anchor(0.72, 1)),
+        rec_vec(anchor(0.68, 2)),
+        rec_vec(anchor(0.51, 3)),
+    ];
+    s.record_scan(scan_of("/p/a.jpg"), &anchors, 1.0).unwrap();
+    let done = s.run_clustering(0.5, 0.10, 1, 100).unwrap();
+    assert_eq!(done, 3, "the three anchors open three persons");
+    // The ambiguous face: [1, 0, …] — its similarity to each person is that
+    // person's first coordinate, f16-round-tripped exactly as the store holds
+    // it (the noise, ~5e-4, is far below the 0.04 gap the guard reads).
+    s.record_scan(scan_of("/p/b.jpg"), &[rec(1.0, 0.0)], 2.0)
+        .unwrap();
+    let done = s.run_clustering(0.5, 0.10, 1, 100).unwrap();
+    let c = s.counts().unwrap();
+    assert_eq!(done, 0, "the ambiguous face stays queued");
+    assert_eq!((c.faces, c.persons, c.pending), (4, 3, 1));
+    let persons = s.list_persons().unwrap();
+    let counts: Vec<i64> = persons.iter().map(|p| p.count).collect();
+    assert!(
+        counts.iter().all(|&n| n == 1),
+        "the deferred face merged into nobody: {counts:?}"
+    );
 }
 
 #[test]

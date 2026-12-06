@@ -60,6 +60,12 @@ pub fn cluster(
     let mut out = Vec::with_capacity(pending.len());
     for (face, v) in pending {
         let mut best: Option<(f32, usize)> = None;
+        // The runner-up: the BEST score other than the best one (issue #32 — a
+        // later, lower candidate must not drag it down, or the collision gap
+        // `b - second` below inflates and the guard lets a truly ambiguous face
+        // merge into the wrong person). Invariant: `second` is the max over
+        // every qualifying candidate except `best`; the promotion branch needs
+        // no `.max` because the outgoing best is always ≥ the old second.
         let mut second = f32::MIN;
         for (pid, c) in centroids.iter().enumerate() {
             let cos = cosine(v, &c.vec);
@@ -68,7 +74,7 @@ pub fn cluster(
                     second = best.map(|(b, _)| b).unwrap_or(f32::MIN);
                     best = Some((cos, pid));
                 } else {
-                    second = cos;
+                    second = second.max(cos);
                 }
             }
         }
@@ -224,5 +230,123 @@ mod tests {
         for (x, y) in c.iter().zip(&m) {
             assert!((x - y).abs() < 1e-6);
         }
+    }
+
+    /// A unit vector whose cosine with `[1, 0, …]` is exactly `s`: the dot
+    /// product picks up the first coordinate (`1*s + y*0 == s`), so the test
+    /// scores are the numbers written, not floats derived from angles.
+    fn sim(s: f32) -> Vec<f32> {
+        let mut v = vec![s, (1.0 - s * s).max(0.0).sqrt()];
+        v.resize(8, 0.0);
+        v
+    }
+
+    fn face_vector() -> Vec<f32> {
+        let mut v = vec![1.0f32];
+        v.resize(8, 0.0);
+        v
+    }
+
+    fn permutations<T: Clone>(v: &[T]) -> Vec<Vec<T>> {
+        if v.len() <= 1 {
+            return vec![v.to_vec()];
+        }
+        let mut out = Vec::new();
+        for i in 0..v.len() {
+            let mut rest = v.to_vec();
+            let head = rest.remove(i);
+            for mut tail in permutations(&rest) {
+                let mut row = vec![head.clone()];
+                row.append(&mut tail);
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_runner_up_is_the_second_best_in_every_centroid_order() {
+        // Issue #32: similarities 0.72 / 0.68 / 0.51 against one face, merge
+        // threshold 0.5, collision margin 0.1. The true runner-up gap is
+        // 0.72 − 0.68 = 0.04 < margin → the face is ambiguous and must DEFER
+        // in every order. The bug (a lower later candidate overwriting
+        // `second`) merged it into the best person in 2 of the 6 orders — the
+        // outcome depended on centroid order.
+        let face = face_vector();
+        let candidates = [sim(0.72), sim(0.68), sim(0.51)];
+        let orders = permutations(&candidates);
+        assert_eq!(orders.len(), 6);
+        for order in orders {
+            let mut centroids: Vec<Centroid> = order.iter().map(|v| Centroid::new(v)).collect();
+            let res = cluster(&[(1, face.clone())], &mut centroids, 0.5, 0.1);
+            assert_eq!(
+                res,
+                vec![(1, Assignment::Deferred)],
+                "the face defers whatever the centroid order"
+            );
+            assert!(
+                centroids.iter().all(|c| c.count == 1),
+                "a deferred face merges into nobody"
+            );
+        }
+    }
+
+    #[test]
+    fn tied_top_scores_still_defer() {
+        // Two centroids at the SAME top score: the gap is zero — ambiguous.
+        // The tie behavior predates the runner-up fix and must not change.
+        let face = face_vector();
+        let a = sim(0.65);
+        let mut centroids = vec![Centroid::new(&a), Centroid::new(&a)];
+        let res = cluster(&[(1, face)], &mut centroids, 0.5, 0.1);
+        assert_eq!(res, vec![(1, Assignment::Deferred)]);
+    }
+
+    #[test]
+    fn a_clear_winner_merges_when_the_rest_falls_below_the_threshold() {
+        // Only qualifying candidates are runner-ups: two sub-threshold scores
+        // (0.40, 0.30 < 0.5) create no collision — the face merges into the
+        // clear winner, and the fix must not start counting them.
+        let face = face_vector();
+        let a = sim(0.72);
+        let mut centroids = vec![
+            Centroid::new(&a),
+            Centroid::new(&sim(0.40)),
+            Centroid::new(&sim(0.30)),
+        ];
+        let res = cluster(&[(1, face)], &mut centroids, 0.5, 0.1);
+        assert_eq!(res, vec![(1, Assignment::Merge(0))]);
+        assert_eq!(centroids[0].count, 2);
+    }
+
+    #[test]
+    fn the_collision_margin_is_strict() {
+        // Binary-exact scores: 0.75 − 0.50 = 0.25 exactly. The guard is
+        // `b - second < margin`, so a gap EXACTLY at the margin merges…
+        let face = face_vector();
+        let a = sim(0.75);
+        let mut centroids = vec![Centroid::new(&a), Centroid::new(&sim(0.50))];
+        let res = cluster(&[(1, face.clone())], &mut centroids, 0.45, 0.25);
+        assert_eq!(res, vec![(1, Assignment::Merge(0))], "gap == margin merges");
+        // …and a gap just below it defers.
+        let mut centroids = vec![Centroid::new(&a), Centroid::new(&sim(0.51))];
+        let res = cluster(&[(1, face)], &mut centroids, 0.45, 0.25);
+        assert_eq!(res, vec![(1, Assignment::Deferred)], "gap < margin defers");
+    }
+
+    #[test]
+    fn the_guard_survives_the_stores_fp16_round_trip() {
+        // Face vectors ride the store as f16 blobs (`face_store.rs` writes
+        // `half_bytes`), so the guard's scores are the round-tripped ones.
+        // f16 noise is ~5e-4 at these magnitudes — far below the 0.04 gap —
+        // so the deferral holds through the store's own encoding.
+        let round = |v: &[f32]| crate::vectors::floats_from_halves(&crate::vectors::half_bytes(v));
+        let face = round(&face_vector());
+        let a = round(&sim(0.72));
+        let b = round(&sim(0.68));
+        let c = round(&sim(0.51));
+        let mut centroids = vec![Centroid::new(&a), Centroid::new(&b), Centroid::new(&c)];
+        let res = cluster(&[(1, face)], &mut centroids, 0.5, 0.1);
+        assert_eq!(res, vec![(1, Assignment::Deferred)]);
     }
 }
