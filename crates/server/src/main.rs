@@ -1373,110 +1373,133 @@ async fn api_gate(State(app): State<Shared>, req: Request, next: Next) -> Respon
             let open_reads = auth.read.is_none()
                 && auth.readers.is_empty()
                 && !(admin_route && auth.admin.is_some());
-            if !open_reads {
-                let supplied = security::bearer_of(&headers);
-                let requested = query_target(&uri);
-                match supplied {
-                    None => {
+            // A presented bearer is ALWAYS authenticated — the open-reads door is
+            // for callers with NO key, not a blindfold for presented keys (an
+            // admin key presented to a read route reads as `admin (read scope)`,
+            // exactly as on every other guarded shape; issue #28's probe caught
+            // the shortcut swallowing it).
+            let supplied = security::bearer_of(&headers);
+            let requested = query_target(&uri);
+            match supplied {
+                None => {
+                    // No key presented: the open-reads door, the minted-shape
+                    // opening, or the refusal — in that order.
+                    if open_reads {
+                        // The gate's open door (no read key named): the main
+                        // index's reads answer key-free — but the gate RAN, and
+                        // its verdict on an anonymous caller is `none`, the same
+                        // word the minted opening below gives. It is never the
+                        // inert gate's empty string: `""` names "no tokens
+                        // configured" (REST's admin routes are open there, and
+                        // the MCP tools ride that openness), while `none` names
+                        // "a guarded deployment whose READS are open" — its
+                        // mutating walls keep their keys (issue #28: the empty
+                        // principal reached MCP, read as admin, and an anonymous
+                        // tools/call queued a real index job while REST answered
+                        // 401).
+                        ctx.principal = "none".to_string();
+                    } else if !admin_route
+                        && !security::env_secrets(&auth)
+                        && matches!(requested.as_deref(), None | Some("media"))
+                    {
                         // Minted-key deployment, no key presented: the main
                         // index answers its reads to the operator's own
                         // browser. Index/estimate and application targets
                         // keep needing keys.
-                        if !admin_route
-                            && !security::env_secrets(&auth)
-                            && matches!(requested.as_deref(), None | Some("media"))
-                        {
-                            ctx.principal = "none".to_string();
-                            ctx.target = MAIN_TARGET.to_string();
-                            target_set = true;
-                        } else {
-                            return finish(
-                                refuse(
-                                    StatusCode::UNAUTHORIZED,
-                                    "this server asks for a bearer token".to_string(),
-                                ),
-                                &ctx,
-                                target_set,
-                            );
-                        }
+                        ctx.principal = "none".to_string();
+                        ctx.target = MAIN_TARGET.to_string();
+                        target_set = true;
+                    } else {
+                        return finish(
+                            refuse(
+                                StatusCode::UNAUTHORIZED,
+                                "this server asks for a bearer token".to_string(),
+                            ),
+                            &ctx,
+                            target_set,
+                        );
                     }
-                    Some(token) => {
-                        let names = auth.token_names(&token);
-                        if names.is_empty() {
+                }
+                Some(token) => {
+                    let names = auth.token_names(&token);
+                    if names.is_empty() {
+                        return finish(
+                            refuse(
+                                StatusCode::UNAUTHORIZED,
+                                "the bearer token is not this server's token".to_string(),
+                            ),
+                            &ctx,
+                            target_set,
+                        );
+                    }
+                    let app_target = names
+                        .iter()
+                        .find(|name| name.starts_with("app:"))
+                        .map(|name| name[4..].to_string());
+                    // An app-bound token addresses ITS OWN target by
+                    // default; an explicit `?target=` it does not match
+                    // is refused below.
+                    let target = match (&app_target, &requested) {
+                        (Some(own), None) => own.clone(),
+                        (_, Some(wanted)) => wanted.clone(),
+                        _ => MAIN_TARGET.to_string(),
+                    };
+                    let is_admin = names.iter().any(|name| name == "admin");
+                    if target == MAIN_TARGET {
+                        if app_target.is_some() {
                             return finish(
                                 refuse(
-                                    StatusCode::UNAUTHORIZED,
-                                    "the bearer token is not this server's token".to_string(),
-                                ),
-                                &ctx,
-                                target_set,
-                            );
-                        }
-                        let app_target = names
-                            .iter()
-                            .find(|name| name.starts_with("app:"))
-                            .map(|name| name[4..].to_string());
-                        // An app-bound token addresses ITS OWN target by
-                        // default; an explicit `?target=` it does not match
-                        // is refused below.
-                        let target = match (&app_target, &requested) {
-                            (Some(own), None) => own.clone(),
-                            (_, Some(wanted)) => wanted.clone(),
-                            _ => MAIN_TARGET.to_string(),
-                        };
-                        let is_admin = names.iter().any(|name| name == "admin");
-                        if target == MAIN_TARGET {
-                            if app_target.is_some() {
-                                return finish(refuse(
                                     StatusCode::FORBIDDEN,
                                     "that token answers the application's own index; the media \
                                      index needs this server's read or admin token"
                                         .to_string(),
-                                ), &ctx, target_set);
-                            }
-                        } else if !(is_admin || app_target.as_deref() == Some(target.as_str())) {
-                            return finish(
-                                refuse(
-                                    StatusCode::FORBIDDEN,
-                                    format!(
-                                        "target {} is answered by its own application token \
-                                     (or the admin token) — not by this one",
-                                        targets::py_repr(&target)
-                                    ),
                                 ),
                                 &ctx,
                                 target_set,
                             );
                         }
-                        if admin_route && !is_admin {
-                            // Mutating routes: admin always; an app token for
-                            // its OWN target queues its own crawl.
-                            if app_target.as_deref() == Some(target.as_str()) {
-                                ctx.principal = format!("app:{}", app_target.expect("checked"));
-                                ctx.target = target.clone();
-                                target_set = true;
-                            } else {
-                                return finish(
-                                    refuse(
-                                        StatusCode::FORBIDDEN,
-                                        "that is this server's read-scope token; indexing and \
-                                     estimating need the admin token"
-                                            .to_string(),
-                                    ),
-                                    &ctx,
-                                    target_set,
-                                );
-                            }
-                        } else {
+                    } else if !(is_admin || app_target.as_deref() == Some(target.as_str())) {
+                        return finish(
+                            refuse(
+                                StatusCode::FORBIDDEN,
+                                format!(
+                                    "target {} is answered by its own application token \
+                                     (or the admin token) — not by this one",
+                                    targets::py_repr(&target)
+                                ),
+                            ),
+                            &ctx,
+                            target_set,
+                        );
+                    }
+                    if admin_route && !is_admin {
+                        // Mutating routes: admin always; an app token for
+                        // its OWN target queues its own crawl.
+                        if app_target.as_deref() == Some(target.as_str()) {
+                            ctx.principal = format!("app:{}", app_target.expect("checked"));
                             ctx.target = target.clone();
                             target_set = true;
-                            if admin_route {
-                                ctx.principal = "admin".to_string();
-                            } else if is_admin {
-                                ctx.principal = "admin (read scope)".to_string();
-                            } else {
-                                ctx.principal = names[0].clone();
-                            }
+                        } else {
+                            return finish(
+                                refuse(
+                                    StatusCode::FORBIDDEN,
+                                    "that is this server's read-scope token; indexing and \
+                                     estimating need the admin token"
+                                        .to_string(),
+                                ),
+                                &ctx,
+                                target_set,
+                            );
+                        }
+                    } else {
+                        ctx.target = target.clone();
+                        target_set = true;
+                        if admin_route {
+                            ctx.principal = "admin".to_string();
+                        } else if is_admin {
+                            ctx.principal = "admin (read scope)".to_string();
+                        } else {
+                            ctx.principal = names[0].clone();
                         }
                     }
                 }

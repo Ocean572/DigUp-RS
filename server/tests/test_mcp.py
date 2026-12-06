@@ -51,6 +51,36 @@ def mcp_scoped(corpus, index, tmp_path_factory):
                                 "DIGUP_SERVER_FACE_MIN_FACES": "1"}) as c:
         yield c
 
+@pytest.fixture(scope="module")
+def mcp_admin_only(tmp_path_factory):
+    """The admin-only env shape (issue #28): ONE admin token named, no read key —
+    the deployment test_security pins as "the read side stays open" while
+    index/estimate keep their guard (anonymous /index 401, keyed /index 202).
+    The MCP layer mirrors that law: the mutating tools stay behind the key, and
+    the gate's anonymous word on the open-reads path is `none` — never the inert
+    gate's empty string. Empty tree: the gate test proves the gate, not the
+    engine (test_security's precedent)."""
+    tree = tmp_path_factory.mktemp("mcp-admin-roots")
+    with live_server(_cfg(tmp_path_factory.mktemp("mcp-admin-index"), (tree,)),
+                     config_dir=str(tmp_path_factory.mktemp("mcp-admin-config")),
+                     env_extra={"DIGUP_SERVER_ADMIN_TOKEN": ADMIN}) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def mcp_named_readers(tmp_path_factory):
+    """A named reader beside the admin key — the Nextcloud compose shape:
+    DIGUP_SERVER_READ_TOKENS names the app's token, so its principal is the
+    token's NAME (`nc-a`), never the literal `read` (issue #28: the scan wall
+    used to check the literal alone). Empty tree, same precedent."""
+    tree = tmp_path_factory.mktemp("mcp-named-roots")
+    with live_server(_cfg(tmp_path_factory.mktemp("mcp-named-index"), (tree,)),
+                     config_dir=str(tmp_path_factory.mktemp("mcp-named-config")),
+                     env_extra={"DIGUP_SERVER_ADMIN_TOKEN": ADMIN,
+                                "DIGUP_SERVER_READ_TOKENS": "nc-a:reader-a"}) as c:
+        yield c
+
+
 
 def rpc(client, token, method, params=None, msg_id=None, raw=None):
     headers = {} if token is None else {"Authorization": f"Bearer {token}"}
@@ -176,6 +206,48 @@ def test_an_admin_key_can_estimate_and_index(mcp_scoped):
     jobs = mcp_scoped.get("/api/v1/jobs", headers={"Authorization": f"Bearer {READ}"})
     assert jobs.status_code == 200
     assert any(record["id"] == job["id"] for record in jobs.json()["jobs"])
+
+def test_an_admin_only_deployment_keeps_the_mutating_tools_behind_the_key(mcp_admin_only):
+    # Issue #28, measured on the shipped binary before the fix: this deployment
+    # names ONE admin token, and the REST law test_security pins is "reads open,
+    # index/estimate guarded" (anonymous /index 401, keyed /index 202). The MCP
+    # layer mirrored neither half: with no read key named, the gate's open-reads
+    # path skipped the bearer block, the EMPTY principal reached /mcp, read as
+    # admin, and an anonymous tools/call queued a real index job. The gate now
+    # answers that path's anonymous caller `none` — the mutating pair stays
+    # behind the key, the read tools stay visible (the shape's open reads).
+    assert tool_names(mcp_admin_only, None) == \
+        ["search", "status", "show", "find_like", "people"]
+    for tool in ("estimate", "index"):
+        result = call(mcp_admin_only, None, tool)
+        assert result["isError"] is True, tool
+        assert result["content"][0]["text"] == SCOPE_WORDS, tool
+        assert result["structuredContent"]["detail"] == SCOPE_WORDS, tool
+        assert result["structuredContent"]["status"] == 403, tool
+    # The anonymous scan answer rides the same wall (the gate's anonymous word
+    # `none` is not the admin wall's): REST refuses the anonymous scan 401 at
+    # the admin route; the tool layer's one refusal shape is the admin wall's
+    # words — the transport is the JSON-RPC result, and the wall answers the
+    # principal's scope, not the missing header.
+    scan = call(mcp_admin_only, None, "people", {"action": "scan"})
+    assert scan["isError"] is True
+    assert scan["structuredContent"]["detail"] == SCOPE_WORDS
+    # The REST wall, field for field: anonymous index 401, the admin key 202.
+    assert mcp_admin_only.post("/api/v1/index", json={}).status_code == 401
+    assert mcp_admin_only.post("/api/v1/index", json={},
+                               headers={"Authorization": f"Bearer {ADMIN}"},
+                               timeout=300.0).status_code == 202
+    # The wall refuses scope, not the key: the admin key's own tool call works.
+    # The keyed calls ride generous timeouts — a cold target's first engine call
+    # pays the searcher spawn + ready handshake (the suite's slow pins do the
+    # same); the wall refusals above answer without the engine.
+    body = {"jsonrpc": "2.0", "id": 61, "method": "tools/call",
+            "params": {"name": "estimate", "arguments": {}}}
+    forecast = mcp_admin_only.post("/api/v1/mcp", json=body,
+                                   headers={"Authorization": f"Bearer {ADMIN}"},
+                                   timeout=300.0).json()["result"]
+    assert forecast["isError"] is False, forecast
+
 
 
 # ── the relay law: the engine's answer, verbatim ───────────────────────────────
@@ -380,6 +452,36 @@ def test_the_people_tool_relays_the_consent_wall_exactly_as_the_rest_gate(mcp_sc
     missing = rpc(mcp_scoped, READ, "tools/call",
                   {"name": "people", "arguments": {"action": "person"}}, msg_id=42).json()
     assert missing["error"]["code"] == -32602, missing
+
+def test_the_scan_wall_refuses_every_read_principal_not_just_the_literal_one(mcp_named_readers):
+    # Issue #28, measured: the tool's scan wall checked the literal principal
+    # `read` alone — a NAMED reader (the Nextcloud compose shape: its principal
+    # is the token's NAME) slipped past it to the consent guard, while REST's
+    # admin wall refuses the same caller 403. The wall is now the gate's own
+    # verdict on the principal (answers_admin_wall): every read key answers on
+    # the tool exactly what REST answers on the route.
+    named = {"Authorization": "Bearer reader-a"}
+    rest_named = mcp_named_readers.post("/api/v1/faces/scan", json={}, headers=named)
+    assert rest_named.status_code == 403, rest_named.text
+    refused = call(mcp_named_readers, "reader-a", "people", {"action": "scan"})
+    assert refused["isError"] is True
+    assert refused["structuredContent"] == rest_named.json(), (refused, rest_named.json())
+    # Admin passes the wall — the consent guard is what answers it: the 400 on
+    # the unconsented deployment, the gate's own words through the relay (the
+    # wall order the faces law measures: the admin wall's 403 fires before the
+    # handler's consent 400, for the read keys; the admin key rides past both).
+    body = {"jsonrpc": "2.0", "id": 60, "method": "tools/call",
+            "params": {"name": "people", "arguments": {"action": "scan"}}}
+    admin_scan = mcp_named_readers.post("/api/v1/mcp", json=body,
+                                        headers={"Authorization": f"Bearer {ADMIN}"},
+                                        timeout=300.0).json()["result"]
+    assert admin_scan["isError"] is True, admin_scan
+    direct = mcp_named_readers.post("/api/v1/faces/scan", json={},
+                                    headers={"Authorization": f"Bearer {ADMIN}"},
+                                    timeout=300.0)
+    assert direct.status_code == 400, direct.text
+    assert admin_scan["structuredContent"] == direct.json(), (admin_scan, direct.json())
+
 
 
 def test_the_people_tool_scans_the_corpus_and_relays_the_person_rows(mcp_open):
