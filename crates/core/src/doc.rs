@@ -78,17 +78,37 @@ fn decode_utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
         return None;
     }
-    let units: Vec<u16> = bytes
-        .chunks(2)
-        .map(|pair| {
-            if big_endian {
-                u16::from_be_bytes([pair[0], pair[1]])
-            } else {
-                u16::from_le_bytes([pair[0], pair[1]])
+    // Built straight from the byte pairs (PA-19): the old shape staged every unit in a
+    // whole-file `Vec<u16>` (2 bytes per unit, ~1.5x the file on top of the output) before
+    // `String::from_utf16` validated it. The walk below applies the SAME validity rules —
+    // a high surrogate needs its low partner, anything else must be a scalar — so the
+    // answers are identical, minus the array.
+    let mut out = String::with_capacity(bytes.len());
+    let mut units = bytes.chunks(2).map(|pair| {
+        if big_endian {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        }
+    });
+    while let Some(unit) = units.next() {
+        if (0xD800..=0xDBFF).contains(&unit) {
+            let Some(low) = units.next() else {
+                return None; // a high surrogate with no partner: from_utf16 refuses too
+            };
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return None;
             }
-        })
-        .collect();
-    String::from_utf16(units.as_slice()).ok()
+            let value = 0x1_0000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+            // The pair's range is exactly the supplementary planes: always a scalar.
+            out.push(char::from_u32(value)?);
+        } else {
+            // `from_u32` refuses the surrogate range, so a lone low surrogate (or any
+            // invalid scalar) fails the way `from_utf16` fails it.
+            out.push(char::from_u32(u32::from(unit))?);
+        }
+    }
+    Some(out)
 }
 
 fn decode_utf32(bytes: &[u8], big_endian: bool) -> Option<String> {
@@ -317,18 +337,30 @@ pub fn chunks(text: &str, size: i64, overlap: i64, limit: i64) -> Vec<String> {
 /// One line, at most `limit` characters: for result lists.
 pub fn excerpt(text: &str, limit: usize) -> String {
     // Only the start is shown, so only the start is cleaned up (a page or a chunk can be
-    // thousands of characters).
-    let clusters: Vec<&str> =
-        unicode_segmentation::UnicodeSegmentation::graphemes(text, true).collect();
-    let prefix_len = (limit * 8).min(clusters.len());
-    let prefix: String = clusters[..prefix_len].concat();
+    // thousands of characters) — and only the start is WALKED (PA-13): the old shape collected
+    // every grapheme of the text to use the first `limit*8`, one full 16-byte-per-cluster array
+    // per page/chunk. A peekable iterator takes the prefix and peeks once past it: the
+    // "was anything left" answer the old `prefix_len < clusters.len()` gave is the peek.
+    let mut graphemes = unicode_segmentation::UnicodeSegmentation::graphemes(text, true).peekable();
+    let mut prefix = String::new();
+    let mut prefix_len = 0usize;
+    while prefix_len < limit * 8 {
+        match graphemes.next() {
+            Some(cluster) => {
+                prefix.push_str(cluster);
+                prefix_len += 1;
+            }
+            None => break,
+        }
+    }
+    let truncated = graphemes.peek().is_some();
     let line = office::trim_ws_in(
         &ANY_SPACES.replace_all(&prefix, " "),
         crate::search_text::is_whitespace_set,
     );
     let line_clusters: Vec<&str> =
         unicode_segmentation::UnicodeSegmentation::graphemes(line.as_str(), true).collect();
-    if line_clusters.len() > limit || prefix_len < clusters.len() {
+    if line_clusters.len() > limit || truncated {
         return format!(
             "{}…",
             line_clusters[..limit.min(line_clusters.len())].concat()
