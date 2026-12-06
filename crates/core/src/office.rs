@@ -511,19 +511,28 @@ fn local(name: &str) -> String {
 /// Foundation sets (`search_text::is_whitespace_set` / `is_whitespace_newline_set`,
 /// F9): NOT `char::is_whitespace` - that lacks ZWSP (which swift-corelibs trims), and
 /// carries LF/VT/FF/CR/NEL/LS/PS, which `.whitespaces` does not.
+///
+/// One forward pass over the graphemes tracks the byte offsets of the FIRST and LAST
+/// non-blank cluster and slices `text` between them: the same byte range the cluster
+/// walk produced (clusters are contiguous slices of `text`, in order), with no
+/// whole-text grapheme array (issue #29 — `doc::chunks` calls this on the ENTIRE
+/// cleaned text, and a `Vec<&str>` of every cluster is 16 bytes per grapheme: ~256 MiB
+/// on a 16 MiB document, allocated and freed inside this one call).
 pub fn trim_ws_in(text: &str, in_set: fn(char) -> bool) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    let clusters: Vec<&str> = text.graphemes(true).collect();
     let is_ws = |cluster: &str| cluster.chars().all(in_set);
-    let mut start = 0usize;
-    let mut end = clusters.len();
-    while start < end && is_ws(clusters[start]) {
-        start += 1;
+    let mut start: Option<usize> = None;
+    let mut end = 0usize;
+    let mut offset = 0usize;
+    for grapheme in text.graphemes(true) {
+        let next = offset + grapheme.len();
+        if !is_ws(grapheme) {
+            start.get_or_insert(offset);
+            end = next;
+        }
+        offset = next;
     }
-    while end > start && is_ws(clusters[end - 1]) {
-        end -= 1;
-    }
-    clusters[start..end].concat()
+    text[start.unwrap_or(0)..end].to_string()
 }
 
 /// `.trimmingCharacters(in: .whitespacesAndNewlines)` - the measured 26 scalars,
