@@ -734,12 +734,18 @@ impl IndexStore {
                 Ok(())
             },
         )?;
-        for id in digits {
-            self.db.run(
-                "UPDATE segments SET vec = NULL, modality = 'none' WHERE id = ?",
-                vec![Sql::Int(id)],
-            )?;
-        }
+        // Prepared once, reused per row (PA-23): the old shape ran `db.run` per id — one
+        // prepare + compile per digit-only segment on a legacy v4 index. `run_keeping` is
+        // the migration path's own answer (the counters backfill rides it).
+        self.db.run_keeping(
+            "UPDATE segments SET vec = NULL, modality = 'none' WHERE id = ?",
+            |bind| {
+                for id in &digits {
+                    bind(vec![Sql::Int(*id)])?;
+                }
+                Ok(())
+            },
+        )?;
         self.db.execute(&format!(
             "UPDATE files SET detail = 'read to page 30', info = json_set(info, '$.read_to', '30', '$.read_end', CAST(MIN(CAST(json_extract(info, '$.pages') AS INTEGER), {MAX_PAGES}) AS TEXT)) WHERE kind = 'pdf' AND state = 'partial' AND info IS NOT NULL;
 UPDATE files SET state = 'partial', detail = 'read to chunk 40', info = json_set(info, '$.read_to', '40', '$.read_end', CAST(MIN(MAX(41, (CAST(json_extract(info, '$.chars') AS INTEGER) + 1599) / 1600), {MAX_CHUNKS}) AS TEXT)) WHERE kind = 'doc' AND state = 'done' AND json_extract(info, '$.chunks') = '40';
