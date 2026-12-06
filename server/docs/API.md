@@ -533,6 +533,14 @@ Retry it. A `500` means a server bug — report it, and it ships with a test.
   a container the server binds `0.0.0.0` inside and the `127.0.0.1:8787:8787` publish line is what
   enforces localhost). LAN exposure needs authentication first — do not publish the port on a
   routable interface unauthenticated.
+* **Generated-key mode is a trusted-client setup** (#27, 2026-12-06): with no environment
+  secret the server mints its keys and `GET /api/v1/tokens` answers them to any caller that can
+  reach the endpoint — on the loopback default that caller is the operator's own browser, but
+  the endpoint cannot tell browsers apart. The mode is built for frictionless single-user local
+  setup and does **not** promise isolation between clients sharing the endpoint. A shared
+  Docker/LAN deployment configures **environment secrets** (the table below): there the
+  anonymous listing is refused (admin scope only), every call needs a key, and each application
+  gets its own credential.
 * **Host and Origin validation is opt-in**: `DIGUP_SERVER_ALLOWED_HOSTS` names the URL hosts
   this deployment serves. Unset (the default) validates nothing, so loopback behavior never
   changes. When set: a request whose `Host` is not listed gets `400`, and a browser's
@@ -575,6 +583,13 @@ behavior. The deployment turns it on with environment variables
   named warning in the log — a silently-dropped token is an outage nobody asked for. The admin
   token covers the read scope too (an admin client searches like a read client); its log line
   says `admin (read scope)` when it presents on the read side.
+* **Read scope is server-wide; app scope is per-target** (#27). A plain read token —
+  `DIGUP_SERVER_TOKEN` or any named entry — reads every target the server supervises; reads are
+  the open side of the split. Per-application **isolation** is the target-bound form: an
+  `app:<name>:<secret>` token answers its own target only (its own status, search, previews,
+  crawl) and is refused (`403`) on every other target. Confining each application to its own
+  index takes an `app:` token per application — handing every application the same plain read
+  key gives attribution, not isolation (see "Named indexes").
 * `GET /api/v1/health`, `/api/v1/docs` and `/api/v1/openapi.json` are deliberately unguarded:
   the container's `HEALTHCHECK` calls `/health` with no credential (a guarded health endpoint
   would mark a live container unhealthy), and the API's own documentation page is documentation,
@@ -672,7 +687,11 @@ panel runs the admin-scope controls (`index`, `estimate`, `tokens` rotate) with 
 value, stored in `localStorage` exactly as rotation already stores its new key; a stored key the
 server no longer recognizes is replaced by the value shown now (the panel self-heals after a
 rotate or re-mint). Nothing is typed, pasted, or prompted, and the main page's key-free reads
-are unaffected.
+are unaffected. The mode is a **trusted-client setup** (#27): the key-free surface assumes the
+caller is the operator's own browser — the loopback default is what keeps strangers off the
+row — and it does not promise isolation between clients sharing the endpoint; a shared
+deployment types its secrets in the environment instead (the Security section's rule: LAN
+exposure needs authentication first).
 Minting fires only when targets exist; a standalone, token-less deployment keeps running
 unguarded and unchanged. **The minted shape keeps the main index's READS open** (2026-11-08
 user brief — "the standalone app just uses the directory set in the environment"): a key-less
