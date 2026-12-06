@@ -37,9 +37,8 @@ fn hex_window_at(rtf: &str, at: usize) -> Option<(u8, usize)> {
     let mut it = rtf[at..].chars();
     let c1 = it.next()?;
     let c2 = it.next()?;
-    if it.next().is_none() {
-        return None; // the gate: a window needs its two characters AND the tail
-    }
+    // The gate: a window needs its two characters AND the tail — one more char past it.
+    it.next()?;
     let byte = hex_pair(c1, c2)?;
     Some((byte, c1.len_utf8() + c2.len_utf8()))
 }
