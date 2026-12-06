@@ -15,13 +15,6 @@
 /// needs its two characters (Swift's `i + 2 < count` gate); the CALLER moves
 /// the reader - two on success (Swift's `i += 3`), one on refusal (the window
 /// stays literal text).
-fn hex_window(chars: &[char], at: usize) -> Option<u8> {
-    if at + 2 >= chars.len() {
-        return None;
-    }
-    hex_pair(chars[at], chars[at + 1])
-}
-
 /// The two window characters parsed (the `hex_window` core, PA-21's str walk shares it).
 fn hex_pair(a: char, b: char) -> Option<u8> {
     let hex: String = [a, b].iter().collect();
@@ -325,7 +318,31 @@ fn windows1252(byte: u8) -> char {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex_window, text};
+    use super::text;
+
+    /// The engine walks Unicode SCALARS (`rtf.unicodeScalars`), which in Rust is plain `char`.
+    /// The `\'hh` window: Swift's `UInt8(two chars, radix: 16)` over exactly the
+    /// TWO characters the reader slices (`chars[(i + 1)...(i + 2)]`). Measured
+    /// exhaustively on swift-corelibs 6.4 (2026-11-15): a Swift oracle over all
+    /// 1,089 windows of the window alphabet (hex, space, '+', '-', '_', tab, NBSP,
+    /// 'x', 'z', quote, 'g' - `f7all.swift`) against `u8::from_str_radix`
+    /// (`f7all.rs`): 1,088 of 1,089 windows agree - signs ("+4"->4, "+41"->65),
+    /// spaces (" 4"), underscores ("4_", "_4", "1_", "+_"), '-', quote, NBSP, "0x"
+    /// all behave identically. The one divergence is spelled out: Swift accepts
+    /// "-0" (a negative zero fits UInt8) where from_str_radix refuses. A window
+    /// needs its two characters (Swift's `i + 2 < count` gate); the CALLER moves
+    /// the reader - two on success (Swift's `i += 3`), one on refusal (the window
+    /// stays literal text).
+    ///
+    /// The staged-array shape the product code dropped in PA-21 — kept here as the
+    /// measured gate's own helper; `hex_window_at` carries the same rules over the
+    /// cursor walk.
+    fn hex_window(chars: &[char], at: usize) -> Option<u8> {
+        if at + 2 >= chars.len() {
+            return None;
+        }
+        super::hex_pair(chars[at], chars[at + 1])
+    }
 
     fn esc(w: &str) -> Option<u8> {
         let mut chars: Vec<char> = w.chars().collect();

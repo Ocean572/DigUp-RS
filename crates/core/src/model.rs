@@ -246,6 +246,18 @@ pub struct FileRecord {
     pub detail: Option<String>,
 }
 
+/// An unfinished long file with what `finish_long_files` needs about it (PA-20): the record,
+/// the file's learned `info`, and the last stored page/chunk place. The `info` and `last`
+/// ride in `unfinished()`'s rows — the caller's per-file `info_of`/`last_place` round-trips
+/// are gone; both answers carry their own queries' laws (the info parse empties on one
+/// non-string value, the place is `MAX(loc)` over the file's page/chunk rows).
+#[derive(Debug, Clone)]
+pub struct UnfinishedFile {
+    pub record: FileRecord,
+    pub info: std::collections::HashMap<String, String>,
+    pub last: Option<i64>,
+}
+
 /// Bytewise less-than, the order SQLite keeps TEXT in (BINARY) (IndexStore.swift:116).
 pub fn byte_less(a: &str, b: &str) -> bool {
     let x = a.as_bytes();
