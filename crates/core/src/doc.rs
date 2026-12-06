@@ -50,13 +50,19 @@ pub fn read_text(path: &std::path::Path) -> Result<String, ExtractError> {
     } else {
         // #169: strict UTF-8 wins; a legacy family the bytes decode CLEANLY in wins next;
         // the pinned Latin-1 stays the answer when the sniff declines (Foundation parity,
-        // `tests/doc.rs` pins every row of it).
-        return Ok(match String::from_utf8(bytes.clone()) {
+        // `tests/doc.rs` pins every row of it). The consume form (PA-03): the old
+        // `bytes.clone()` paid a whole-file copy per text read just to keep the bytes for the
+        // error path — `from_utf8` hands them back on failure, so nothing is copied and the
+        // decode order is untouched.
+        return Ok(match String::from_utf8(bytes) {
             Ok(text) => text,
-            Err(_) => match crate::charset::sniff(&bytes) {
-                Some(sniffed) => sniffed.text,
-                None => crate::charset::latin1(&bytes),
-            },
+            Err(error) => {
+                let bytes = error.into_bytes();
+                match crate::charset::sniff(&bytes) {
+                    Some(sniffed) => sniffed.text,
+                    None => crate::charset::latin1(&bytes),
+                }
+            }
         });
     };
     // A BOM whose body does not decode falls back the way `readText` does: Latin-1 over the
