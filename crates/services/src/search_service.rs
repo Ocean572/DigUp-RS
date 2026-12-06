@@ -1162,17 +1162,34 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
             Ok(serde_json::json!({"text": text}))
         }
         "reload" => {
-            let had_vectors = state.searcher.vectors_loaded;
-            state.searcher = Searcher::new(state.store, had_vectors).map_err(|e| e.to_string())?;
+            // Issue #33: reload IN PLACE. `Searcher::new` builds the new vector
+            // matrix before this assignment drops the old searcher, so a warm
+            // reload peaks at TWO matrices (the issue's table: 2.86 GiB at 1M
+            // vectors). `Searcher::reload` releases the old matrix first
+            // (`release_vectors`; its `memmap2::MmapMut` drop is `munmap`, so
+            // the pages go back to the system at once) and only then loads the
+            // new one — same data, same reply bytes, peak is ONE matrix. The
+            // cold path is `reload_files` (files + meta, no matrix), exactly
+            // what `Searcher::new(_, false)` did, so cold stays cold.
+            if state.searcher.vectors_loaded {
+                state.searcher.reload().map_err(|e| e.to_string())?;
+            } else {
+                state.searcher.reload_files().map_err(|e| e.to_string())?;
+            }
             match state.code_store {
                 Some(code_store) => {
-                    let had = state
-                        .code_searcher
-                        .as_ref()
-                        .map(|s| s.vectors_loaded)
-                        .unwrap_or(false);
-                    state.code_searcher =
-                        Some(Searcher::new(code_store, had).map_err(|e| e.to_string())?);
+                    if state.code_searcher.is_none() {
+                        // The store outlives every searcher built from it; with
+                        // no searcher yet, a cold one is the only shape to make.
+                        state.code_searcher =
+                            Some(Searcher::new(code_store, false).map_err(|e| e.to_string())?);
+                    } else if let Some(code_searcher) = state.code_searcher.as_mut() {
+                        if code_searcher.vectors_loaded {
+                            code_searcher.reload().map_err(|e| e.to_string())?;
+                        } else {
+                            code_searcher.reload_files().map_err(|e| e.to_string())?;
+                        }
+                    }
                 }
                 None => open_code(state)?,
             }
@@ -1840,5 +1857,152 @@ mod tests {
         let wall = handle(&mut state, "search", &request(vec![("person", json!(1))]))
             .expect_err("no faces home, no People scope");
         assert!(wall.contains("needs --faces-dir"), "{wall}");
+    }
+
+    /// Issue #33: the `reload` verb must NOT build a second `Searcher` on top
+    /// of the live one — `state.searcher = Searcher::new(..)` constructs the
+    /// new vector matrix before the assignment drops the old searcher, so a
+    /// warm reload peaks at TWO matrices (the issue's table: 2.86 GiB at 1M
+    /// vectors). The verb now reloads IN PLACE: the cold path stays cold
+    /// (`reload_files` — files + meta, no matrix, `vectors_loaded` stays
+    /// false, exactly what `Searcher::new(_, false)` did), the warm path
+    /// releases the old matrix before loading the new one (`Searcher::reload`),
+    /// and the reply keeps its exact shape. The code index rides the same law.
+    #[test]
+    fn reload_reuses_the_searcher_in_place_and_reflects_the_new_rows() {
+        use super::{handle, Searcher, State};
+        use digup_core::{Candidate, FileKind, Modality, SegmentKind};
+        use serde_json::{json, Map};
+        use std::collections::{HashMap, HashSet};
+        use std::time::Instant;
+
+        let tmp = tempfile::tempdir().expect("a temp folder");
+        let index = tmp.path().join("index");
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&index).expect("the index folder");
+        std::fs::create_dir_all(&media).expect("the media folder");
+
+        let store: &'static IndexStore = Box::leak(Box::new(
+            IndexStore::open(&index, digup_core::MAIN_FILE).expect("an index"),
+        ));
+        let mut state = State {
+            directory: index.clone(),
+            store,
+            searcher: Searcher::new(store, false).expect("the searcher opens"),
+            code_store: None,
+            code_searcher: None,
+            roots: vec![media.to_string_lossy().into_owned()],
+            skipped: vec![],
+            types: HashSet::new(),
+            code_roots: vec![],
+            code_skipped: vec![],
+            encoder: None,
+            encoder_state: "stopped".to_string(),
+            media_encoder: None,
+            media_encoder_state: "stopped".to_string(),
+            vector_cache: HashMap::new(),
+            last_query: Instant::now(),
+            warned_about_source: false,
+            log: index.join("worker.log"),
+            faces_dir: None,
+            faces_consent: None,
+            face_reader: None,
+        };
+
+        // Index one file with a real fp16 vector row (the shape the engine's
+        // embedder writes), so the searcher has something to load.
+        let add_vector_file = |store: &IndexStore, name: &str, inode: u64| {
+            let path = media.join(name);
+            std::fs::write(&path, b"some words").expect("the file is on disk");
+            let file = store
+                .insert(&Candidate {
+                    path: path.to_string_lossy().into_owned(),
+                    kind: FileKind::Doc,
+                    size: 10,
+                    mtime: 1.0,
+                    inode,
+                    device: 3,
+                })
+                .expect("a file row");
+            store
+                .finish(file, "done", None, HashMap::new())
+                .expect("the row is done");
+            let mut vector = vec![0.0f32; digup_core::vectors::DIMENSION];
+            vector[0] = 1.0;
+            store
+                .add_segment(
+                    file,
+                    SegmentKind::Chunk,
+                    Modality::Text,
+                    None,
+                    None,
+                    Some("some words"),
+                    Some("some words"),
+                    Some(&vector),
+                )
+                .expect("the vector row");
+        };
+
+        // --- Cold main reload: an empty index, files + meta only, no matrix. ---
+        let reply = handle(&mut state, "reload", &Map::new()).expect("the cold reload");
+        assert_eq!(reply["ok"], json!(true));
+        assert_eq!(reply["vectors"], json!(0));
+        assert_eq!(reply["code_vectors"], json!(0));
+        assert!(
+            !state.searcher.vectors_loaded,
+            "the cold path loads no matrix — it is reload_files, not reload"
+        );
+
+        // --- Warm main reload: index a vector row, warm, add another, reload. ---
+        add_vector_file(store, "note.txt", 7);
+        state.searcher.reload().expect("the warm load");
+        assert!(state.searcher.vectors_loaded);
+        assert_eq!(state.searcher.vector_count(), 1);
+
+        add_vector_file(store, "note2.txt", 8);
+        let reply = handle(&mut state, "reload", &Map::new()).expect("the warm reload");
+        assert_eq!(reply["ok"], json!(true));
+        assert_eq!(
+            reply["vectors"],
+            json!(2),
+            "the in-place warm reload reflects the row added since the last load"
+        );
+        assert!(
+            state.searcher.vectors_loaded,
+            "the warm path keeps the vectors loaded"
+        );
+
+        // --- Code index: a code root makes reload open code.sqlite cold, then warm. ---
+        state.code_roots = vec![media.to_string_lossy().into_owned()];
+        let reply = handle(&mut state, "reload", &Map::new()).expect("the code-open reload");
+        assert_eq!(
+            reply["code_vectors"],
+            json!(0),
+            "a cold code searcher loads no vectors"
+        );
+        let code_store = state.code_store.expect("the code store opened");
+        assert!(
+            !state
+                .code_searcher
+                .as_ref()
+                .expect("the code searcher")
+                .vectors_loaded,
+            "the cold code path loads no matrix"
+        );
+
+        add_vector_file(code_store, "code_note.txt", 9);
+        state
+            .code_searcher
+            .as_mut()
+            .expect("the code searcher")
+            .reload()
+            .expect("the code warm load");
+        add_vector_file(code_store, "code_note2.txt", 10);
+        let reply = handle(&mut state, "reload", &Map::new()).expect("the code warm reload");
+        assert_eq!(
+            reply["code_vectors"],
+            json!(2),
+            "the code index reloads in place too"
+        );
     }
 }
