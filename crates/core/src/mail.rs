@@ -22,18 +22,22 @@ fn one(raw: &[u8], depth: usize) -> Option<String> {
     }
     let split = find(raw, b"\r\n\r\n").or_else(|| find(raw, b"\n\n"))?;
     let header = header_text(&raw[..split]);
+    // The header block normalizes ONCE per MIME block (PA-22): `header_field`'s CRLF
+    // normalization is two full copies of the block, and `one` asks seven fields of it —
+    // and recurses per multipart part, each paying the same per field.
+    let header = header.replace("\r\n", "\n").replace('\r', "\n");
     let body = &raw[split + if raw[split] == 0x0D { 4 } else { 2 }..];
     let mut lines: Vec<String> = Vec::new();
     for field in ["From", "To", "Cc", "Subject", "Date"] {
-        for value in header_field(field, &header) {
+        for value in header_field_in(field, &header) {
             lines.push(format!("{field}: {value}"));
         }
     }
-    let content = header_field("Content-Type", &header)
+    let content = header_field_in("Content-Type", &header)
         .first()
         .map(|value| value.to_lowercase())
         .unwrap_or_else(|| "text/plain".to_string());
-    let transfer = header_field("Content-Transfer-Encoding", &header)
+    let transfer = header_field_in("Content-Transfer-Encoding", &header)
         .first()
         .cloned()
         .unwrap_or_else(|| "7bit".to_string());
@@ -92,7 +96,13 @@ fn header_text(block: &[u8]) -> String {
 /// Values of a header field: continuation lines (the ones starting with a space) joined, RFC 2047
 /// encoded-words decoded — the shape mail has used since 1997.
 pub fn header_field(name: &str, header: &str) -> Vec<String> {
-    let normalized = header.replace("\r\n", "\n").replace('\r', "\n");
+    header_field_in(name, &header.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// `header_field` on an ALREADY-normalized header block (PA-22): a caller reading several
+/// fields of one block normalizes once and passes that — the normalization itself (two full
+/// copies of the block) was paid per field name before.
+fn header_field_in(name: &str, normalized: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut collecting = false;
