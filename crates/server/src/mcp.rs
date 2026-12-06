@@ -89,10 +89,9 @@ pub async fn mcp_post(
     // An app principal rides too: the gate enforces its own-target rule in the
     // handlers themselves. And `""` is the inert gate (no tokens named): there the
     // key-free REST admin routes are open, so the tools ride the same openness.
-    let allow_admin = ctx.principal == "admin"
-        || ctx.principal == "admin (read scope)"
-        || ctx.principal.is_empty()
-        || ctx.principal.starts_with("app:");
+    // `none` is NOT that — it is the guarded deployment's anonymous word (open
+    // reads, mutating walls keyed; issue #28), and the wall reads it as what it is.
+    let allow_admin = answers_admin_wall(&ctx.principal);
     match mcp::step(&req, Surface::Api, allow_admin, env!("CARGO_PKG_VERSION")) {
         Step::Reply(value) => {
             if value.is_null() {
@@ -124,6 +123,24 @@ fn answer(value: Value, status: StatusCode) -> Response {
         response.headers_mut().insert("mcp-session-id", header);
     }
     response
+}
+
+/// The mutating walls' one verdict on a principal — quoted by the tool gate's
+/// `allow_admin` and the people-scan wall alike, because REST answers BOTH with
+/// the same rule (the `admin_route && !is_admin` refusal): the admin keys, the
+/// inert gate (`""` — no tokens named, REST's admin routes open there, so the
+/// tools ride that openness), and app tokens (target-scoped by the gate itself
+/// before a tool call can carry them) answer; every read principal — the literal
+/// `read`, a named reader, an anonymous open read (`none`) — does not. Issue #28
+/// measured both halves of the old split: the empty principal read as admin in a
+/// guarded deployment (an anonymous tools/call queued a real index job while REST
+/// answered 401), and the scan wall refused the literal `read` alone while a named
+/// reader slipped past it to the consent guard.
+fn answers_admin_wall(principal: &str) -> bool {
+    principal == "admin"
+        || principal == "admin (read scope)"
+        || principal.is_empty()
+        || principal.starts_with("app:")
 }
 
 async fn execute(
@@ -309,10 +326,13 @@ async fn execute(
                     // middleware, which enforces it; tool calls skip the middleware
                     // (the gate admitted the principal for /mcp), so the front-end
                     // enforces the SAME principal rule — quoting the gate's sentence
-                    // in the relay's exact body shape, refusing only what the
-                    // middleware refuses (a read key; app tokens stay target-scoped
-                    // like the middleware leaves them, inert/admin pass).
-                    if ctx.principal == "read" {
+                    // in the relay's exact body shape. The wall is the gate's own
+                    // verdict on the principal (answers_admin_wall), never the
+                    // literal `read` alone: a named reader and an anonymous open
+                    // read answer 403 on REST's admin routes exactly like the read
+                    // key does (issue #28, measured), app tokens stay target-scoped
+                    // like the middleware leaves them, inert/admin pass.
+                    if !answers_admin_wall(&ctx.principal) {
                         return Ok(CallOutcome {
                             is_error: true,
                             value: json!({"detail": mcp::READ_SCOPE_WORDS}),
@@ -376,5 +396,31 @@ async fn relay(response: Response) -> CallOutcome {
     CallOutcome {
         is_error: parts.status.as_u16() >= 400,
         value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answers_admin_wall;
+
+    /// Issue #28's two walls read ONE verdict. The admin keys, the inert gate
+    /// (`""` — no tokens named, pinned by test_mcp's inert-openness test), and
+    /// app tokens (target-scoped by the gate before a tool call can carry them)
+    /// answer the mutating walls; every read principal does not — the literal
+    /// `read`, a named reader (the Nextcloud compose shape: the principal is the
+    /// token's NAME, which is why the old `== "read"` check let it slip past the
+    /// scan wall), and the guarded deployment's anonymous open read (`none`,
+    /// which is NOT the inert gate's empty string).
+    #[test]
+    fn the_admin_wall_names_its_principals_and_no_others() {
+        for principal in ["admin", "admin (read scope)", "", "app:nc"] {
+            assert!(answers_admin_wall(principal), "{principal} must answer");
+        }
+        for principal in ["none", "read", "nc-a", "photos"] {
+            assert!(
+                !answers_admin_wall(principal),
+                "{principal} must not answer"
+            );
+        }
     }
 }
