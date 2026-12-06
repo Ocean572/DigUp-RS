@@ -178,20 +178,24 @@ pub fn same_path(a: &str, b: &str, ignoring_case: bool) -> bool {
 
 /// Whether `path` is equal to or inside any of `targets` (case-insensitively on
 /// Windows, as `same_path`) (`matches`, #178/#189).
+///
+/// Borrowed compares (PA-12): the `under:` scope runs this per indexed file against the
+/// whole target list — the old shape cloned the path AND every target per file, millions
+/// of String allocations per scoped query. The case-sensitive arm (the searcher's shape:
+/// it lowers the targets once up front and passes `false`) allocates nothing; the
+/// case-insensitive arm still lowers per pair (no hot caller runs it that way today).
 pub fn matches(path: &str, targets: &[String], ignoring_case: bool) -> bool {
-    let path = if ignoring_case {
-        path.to_lowercase()
+    if ignoring_case {
+        let path = path.to_lowercase();
+        targets.iter().any(|target| {
+            let target = target.to_lowercase();
+            path == target || is_inside(&path, &target)
+        })
     } else {
-        path.to_string()
-    };
-    targets.iter().any(|target| {
-        let target = if ignoring_case {
-            target.to_lowercase()
-        } else {
-            target.clone()
-        };
-        path == target || is_inside(&path, &target)
-    })
+        targets
+            .iter()
+            .any(|target| path == target.as_str() || is_inside(path, target))
+    }
 }
 
 #[cfg(test)]
