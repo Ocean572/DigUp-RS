@@ -230,50 +230,80 @@ static ANY_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap(
 
 /// Splits text into ~`size`-character pieces (~450 tokens) that overlap a little, breaking at
 /// whitespace. Swift counts CHARACTERS, so the port walks grapheme clusters.
+///
+/// The walk only ever looks at the current `size`-grapheme window, so no whole-text grapheme
+/// array is built (issue #29): that array alone is 16 bytes per grapheme of the WHOLE document —
+/// ~262 MiB for a 16 MiB file — allocated before the output cap applies. The window moves forward
+/// only; the consumed front is dropped with `drain` (the audio-windows precedent — a head index
+/// would be the memory bug, not the fix). A one-grapheme lookahead past the window tells the last
+/// chunk from an interior one, so `end >= len` (the original's stop) becomes "the window is not
+/// interior". The full character count stays the caller's separate `grapheme_len` pass over the
+/// RAW text — it is NOT fused here, where the cleaned text would undercount.
 pub fn chunks(text: &str, size: i64, overlap: i64, limit: i64) -> Vec<String> {
     // A plain string, so Swift puts the real tab and no-break space in the class; the regex
     // crate spells them the same.
     let clean = CHUNK_SPACES.replace_all(text, " ");
     let clean = THREE_NEWLINES.replace_all(&clean, "\n\n");
     let clean = office::trim_ws(&clean);
-    let clusters: Vec<&str> =
-        unicode_segmentation::UnicodeSegmentation::graphemes(clean.as_str(), true).collect();
     let is_ws = |cluster: &str| cluster.chars().all(char::is_whitespace);
+    let mut graphemes =
+        unicode_segmentation::UnicodeSegmentation::graphemes(clean.as_str(), true).peekable();
 
     let mut out: Vec<String> = Vec::new();
-    let mut start = 0usize;
     let size = size as usize;
     let overlap = overlap as usize;
-    while start < clusters.len() && (out.len() as i64) < limit {
-        let mut end = (start + size).min(clusters.len());
-        if end < clusters.len() {
+    // `window` holds the graphemes of the current window; `window[0]` sits at absolute grapheme
+    // index `start`. `graphemes` is positioned just past `window`'s last grapheme, so the
+    // invariant is `window == clean's graphemes at [start, start + window.len())`.
+    let mut window: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    while (out.len() as i64) < limit {
+        // Fill the window up to `size` graphemes, or until the text runs out.
+        while window.len() < size {
+            match graphemes.next() {
+                Some(grapheme) => window.push(grapheme),
+                None => break,
+            }
+        }
+        // Interior (more text follows) exactly when the window is full AND a grapheme remains
+        // past it — the one-grapheme EOF lookahead. `window.len()` is then min(size, len - start),
+        // so `end = start + window.len()` is the window's absolute end and the buffer stays
+        // bounded at `size` graphemes.
+        let interior = window.len() == size && graphemes.peek().is_some();
+        let mut end = window.len();
+        if interior {
             // Break at the last whitespace, when that keeps more than half the window.
-            if let Some(space) = (start..end).rev().find(|at| is_ws(clusters[*at])) {
-                if space - start > size / 2 {
+            if let Some(space) = (0..end).rev().find(|at| is_ws(window[*at])) {
+                if space > size / 2 {
                     end = space;
                 }
             }
         }
-        let chunk = office::trim_ws(&clusters[start..end].concat());
+        let chunk = office::trim_ws(&window[..end].concat());
         if !chunk.is_empty() {
             out.push(chunk);
         }
-        if end >= clusters.len() {
+        if !interior {
+            // The window reached the end of the text: this was the last chunk.
             break;
         }
-        let mut next = if end >= overlap + start {
-            end - overlap
+        let end_abs = start + end;
+        let mut next = if end_abs >= overlap + start {
+            end_abs - overlap
         } else {
-            end
+            end_abs
         };
         if next <= start {
-            next = end;
+            next = end_abs;
         }
         // Start the next chunk on a word boundary.
-        while next < end && !is_ws(clusters[next]) {
+        while next < end_abs && !is_ws(window[next - start]) {
             next += 1;
         }
-        start = if next < end { next } else { end };
+        let next_start = if next < end_abs { next } else { end_abs };
+        // Drop the consumed front; the carry stays and the refill above extends it.
+        window.drain(..(next_start - start)).for_each(drop);
+        start = next_start;
     }
     out
 }

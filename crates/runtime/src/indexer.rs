@@ -14,8 +14,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 
@@ -149,8 +149,10 @@ enum Payload {
         title: Option<String>,
     },
     /// `read`: the chunks in it (from 0) of the document's `total` (counted up to maxChunks+1).
+    /// `chunks` is the WHOLE cut, shared with the run's single-entry chunk cache (issue #29,
+    /// Point B); each step reads its `read` slice of it.
     Doc {
-        chunks: Vec<String>,
+        chunks: Arc<Vec<String>>,
         read: std::ops::Range<usize>,
         total: usize,
         characters: usize,
@@ -169,6 +171,23 @@ enum Payload {
         created: Option<i64>,
     },
     Code(code::File),
+}
+
+/// The single-entry doc-chunk cache (issue #29, Point B): the preparation a long document's
+/// first step did, reused by its continuation steps instead of re-reading and re-chunking the
+/// whole file per step. Keyed on the file id plus a fresh stat fingerprint — size, mtime,
+/// inode, device, the very fields the store's change detection rides (`requeue_as`,
+/// index_store.rs:1484, fed by `crawler::file_info`): identical stat metadata (same
+/// size+mtime+inode+device) shares the engine's standard sync fingerprint semantics — the sync
+/// treats such a file as unchanged, and so does this slot. A stat error answers no hit and no
+/// store: the read below fails the way it always did.
+type DocCache = Arc<Mutex<Option<DocCacheEntry>>>;
+
+struct DocCacheEntry {
+    id: i64,
+    fingerprint: (i64, f64, u64, u64),
+    chunks: Arc<Vec<String>>,
+    characters: usize,
 }
 
 /// The Calendar filter's keys (`docs/implementation/METADATA.md` §1): the capture epoch the chain
@@ -953,8 +972,13 @@ impl Indexer {
         committed: Committed<'_>,
         skip: Skip<'_>,
     ) -> Result<()> {
+        // One preparation slot for the whole run: a long document's continuation steps reuse
+        // their first step's chunks instead of re-extracting per step (issue #29, Point B).
+        // In-memory only — a stop or restart clears it, and the next pass refills from the
+        // store's cursors without touching scratch or persistence.
+        let doc_cache: DocCache = Arc::new(Mutex::new(None));
         let mut ahead: Option<JoinHandle<Prepared>> = None;
-        let outcome = self.process_loop(jobs, should_stop, committed, skip, &mut ahead);
+        let outcome = self.process_loop(jobs, should_stop, committed, skip, &mut ahead, &doc_cache);
         // A job prepared for a run that stopped early: throw its files away (the Swift `defer`
         // joins the preparation, then removes the folder), and merge what this run measured.
         if let Some(handle) = ahead.take() {
@@ -978,6 +1002,7 @@ impl Indexer {
         committed: Committed<'_>,
         skip: Skip<'_>,
         ahead: &mut Option<JoinHandle<Prepared>>,
+        doc_cache: &DocCache,
     ) -> Result<()> {
         for (index, job) in jobs.iter().enumerate() {
             if should_stop() {
@@ -986,7 +1011,7 @@ impl Indexer {
             let started = Instant::now();
             let prepared = match ahead.take() {
                 Some(handle) => handle.join().expect("the preparation thread"),
-                None => self.prepare(job),
+                None => self.prepare(job, doc_cache),
             };
             self.jobs_prepared += 1;
             let next = jobs.get(index + 1);
@@ -994,7 +1019,10 @@ impl Indexer {
                 let options = self.options.clone();
                 let folder = self.scratch.join(format!("batch-{}", self.jobs_prepared));
                 let job = job.clone();
-                std::thread::spawn(move || Self::prepare_static(&job, &options, &folder))
+                let doc_cache = Arc::clone(doc_cache);
+                std::thread::spawn(move || {
+                    Self::prepare_static(&job, &options, &folder, &doc_cache)
+                })
             });
             if skip(job) {
                 let _ = std::fs::remove_dir_all(&prepared.folder);
@@ -1031,10 +1059,15 @@ impl Indexer {
                 );
             }
             Payload::Pdf { pages, .. } => self.measured.add("pdfPage", pages.len() as f64, seconds),
-            Payload::Doc { chunks, .. } => {
+            Payload::Doc { chunks, read, .. } => {
                 // Chunks with a vector: a data dump's go to keyword search only and take next
-                // to nothing, which isn't what a chunk of prose costs.
-                let worded = chunks.iter().filter(|chunk| has_prose(chunk)).count();
+                // to nothing, which isn't what a chunk of prose costs. The payload carries the
+                // WHOLE cached vector (issue #29, Point B) — the step's slice is what this step
+                // read, and that is what the cost counts.
+                let worded = chunks[read.clone()]
+                    .iter()
+                    .filter(|chunk| has_prose(chunk))
+                    .count();
                 if worded > 0 {
                     self.measured.add("docChunk", worded as f64, seconds);
                 }
@@ -1052,14 +1085,21 @@ impl Indexer {
 
     /// The scheduled preparation: the same work on the preparation queue, naming the scratch
     /// folder after the batch count.
-    fn prepare(&self, job: &Job) -> Prepared {
+    fn prepare(&self, job: &Job, doc_cache: &DocCache) -> Prepared {
         let folder = self.scratch.join(format!("batch-{}", self.jobs_prepared));
-        Self::prepare_static(job, &self.options, &folder)
+        Self::prepare_static(job, &self.options, &folder, doc_cache)
     }
 
     /// A job read from disk and decoded, ready for the model. Its scratch files live in
-    /// `folder`. Files that fail to read settle as outcomes, not as panics.
-    fn prepare_static(job: &Job, options: &IndexOptions, folder: &Path) -> Prepared {
+    /// `folder`. Files that fail to read settle as outcomes, not as panics. `doc_cache` is
+    /// the run's single-entry chunk slot (issue #29, Point B): a long document's continuation
+    /// steps reuse the first step's chunks instead of re-extracting per step.
+    fn prepare_static(
+        job: &Job,
+        options: &IndexOptions,
+        folder: &Path,
+        doc_cache: &DocCache,
+    ) -> Prepared {
         let batch = job.files.clone();
         let mut prepared = Prepared {
             batch,
@@ -1206,22 +1246,57 @@ impl Indexer {
             }
             FileKind::Doc => (|| -> std::result::Result<(), ExtractError> {
                 // The chunks are cut the same way every time, so a later step goes on where
-                // the last one stopped.
-                let text = doc::text_of(&url)?;
-                let chunks = doc::chunks(&text, 1800, 200, options.max_chunks + 1);
+                // the last one stopped. A continuation step of the SAME unchanged file reuses
+                // the first step's preparation (issue #29, Point B): stat fresh, key on
+                // (id, size, mtime, inode, device) — the store's own change fingerprint
+                // (`requeue_as`), fed by the same `crawler::file_info` — and on a hit skip the
+                // read, the chunking, and the character count. The slot is single-entry: the
+                // next file's step overwrites it (one file's steps are contiguous in a run).
+                // Identical stat metadata shares the engine's standard sync fingerprint
+                // semantics: the sync treats such a file as unchanged, and so does this slot.
+                // A stat error answers no hit and no store: the read below fails the way it
+                // always did.
+                let file = &prepared.batch[0];
+                let fingerprint = digup_core::crawler::file_info(&file.path)
+                    .map(|info| (info.size, info.mtime, info.inode, info.device));
+                let cached = fingerprint.and_then(|fp| {
+                    let slot = doc_cache.lock().expect("the doc chunk cache");
+                    slot.as_ref()
+                        .filter(|entry| entry.id == file.id && entry.fingerprint == fp)
+                        .map(|entry| (Arc::clone(&entry.chunks), entry.characters))
+                });
+                let (chunks, characters) = match cached {
+                    Some(hit) => hit,
+                    None => {
+                        let text = doc::text_of(&url)?;
+                        let chunks =
+                            Arc::new(doc::chunks(&text, 1800, 200, options.max_chunks + 1));
+                        let characters = digup_core::xmlscan::grapheme_len(&text);
+                        if let Some(fp) = fingerprint {
+                            *doc_cache.lock().expect("the doc chunk cache") = Some(DocCacheEntry {
+                                id: file.id,
+                                fingerprint: fp,
+                                chunks: Arc::clone(&chunks),
+                                characters,
+                            });
+                        }
+                        (chunks, characters)
+                    }
+                };
                 let wanted = prepared
                     .step
                     .clone()
                     .unwrap_or(0..options.doc_step as usize);
                 let read = clamped(wanted, chunks.len().min(options.max_chunks as usize));
+                let total = chunks.len();
                 prepared.payload = Payload::Doc {
-                    chunks: chunks[read.clone()].to_vec(),
+                    chunks,
                     read,
-                    total: chunks.len(),
+                    total,
                     // Swift's `text.count` (Indexer.swift:446) counts grapheme clusters, and
                     // the number lands in `files.info` as "chars": a Devanagari / Tamil /
                     // Thai text file indexes half the characters the engine says it has.
-                    characters: digup_core::xmlscan::grapheme_len(&text),
+                    characters,
                 };
                 Ok(())
             })(),
@@ -1336,7 +1411,14 @@ impl Indexer {
                 total,
                 characters,
             } => self
-                .doc(&batch[0], chunks, read.clone(), *total, *characters, later)
+                .doc(
+                    &batch[0],
+                    &chunks[read.clone()],
+                    read.clone(),
+                    *total,
+                    *characters,
+                    later,
+                )
                 .map(|result| results[0] = result),
             Payload::Audio {
                 pieces,
@@ -2070,9 +2152,10 @@ impl Drop for Indexer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Job, Payload};
+    use super::{DocCache, Job, Payload};
     use digup_core::options::IndexOptions;
     use digup_core::{FileKind, FileRecord};
+    use std::sync::{Arc, Mutex};
 
     fn record(path: &str, kind: FileKind) -> FileRecord {
         FileRecord {
@@ -2108,8 +2191,12 @@ mod tests {
             files: vec![record(&file.to_string_lossy(), FileKind::Doc)],
             step: None,
         };
-        let prepared =
-            super::Indexer::prepare_static(&job, &IndexOptions::default(), &dir.join("batch-0"));
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &IndexOptions::default(),
+            &dir.join("batch-0"),
+            &Arc::new(Mutex::new(None)),
+        );
         // The file is 40 base+matra pairs and a newline: 41 characters, 81 scalars.
         match prepared.payload {
             Payload::Doc { characters, .. } => assert_eq!(
@@ -2164,5 +2251,195 @@ mod tests {
         std::fs::set_permissions(work.join("sealed"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    /// Issue #29, Point B: a stepped document's preparation happens once. The first step
+    /// extracts and fills the single-entry slot; the continuation steps hit it and slice the
+    /// SAME cached vector (no re-read, no re-chunk, no re-count), and the vector a cached step
+    /// serves is byte-identical to a fresh extraction's.
+    #[test]
+    fn a_documents_continuation_steps_reuse_the_first_steps_chunks() {
+        let dir = std::env::temp_dir().join(format!("digup-indexer-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch folder");
+        let file = dir.join("long.txt");
+        // Prose past two steps at doc_step 5 (chunks cut at the engine's 1800/200).
+        std::fs::write(
+            &file,
+            "the quick brown fox jumps over the lazy dog and keeps running through fields \
+             of tall golden wheat while the sun sinks low. "
+                .repeat(600),
+        )
+        .expect("the doc");
+        let options = IndexOptions {
+            doc_step: 5,
+            ..Default::default()
+        };
+        let record = record(&file.to_string_lossy(), FileKind::Doc);
+        let cache: DocCache = Arc::new(Mutex::new(None));
+
+        // Step 1 (0..5): a miss — the extract fills the slot.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(0..5),
+        };
+        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-1"), &cache);
+        let (first, first_chars, full_total) = match &prepared.payload {
+            Payload::Doc {
+                chunks,
+                read,
+                total,
+                characters,
+            } => {
+                assert_eq!(*read, 0..5);
+                assert!(*total > 10, "the doc must span more than one step");
+                (Arc::clone(chunks), *characters, *total)
+            }
+            _ => panic!("a doc job prepares a doc payload"),
+        };
+        assert!(
+            cache.lock().expect("the slot").is_some(),
+            "the first step fills the slot"
+        );
+
+        // Step 2 (5..10): a hit — the SAME vector, not a re-extract.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(5..10),
+        };
+        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-2"), &cache);
+        match &prepared.payload {
+            Payload::Doc {
+                chunks,
+                read,
+                total,
+                characters,
+            } => {
+                assert_eq!(*read, 5..10);
+                assert!(
+                    Arc::ptr_eq(chunks, &first),
+                    "a continuation step reuses the cached vector"
+                );
+                assert_eq!(*total, full_total);
+                assert_eq!(*characters, first_chars);
+                // Parity: the cached vector is exactly what a fresh extraction cuts.
+                let text = digup_core::doc::text_of(&file).expect("the doc reads");
+                let fresh = digup_core::doc::chunks(&text, 1800, 200, options.max_chunks + 1);
+                assert_eq!(&chunks[..], &fresh[..]);
+            }
+            _ => panic!("a doc job prepares a doc payload"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #29, Point B: the slot keys on a FRESH stat. A file that changed between steps
+    /// (content, size, mtime) misses and re-extracts — a continuation never serves the changed
+    /// file's old chunks, and the slot takes the new entry.
+    #[test]
+    fn a_changed_file_invalidates_the_cached_chunks() {
+        let dir =
+            std::env::temp_dir().join(format!("digup-indexer-cache-change-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch folder");
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"first version of the note\n").expect("the doc");
+        let options = IndexOptions {
+            doc_step: 2,
+            ..Default::default()
+        };
+        let record = record(&file.to_string_lossy(), FileKind::Doc);
+        let cache: DocCache = Arc::new(Mutex::new(None));
+
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(0..2),
+        };
+        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-1"), &cache);
+        let old = match &prepared.payload {
+            Payload::Doc { chunks, .. } => Arc::clone(chunks),
+            _ => panic!("a doc job prepares a doc payload"),
+        };
+        assert_eq!(old[0], "first version of the note");
+
+        // The file changes: different content AND size (the mtime follows the write).
+        std::fs::write(&file, b"a second version with different length\n").expect("the doc");
+
+        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-2"), &cache);
+        let new = match &prepared.payload {
+            Payload::Doc { chunks, read, .. } => {
+                // One chunk: the step's range clamps onto the chunk count.
+                assert_eq!(*read, 0..1);
+                assert!(
+                    !Arc::ptr_eq(chunks, &old),
+                    "a changed file misses the slot and re-extracts"
+                );
+                assert_eq!(chunks[0], "a second version with different length");
+                Arc::clone(chunks)
+            }
+            _ => panic!("a doc job prepares a doc payload"),
+        };
+
+        // The slot now carries the NEW entry: a further step hits it.
+        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-3"), &cache);
+        match &prepared.payload {
+            Payload::Doc { chunks, .. } => {
+                assert!(Arc::ptr_eq(chunks, &new), "the slot holds the new entry");
+            }
+            _ => panic!("a doc job prepares a doc payload"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #29, Point B: a file deleted mid-sequence answers no hit — the fresh stat fails,
+    /// the slot is neither read nor written, and the read below fails the way it always did
+    /// (the failed outcome, which commit turns into stop_reading). Stale cached chunks are
+    /// never served.
+    #[test]
+    fn a_deleted_file_falls_through_to_the_read_error_not_the_cache() {
+        let dir =
+            std::env::temp_dir().join(format!("digup-indexer-cache-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch folder");
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"the note that will go away\n").expect("the doc");
+        let record = record(&file.to_string_lossy(), FileKind::Doc);
+        let cache: DocCache = Arc::new(Mutex::new(None));
+
+        // Step 1: a miss; the slot fills with the file's chunks.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(0..5),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &IndexOptions::default(),
+            &dir.join("batch-1"),
+            &cache,
+        );
+        assert!(matches!(prepared.payload, Payload::Doc { .. }));
+
+        // The file goes away mid-sequence.
+        std::fs::remove_file(&file).expect("the delete");
+
+        // Step 2: no stat → no hit, no store → the read fails as it always did.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(5..10),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &IndexOptions::default(),
+            &dir.join("batch-2"),
+            &cache,
+        );
+        assert!(
+            matches!(prepared.payload, Payload::Nothing),
+            "a deleted file serves no cached chunks"
+        );
+        match prepared.outcomes.get(&0) {
+            Some(outcome) => assert_eq!(outcome.state, "failed"),
+            None => panic!("the deleted file settles as a failed outcome"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
