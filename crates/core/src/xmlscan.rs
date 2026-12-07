@@ -3,6 +3,8 @@
 //! the names ("a:t"). It runs on BYTES exactly where the Swift one does, so the port reads the
 //! same tag boundaries from the same bytes.
 
+use std::borrow::Cow;
+
 /// Swift's `UInt32(text, radix:)` parse, the form the entity decoding uses: an optional leading
 /// `+`, digits of that radix, `_` separators between digits (Swift accepts them; Rust's
 /// `from_str_radix` does not), nothing else, and it must fit a u32.
@@ -45,16 +47,19 @@ fn scalar_text(value: u32) -> Option<String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
+pub enum Event<'a> {
     /// A start tag, its attributes as a byte range to read with `attribute`, and whether it
-    /// closes itself (`<a/>`).
+    /// closes itself (`<a/>`). The name BORROWS the scanned bytes when they are valid UTF-8 —
+    /// the common case (tag names are ASCII) — and owns the lossy decode only when they are
+    /// not (`String(decoding: as: UTF8.self)`'s U+FFFD replacement, the same string the old
+    /// owned shape built; PA-07 removes the per-tag allocation, not the decode).
     Open {
-        name: String,
+        name: Cow<'a, str>,
         attributes: (usize, usize),
         empty: bool,
     },
     Close {
-        name: String,
+        name: Cow<'a, str>,
     },
     /// Text between tags, read with `string`; `raw` for CDATA, whose `&` is a plain `&`.
     Text {
@@ -63,20 +68,22 @@ pub enum Event {
     },
 }
 
-pub struct XMLScanner {
-    bytes: Vec<u8>,
+/// Borrows the part's bytes (PA-07): the old shape owned a `Vec<u8>`, so every call site
+/// cloned the part (`xml.to_vec()`) — each XML part held twice while it scanned.
+pub struct XMLScanner<'a> {
+    bytes: &'a [u8],
     position: usize,
 }
 
-impl XMLScanner {
-    pub fn new(bytes: Vec<u8>) -> Self {
+impl<'a> XMLScanner<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, position: 0 }
     }
 
     /// The next event, mirroring Swift's `scan.next()` — deliberately a method, not
     /// `Iterator::next` (an XML stream is not an iterator of owned values).
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<Event> {
+    pub fn next(&mut self) -> Option<Event<'a>> {
         while self.position < self.bytes.len() {
             let start = self.position;
             if self.bytes[start] != b'<' {
@@ -134,7 +141,7 @@ impl XMLScanner {
             {
                 name_end += 1;
             }
-            let name = lossy_utf8(&self.bytes[name_start..name_end]);
+            let name = tag_name(&self.bytes[name_start..name_end]);
             if closing {
                 return Some(Event::Close { name });
             }
@@ -270,4 +277,15 @@ pub fn grapheme_len(text: &str) -> usize {
 /// `String(decoding: bytes, as: UTF8.self)` — lossy UTF-8: invalid sequences become U+FFFD.
 pub fn lossy_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A tag's name (PA-07): borrowed when the bytes are valid UTF-8 — the common case, tag names
+/// are ASCII — and the lossy decode owned only when they are not. The string is the SAME one
+/// `lossy_utf8` built (from_utf8's Ok text IS the lossy decode's output for valid bytes), so
+/// the names callers compare are unchanged; only the per-tag allocation is gone.
+fn tag_name(bytes: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(lossy_utf8(bytes)),
+    }
 }
