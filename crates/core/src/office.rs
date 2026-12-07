@@ -58,7 +58,8 @@ fn workbook(zip: &ZipArchive, out: &mut Output) -> Result<(), ExtractError> {
             shared = shared_strings(&xml);
         }
     }
-    let mut scan = XMLScanner::new(zip.required(&book)?);
+    let book_xml = zip.required(&book)?;
+    let mut scan = XMLScanner::new(&book_xml);
     let mut sheets: Vec<(String, String)> = Vec::new();
     while let Some(event) = scan.next() {
         if let Event::Open {
@@ -96,7 +97,7 @@ fn workbook(zip: &ZipArchive, out: &mut Output) -> Result<(), ExtractError> {
 /// The table of strings cells point at: the text of each `<si>`, its runs joined, phonetic
 /// readings left out.
 fn shared_strings(xml: &[u8]) -> Vec<String> {
-    let mut scan = XMLScanner::new(xml.to_vec());
+    let mut scan = XMLScanner::new(xml);
     let mut strings: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut in_text = false;
@@ -104,7 +105,7 @@ fn shared_strings(xml: &[u8]) -> Vec<String> {
     while let Some(event) = scan.next() {
         match event {
             Event::Open { name, empty, .. } => {
-                match local(&name).as_str() {
+                match local(&name) {
                     "si" => current = String::new(),
                     "t" => in_text = !empty,
                     "rPh" if !empty => phonetic += 1,
@@ -114,7 +115,7 @@ fn shared_strings(xml: &[u8]) -> Vec<String> {
                     strings.push(String::new());
                 }
             }
-            Event::Close { name } => match local(&name).as_str() {
+            Event::Close { name } => match local(&name) {
                 "si" => strings.append(&mut vec![std::mem::take(&mut current)]),
                 "t" => in_text = false,
                 "rPh" => phonetic -= 1,
@@ -131,7 +132,7 @@ fn shared_strings(xml: &[u8]) -> Vec<String> {
 }
 
 fn worksheet(xml: &[u8], shared: &[String], out: &mut Output) {
-    let mut scan = XMLScanner::new(xml.to_vec());
+    let mut scan = XMLScanner::new(xml);
     let mut row: Vec<String> = Vec::new();
     let mut kind = "n".to_string();
     let mut value = String::new();
@@ -146,7 +147,7 @@ fn worksheet(xml: &[u8], shared: &[String], out: &mut Output) {
                 name,
                 attributes,
                 empty,
-            } => match local(&name).as_str() {
+            } => match local(&name) {
                 "row" => row.clear(),
                 "c" => {
                     kind = scan
@@ -160,7 +161,7 @@ fn worksheet(xml: &[u8], shared: &[String], out: &mut Output) {
                 "rPh" if !empty => phonetic += 1,
                 _ => {}
             },
-            Event::Close { name } => match local(&name).as_str() {
+            Event::Close { name } => match local(&name) {
                 "row" => {
                     if !row.is_empty() {
                         out.line(&row.join("\t"));
@@ -203,7 +204,8 @@ fn worksheet(xml: &[u8], shared: &[String], out: &mut Output) {
 fn presentation(zip: &ZipArchive, out: &mut Output) -> Result<(), ExtractError> {
     let deck = main_part(zip, "ppt/presentation.xml")?;
     let links = relationships(zip, &deck)?;
-    let mut scan = XMLScanner::new(zip.required(&deck)?);
+    let deck_xml = zip.required(&deck)?;
+    let mut scan = XMLScanner::new(&deck_xml);
     let mut slides: Vec<String> = Vec::new();
     while let Some(event) = scan.next() {
         if let Event::Open {
@@ -246,20 +248,20 @@ fn presentation(zip: &ZipArchive, out: &mut Output) -> Result<(), ExtractError> 
 /// The text of a slide or notes page: `<a:t>` runs, a line per paragraph. Fields (the slide
 /// number on a notes page, a date) are left out.
 fn drawing_text(xml: &[u8], out: &mut Output) {
-    let mut scan = XMLScanner::new(xml.to_vec());
+    let mut scan = XMLScanner::new(xml);
     let mut paragraph = String::new();
     let mut in_text = false;
     let mut field = 0i32;
     while !out.full() {
         let Some(event) = scan.next() else { break };
         match event {
-            Event::Open { name, empty, .. } => match local(&name).as_str() {
+            Event::Open { name, empty, .. } => match local(&name) {
                 "t" => in_text = !empty,
                 "br" => paragraph.push('\n'),
                 "fld" if !empty => field += 1,
                 _ => {}
             },
-            Event::Close { name } => match local(&name).as_str() {
+            Event::Close { name } => match local(&name) {
                 "t" => in_text = false,
                 "fld" => field -= 1,
                 "p" => {
@@ -305,7 +307,7 @@ fn relationships(zip: &ZipArchive, part: &str) -> Result<Links, ExtractError> {
     let Some(xml) = zip.data(&rels)? else {
         return Ok(HashMap::new());
     };
-    let mut scan = XMLScanner::new(xml);
+    let mut scan = XMLScanner::new(&xml);
     let mut links = HashMap::new();
     while let Some(event) = scan.next() {
         if let Event::Open {
@@ -363,7 +365,7 @@ pub fn resolve(target: &str, folder: &str) -> String {
 /// Each sheet's name, then its rows, cells separated by tabs. Comments' authors and dates are
 /// left out.
 fn spreadsheet(xml: &[u8], out: &mut Output) {
-    let mut scan = XMLScanner::new(xml.to_vec());
+    let mut scan = XMLScanner::new(xml);
     let mut row: Vec<String> = Vec::new();
     let mut cell = String::new();
     let mut paragraph = String::new();
@@ -378,7 +380,7 @@ fn spreadsheet(xml: &[u8], out: &mut Output) {
                 name,
                 attributes,
                 empty,
-            } => match local(&name).as_str() {
+            } => match local(&name) {
                 "table" => {
                     out.paragraph();
                     let name = scan.attribute("table:name", attributes).unwrap_or_default();
@@ -406,7 +408,7 @@ fn spreadsheet(xml: &[u8], out: &mut Output) {
                 "creator" | "date" if !empty => skipped += 1,
                 _ => {}
             },
-            Event::Close { name } => match local(&name).as_str() {
+            Event::Close { name } => match local(&name) {
                 "table-row" => {
                     if !row.is_empty() {
                         out.line(&row.join("\t"));
@@ -447,14 +449,14 @@ fn spreadsheet(xml: &[u8], out: &mut Output) {
 /// Each page's text, a line per paragraph, its notes at the end of it. Page numbers and dates
 /// are left out.
 fn slides(xml: &[u8], out: &mut Output) {
-    let mut scan = XMLScanner::new(xml.to_vec());
+    let mut scan = XMLScanner::new(xml);
     let mut paragraph = String::new();
     let mut in_paragraph = 0i32;
     let mut skipped = 0i32;
     while !out.full() {
         let Some(event) = scan.next() else { break };
         match event {
-            Event::Open { name, empty, .. } => match local(&name).as_str() {
+            Event::Open { name, empty, .. } => match local(&name) {
                 "page" => out.paragraph(),
                 "p" | "h" => {
                     if !empty {
@@ -475,7 +477,7 @@ fn slides(xml: &[u8], out: &mut Output) {
                 "page-number" | "date-time" | "creator" | "date" if !empty => skipped += 1,
                 _ => {}
             },
-            Event::Close { name } => match local(&name).as_str() {
+            Event::Close { name } => match local(&name) {
                 "p" | "h" => {
                     in_paragraph -= 1;
                     let text = trim_ws(&paragraph);
@@ -497,11 +499,11 @@ fn slides(xml: &[u8], out: &mut Output) {
 }
 
 /// A tag's name without its namespace prefix ("a:t" → "t"): writers don't all use the same
-/// prefixes.
-fn local(name: &str) -> String {
+/// prefixes. Borrowed (PA-07): the local part is a suffix slice of the name, so no String.
+fn local(name: &str) -> &str {
     match name.rfind(':') {
-        Some(at) => name[at + 1..].to_string(),
-        None => name.to_string(),
+        Some(at) => &name[at + 1..],
+        None => name,
     }
 }
 

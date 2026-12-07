@@ -7,6 +7,7 @@
 //! counts the same clusters (`unicode-segmentation`), so a file of accents and emoji cuts in the
 //! same places.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -127,17 +128,58 @@ pub fn check(text: &str, source: bool) -> Result<(), ExtractError> {
         }
     }
     // Minified: few lines, and long ones (a bundle can be one line of 100,000 characters).
-    let lines = line_count(text).max(1);
-    let characters = text.graphemes(true).count() as i64;
-    let over_3000 = split_newline_chars(text)
-        .iter()
-        .any(|line| graphemes(line) > 3000);
+    let (characters, lines, over_3000) = minified_shape(text);
+    let lines = lines.max(1);
     if characters / lines > 300 && over_3000 {
         return Err(ExtractError::LeftOut {
             why: format!("minified ({} characters a line)", characters / lines),
         });
     }
     Ok(())
+}
+
+/// The minified test's three numbers in ONE grapheme walk (PA-08): the total cluster count,
+/// `line_count`'s line count, and whether any line holds more than 3,000 clusters. The old
+/// shape asked the same three questions in three passes — a byte scan (`line_count`), a full
+/// cluster count, and `split_newline_chars`, which built EVERY line of the file as a `String`
+/// just to answer "does any line cross 3,000?" (a question that only matters for minified
+/// files) — a whole-file `Vec<String>` per source file read. The walk answers identically:
+///
+/// - `characters`: every cluster, as `graphemes(true).count()` counted them.
+/// - `lines`: `line_count`'s law — the 0x0A byte count (exactly the "\n" and "\r\n" clusters,
+///   one each; UAX #29 joins CR×LF into one cluster and breaks before/after every other
+///   control), plus one when the text does not end on a "\n" cluster (a CRLF file's last
+///   Character is "\r\n", so it counts one line more).
+/// - `over_3000`: `split_newline_chars`'s law — pieces are the runs between "\n" clusters (a
+///   CRLF stays INSIDE its piece, a lone "\r" is ordinary text), and a piece is "over" when it
+///   holds more than 3,000 clusters. Empty pieces can't be over, so dropping them is moot.
+fn minified_shape(text: &str) -> (i64, i64, bool) {
+    let mut characters = 0i64;
+    let mut newlines = 0i64;
+    let mut line_clusters = 0i64;
+    let mut over_3000 = false;
+    let mut last: Option<&str> = None;
+    for cluster in text.graphemes(true) {
+        characters += 1;
+        if cluster == "\n" || cluster == "\r\n" {
+            newlines += 1;
+        }
+        if cluster == "\n" {
+            line_clusters = 0;
+        } else {
+            line_clusters += 1;
+            if line_clusters > 3000 {
+                over_3000 = true;
+            }
+        }
+        last = Some(cluster);
+    }
+    let lines = if text.is_empty() || last == Some("\n") {
+        newlines
+    } else {
+        newlines + 1
+    };
+    (characters, lines, over_3000)
 }
 
 /// `CodeExtractor.lineCount`: newlines, counting the last line when the text has no final one.
@@ -165,24 +207,30 @@ pub fn line_count(text: &str) -> i64 {
 /// `\r\n` cluster when it splits. This is Swift's behaviour on every platform (the grapheme model
 /// is stdlib, not Foundation), so the split does not split by OS. `summary("a\r\r\nb\n")` is
 /// `"a\r"`: lines `["a\r", "b"]`, CR kept by `.whitespaces`, the code pick is the first line.
-fn split_lines(text: &str, drop_trailing_empty: bool) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let bytes: Vec<char> = text.chars().collect();
+///
+/// Byte-index slicing (PA-09): `\r` and `\n` are ASCII and UTF-8 continuation bytes are >= 0x80,
+/// so a newline byte can never land inside a multi-byte sequence — every boundary the walk finds
+/// IS a char boundary. The lines come back as slices of `text`: no whole-file `Vec<char>` staging
+/// (4 bytes per char) and no per-char pushes; each line is one memcpy'd slice.
+fn split_lines(text: &str, drop_trailing_empty: bool) -> Vec<&str> {
+    let mut lines: Vec<&str> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
     let mut index = 0usize;
     while index < bytes.len() {
-        if bytes[index] == '\r' && index + 1 < bytes.len() && bytes[index + 1] == '\n' {
-            lines.push(std::mem::take(&mut current));
+        if bytes[index] == b'\r' && index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
+            lines.push(&text[start..index]);
+            start = index + 2;
             index += 2;
-        } else if bytes[index] == '\n' {
-            lines.push(std::mem::take(&mut current));
+        } else if bytes[index] == b'\n' {
+            lines.push(&text[start..index]);
+            start = index + 1;
             index += 1;
         } else {
-            current.push(bytes[index]);
             index += 1;
         }
     }
-    lines.push(current);
+    lines.push(&text[start..]);
     if drop_trailing_empty && lines.last().map(|line| line.is_empty()) == Some(true) {
         lines.pop(); // the final newline
     }
@@ -191,26 +239,6 @@ fn split_lines(text: &str, drop_trailing_empty: bool) -> Vec<String> {
 
 fn graphemes(text: &str) -> usize {
     text.graphemes(true).count()
-}
-
-/// Swift's `split(separator: "\n")` over CHARACTERS: CR-LF is a single Character and is not the
-/// separator, so a CRLF file stays one long line. Empty pieces drop, as Swift's `split` drops them.
-fn split_newline_chars(text: &str) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for cluster in text.graphemes(true) {
-        if cluster == "\n" {
-            if !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push_str(cluster);
-        }
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts
 }
 
 fn grapheme_prefix(text: &str, count: usize) -> String {
@@ -236,7 +264,7 @@ pub fn lines(text: &str, size: i64) -> Vec<Piece> {
     }
     let blank = |index: usize| lines[index].chars().all(char::is_whitespace);
     let starts_block = |index: usize| -> bool {
-        let line = lines[index].as_str();
+        let line = lines[index];
         let first = match grapheme_first(line) {
             None => return false,
             Some(ch) => ch,
@@ -334,7 +362,7 @@ pub fn summary(text: &str) -> String {
     // ZWSP and the line IS the definition).
     let lines: Vec<String> = split_lines(text, false)
         .into_iter()
-        .map(|line| trim_whitespaces(&line).to_string())
+        .map(|line| trim_whitespaces(line).to_string())
         .filter(|line| !line.is_empty())
         .collect();
     let definition = lines
@@ -503,16 +531,8 @@ pub fn notebook_pieces(cells: &[String], size: i64) -> Vec<Piece> {
 /// the repo's name first. Outside any: its folder's name and its own.
 pub fn place(path: &str) -> (Option<String>, String) {
     let home = home_folder();
-    let mut folder = parent_of(path);
-    let mut repo: Option<String> = None;
-    // `folder.count > 1` (CodeExtractor.swift:205): Swift counts grapheme clusters.
-    while crate::xmlscan::grapheme_len(&folder) > 1 && folder != home {
-        if Path::new(&folder).join(".git").exists() || rules::is_project_root(&folder) {
-            repo = Some(folder.clone());
-            break;
-        }
-        folder = parent_of(&folder);
-    }
+    let folder = parent_of(path);
+    let repo = repo_of_folder(&folder, &home);
     if let Some(repo) = repo {
         let parent = parent_of(&repo);
         // Swift: `path.dropFirst(parent.count + 1)` (CodeExtractor.swift:214) drops
@@ -535,6 +555,75 @@ pub fn place(path: &str) -> (Option<String>, String) {
         &components[..]
     };
     (None, tail.join("/"))
+}
+
+/// The repo walk's answer for one folder, memoized (PA-17): the engine re-walks the ancestors
+/// per FILE — a `.git` stat AND a full `read_dir` (`rules::is_project_root`) per ancestor — and
+/// a code index run walks the same deep chains millions of times. Each folder's answer is
+/// looked up from the cache after the first walk, and the walk stops at a memoized ancestor.
+///
+/// Every folder the walk visits gets the answer its OWN walk would give: the walk from any
+/// visited folder follows the same chain and stops at the same first repo-ish folder. With a
+/// match, nothing between the start and the match is repo-ish (the walk order proves it). With
+/// a memoized ancestor, the chain below it was just stat-ed fresh and holds none, so the
+/// ancestor's own answer IS this walk's. With no match, the whole chain to the same terminus
+/// (home, or a folder of one cluster) holds none.
+///
+/// BEHAVIOR EDGE (flagged in issue #36's PA-17 note): the engine re-walks per file, so it sees
+/// a repo created — or a `.git` removed — MID-RUN; the memo answers from the cache until the
+/// process ends. The window is a filesystem change during one indexing run: a repo cloned
+/// mid-run is picked up at the next run, not this one. The cache is bounded by the distinct
+/// folders a process walks (the indexed trees); an entry is one path pair.
+static REPO_MEMO: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn repo_of_folder(folder: &str, home: &str) -> Option<String> {
+    if let Some(answer) = memo_get(folder) {
+        return answer;
+    }
+    let mut visited: Vec<String> = Vec::new();
+    let mut walk = folder.to_string();
+    let mut found: Option<String> = None;
+    // `folder.count > 1` (CodeExtractor.swift:205): Swift counts grapheme clusters.
+    while crate::xmlscan::grapheme_len(&walk) > 1 && walk != home {
+        // A memoized ancestor ends the walk: its answer IS this walk's answer (the chain
+        // below it was just stat-ed fresh and holds no repo-ish folder, so the first
+        // repo-ish folder at-or-above it is the one its own walk stopped at).
+        if let Some(answer) = memo_get(&walk) {
+            found = answer;
+            break;
+        }
+        visited.push(walk.clone());
+        if Path::new(&walk).join(".git").exists() || rules::is_project_root(&walk) {
+            found = Some(walk.clone());
+            break;
+        }
+        walk = parent_of(&walk);
+    }
+    let mut memo = REPO_MEMO
+        .lock()
+        .expect("the repo memo holds no panic path, so it is never poisoned");
+    for walked in &visited {
+        memo.insert(walked.clone(), found.clone());
+    }
+    found
+}
+
+fn memo_get(folder: &str) -> Option<Option<String>> {
+    REPO_MEMO
+        .lock()
+        .expect("the repo memo holds no panic path, so it is never poisoned")
+        .get(folder)
+        .cloned()
+}
+
+/// Test-only: drop the memo so a differential run starts cold (the unit tests below).
+#[cfg(test)]
+fn clear_repo_memo() {
+    REPO_MEMO
+        .lock()
+        .expect("the repo memo holds no panic path, so it is never poisoned")
+        .clear();
 }
 
 /// `FileManager.default.homeDirectoryForCurrentUser.path`. Foundation reads it from the password
@@ -601,7 +690,7 @@ fn languages() -> std::collections::BTreeMap<&'static str, &'static str> {
     LANGUAGES.clone()
 }
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 static LANGUAGES: LazyLock<std::collections::BTreeMap<&'static str, &'static str>> =
     LazyLock::new(|| {
@@ -721,7 +810,208 @@ pub fn known_language(extension: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use super::{clear_repo_memo, line_count, minified_shape, place};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    /// The OLD three-pass shape, kept as the differential oracle for PA-08's `minified_shape`:
+    /// the cluster count, `line_count`'s byte scan, and the over-3,000 test over every line
+    /// built as a `String` (`split_newline_chars`' law: pieces are the runs between "\n"
+    /// clusters — CRLF stays inside its piece, empty pieces drop). Test-only; the product code
+    /// answers all three in one walk.
+    fn minified_shape_staged(text: &str) -> (i64, i64, bool) {
+        let characters = text.graphemes(true).count() as i64;
+        let lines = line_count(text);
+        let mut over_3000 = false;
+        let mut current = String::new();
+        for cluster in text.graphemes(true) {
+            if cluster == "\n" {
+                if !current.is_empty() && super::graphemes(&current) > 3000 {
+                    over_3000 = true;
+                }
+                current.clear();
+            } else {
+                current.push_str(cluster);
+            }
+        }
+        if !current.is_empty() && super::graphemes(&current) > 3000 {
+            over_3000 = true;
+        }
+        (characters, lines, over_3000)
+    }
+
+    /// The OLD whole-file `Vec<char>` walk, kept as the differential oracle for PA-09's
+    /// byte-index slicing: every shape and fuzz round below must answer the same lines,
+    /// under both trailing-empty flags. Test-only — the product code no longer stages the file.
+    fn split_lines_staged(text: &str, drop_trailing_empty: bool) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut index = 0usize;
+        while index < chars.len() {
+            if chars[index] == '\r' && index + 1 < chars.len() && chars[index + 1] == '\n' {
+                lines.push(std::mem::take(&mut current));
+                index += 2;
+            } else if chars[index] == '\n' {
+                lines.push(std::mem::take(&mut current));
+                index += 1;
+            } else {
+                current.push(chars[index]);
+                index += 1;
+            }
+        }
+        lines.push(current);
+        if drop_trailing_empty && lines.last().map(|line| line.is_empty()) == Some(true) {
+            lines.pop();
+        }
+        lines
+    }
+
+    #[test]
+    fn the_byte_walk_matches_the_char_walk() {
+        // Shapes around every separator law: CRLF as ONE separator, the lone CR as ordinary
+        // text, the trailing-newline drop rule, empty lines, multi-byte chars, CR at the very
+        // end, and the doc example ("a\r\r\nb\n" -> ["a\r", "b"]).
+        let shapes = [
+            "",
+            "\n",
+            "\r\n",
+            "\r",
+            "\n\n\n",
+            "a",
+            "a\n",
+            "a\r\n",
+            "a\r",
+            "a\rb",
+            "a\r\r\nb\n",
+            "\na",
+            "a\n\r\n",
+            "a\n\r",
+            "\r\n\r\n",
+            "é\r\nñ\n",
+            "e\u{301}\n",
+            "a\r\n\r\nb\r\n\r\n",
+            "x\r\ny",
+            "trailing\r",
+        ];
+        for drop in [true, false] {
+            for shape in shapes {
+                let got: Vec<String> = super::split_lines(shape, drop)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                assert_eq!(
+                    got,
+                    split_lines_staged(shape, drop),
+                    "shape diverged (drop={drop}): {shape:?}"
+                );
+            }
+        }
+        // Deterministic fuzz over the separator-relevant alphabet, both flags per round.
+        let alphabet = ['a', '\n', '\r', 'é', '\u{301}', '\t', ' ', 'b'];
+        let mut state = 0xC0FF_EE00_u64;
+        for round in 0..20_000 {
+            let len = 1 + ((state >> 32) as usize) % 48;
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                s.push(alphabet[((state >> 33) as usize) % alphabet.len()]);
+            }
+            for drop in [true, false] {
+                let got: Vec<String> = super::split_lines(&s, drop)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                assert_eq!(
+                    got,
+                    split_lines_staged(&s, drop),
+                    "fuzz round {round} diverged (drop={drop}): {s:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_minified_shape_matches_the_three_pass_old_shape() {
+        // Shapes around every law the walk folds: the 3,000-cluster boundary per line, CRLF
+        // (one cluster, stays inside its piece, counts one 0x0A), the lone CR (ordinary text,
+        // no 0x0A), the trailing-newline rule, empty text, multi-byte clusters.
+        let long = "a".repeat(3000);
+        let longer = "a".repeat(3001);
+        let accents = "é".repeat(3001);
+        let accents_lines = "é\né".repeat(2);
+        let emoji = "👍🏽\n👍🏽x".repeat(3); // skin-tone clusters count as ONE
+        let mixed = format!("{long}\n{longer}");
+        let mixed_swapped = format!("{longer}\n{long}");
+        let mixed_crlf = format!("{long}\r\n{longer}\r\n");
+        let shapes = [
+            "",
+            "a",
+            "\n",
+            "\r\n",
+            "\r",
+            "a\r\r\nb\n", // the doc example: lines ["a\r", "b"]
+            "\na",
+            "a\n",
+            "a\n\nb",
+            "a\r\nb",
+            "a\r\n",
+            long.as_str(),
+            longer.as_str(),
+            mixed.as_str(),
+            mixed_swapped.as_str(),
+            mixed_crlf.as_str(),
+            accents.as_str(),
+            accents_lines.as_str(),
+            emoji.as_str(),
+            "e\u{301}\n",
+            "a\n\r\nb\r\n",
+        ];
+        for shape in shapes {
+            assert_eq!(
+                minified_shape_staged(shape),
+                minified_shape(shape),
+                "shape diverged: {shape:?}"
+            );
+        }
+        // Deterministic fuzz over the line-relevant alphabet, plus structured rounds that put
+        // lines EXACTLY at the 3,000-cluster boundary (the walk's tracking edge).
+        let alphabet = [
+            'a', '\n', '\r', 'é', '\u{301}', '👍', '\u{200d}', ' ', '\t', 'b',
+        ];
+        let mut state = 0x5EED_1234_u64;
+        for round in 0..20_000 {
+            let len = 1 + ((state >> 32) as usize) % 64;
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                s.push(alphabet[((state >> 33) as usize) % alphabet.len()]);
+            }
+            assert_eq!(
+                minified_shape_staged(&s),
+                minified_shape(&s),
+                "fuzz round {round} diverged: {s:?}"
+            );
+        }
+        for line_len in [2999usize, 3000, 3001] {
+            for separators in ["\n", "\r\n", "\n\r\n", "\r"] {
+                let s = format!(
+                    "{}{separators}{}{separators}{}",
+                    "a".repeat(line_len),
+                    "b".repeat(3001 - line_len.min(3001)),
+                    "c".repeat(line_len)
+                );
+                assert_eq!(
+                    minified_shape_staged(&s),
+                    minified_shape(&s),
+                    "boundary shape diverged: {s:?}"
+                );
+            }
+        }
+    }
 
     /// The code title is `path.dropFirst(parent.count + 1)` (CodeExtractor.swift:214): Swift
     /// drops the parent's CHARACTERS (grapheme clusters) and the one slash after it, so the
@@ -736,7 +1026,79 @@ mod tests {
     /// (The audit-base's unit-CONSISTENT scalar skip landed on the same boundary too — this
     /// pin keeps the rule honest so a future "tidy" cannot mix units on the way.)
     #[test]
+    fn the_repo_memo_answers_cold_and_warm_alike() {
+        // A fixture tree with the shapes the walk resolves: a repo at depth 2 with files at
+        // several depths, a NESTED repo (the innermost .git wins), a no-repo branch, and a
+        // file directly at the root.
+        let root = std::env::temp_dir().join(format!("digup-place-memo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("dev").join("proj");
+        std::fs::create_dir_all(repo.join("src").join("deep")).expect("tree");
+        std::fs::create_dir_all(repo.join(".git")).expect("git");
+        let nested = repo.join("vendor").join("lib");
+        std::fs::create_dir_all(nested.join(".git")).expect("nested git");
+        let plain = root.join("scratch");
+        std::fs::create_dir_all(&plain).expect("plain");
+        let files = [
+            repo.join("main.rs"),
+            repo.join("src").join("a.rs"),
+            repo.join("src").join("deep").join("b.rs"),
+            nested.join("c.rs"),
+            plain.join("d.rs"),
+            root.join("e.rs"),
+        ];
+        for file in &files {
+            std::fs::write(file, "x").expect("file");
+        }
+
+        // Cold: the first walk for each file's folder, memo cleared.
+        clear_repo_memo();
+        let cold: Vec<_> = files
+            .iter()
+            .map(|file| place(&file.to_string_lossy()))
+            .collect();
+        // The fixture's meaning, pinned: the repo file finds the repo, the nested file finds
+        // the INNER repo, and the no-repo branch finds none.
+        assert_eq!(cold[0].0.as_deref(), Some(repo.to_string_lossy().as_ref()));
+        assert_eq!(
+            cold[3].0.as_deref(),
+            Some(nested.to_string_lossy().as_ref())
+        );
+        assert_eq!(cold[4].0, None);
+        // Warm: the same answers out of the cache (the memo never changed one).
+        let warm: Vec<_> = files
+            .iter()
+            .map(|file| place(&file.to_string_lossy()))
+            .collect();
+        assert_eq!(cold, warm, "the memo changed an answer");
+
+        // A file in a folder the cold walk never visited: cold first, then warm reached
+        // through a PRE-FILLED chain (a sibling file's walk memoized the shared ancestors) —
+        // the intermediate fill-in must land the same answer.
+        let fresh = repo.join("src").join("deep").join("fresh");
+        std::fs::create_dir_all(&fresh).expect("fresh");
+        let fresh_file = fresh.join("g.rs");
+        std::fs::write(&fresh_file, "x").expect("file");
+        clear_repo_memo();
+        let fresh_cold = place(&fresh_file.to_string_lossy());
+        assert_eq!(
+            fresh_cold.0.as_deref(),
+            Some(repo.to_string_lossy().as_ref())
+        );
+        clear_repo_memo();
+        let _ = place(&repo.join("main.rs").to_string_lossy()); // fills repo -> repo only
+        let fresh_warm = place(&fresh_file.to_string_lossy());
+        assert_eq!(
+            fresh_cold, fresh_warm,
+            "the intermediate fill-in changed an answer"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        clear_repo_memo();
+    }
+
+    #[test]
     fn the_repo_title_starts_where_the_parent_ends() {
+        clear_repo_memo();
         let root = std::env::temp_dir().join(format!("digup-place-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // parent: "dev" + o+acute + "work" — 8 graphemes, 9 scalars inside the name.
@@ -771,6 +1133,7 @@ mod tests {
     /// counting units, whichever those end up being.
     #[test]
     fn a_one_cluster_folder_stops_the_repo_walk_as_swift_does() {
+        clear_repo_memo();
         let root = std::env::temp_dir().join(format!("digup-place1-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("\u{6f}\u{301}"); // ONE cluster, TWO scalars

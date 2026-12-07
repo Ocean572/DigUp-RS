@@ -190,6 +190,23 @@ struct DocCacheEntry {
     characters: usize,
 }
 
+/// The PDF slot (PA-10, issue #36): the doc slot's shape for PDFs. `finish_long_files`
+/// makes one job PER STEP and a book re-prepares per step, so the full
+/// `FPDF_LoadCustomDocument` structure parse used to recur with every step (a 5,000-page
+/// book ≈ 165 opens). The slot holds the open document between the steps of one file —
+/// a file's steps are contiguous in a run, so one entry suffices — keyed on the SAME
+/// fresh-stat fingerprint (`crawler::file_info` → size+mtime+inode+device, the store's
+/// own change fingerprint): a hit skips the parse, a changed file misses and re-opens, a
+/// stat error answers no hit. In-memory only, like the doc slot: a stop or restart clears
+/// it, and the next pass refills from the store's cursors.
+type PdfCache = Arc<Mutex<Option<PdfCacheEntry>>>;
+
+struct PdfCacheEntry {
+    id: i64,
+    fingerprint: (i64, f64, u64, u64),
+    document: Arc<pdf::OpenDocument>,
+}
+
 /// The Calendar filter's keys (`docs/implementation/METADATA.md` §1): the capture epoch the chain
 /// names, and the label saying which source answered it — `exif`, `gps` or `container`. The files
 /// with neither get their date from `IndexStore::finish` (the name, then the file's own time).
@@ -974,12 +991,23 @@ impl Indexer {
         skip: Skip<'_>,
     ) -> Result<()> {
         // One preparation slot for the whole run: a long document's continuation steps reuse
-        // their first step's chunks instead of re-extracting per step (issue #29, Point B).
+        // their first step's chunks instead of re-extracting per step (issue #29, Point B),
+        // and a long PDF's steps reuse their first step's OPEN document instead of
+        // re-parsing the structure per step (issue #36, PA-10).
         // In-memory only — a stop or restart clears it, and the next pass refills from the
         // store's cursors without touching scratch or persistence.
         let doc_cache: DocCache = Arc::new(Mutex::new(None));
+        let pdf_cache: PdfCache = Arc::new(Mutex::new(None));
         let mut ahead: Option<JoinHandle<Prepared>> = None;
-        let outcome = self.process_loop(jobs, should_stop, committed, skip, &mut ahead, &doc_cache);
+        let outcome = self.process_loop(
+            jobs,
+            should_stop,
+            committed,
+            skip,
+            &mut ahead,
+            &doc_cache,
+            &pdf_cache,
+        );
         // A job prepared for a run that stopped early: throw its files away (the Swift `defer`
         // joins the preparation, then removes the folder), and merge what this run measured.
         if let Some(handle) = ahead.take() {
@@ -996,6 +1024,9 @@ impl Indexer {
         outcome
     }
 
+    // The caches ride the pipeline as two arguments: the doc chunk slot (issue #29, Point B)
+    // and the PDF open-document slot (issue #36, PA-10), each the run's single entry.
+    #[allow(clippy::too_many_arguments)]
     fn process_loop(
         &mut self,
         jobs: &[Job],
@@ -1004,6 +1035,7 @@ impl Indexer {
         skip: Skip<'_>,
         ahead: &mut Option<JoinHandle<Prepared>>,
         doc_cache: &DocCache,
+        pdf_cache: &PdfCache,
     ) -> Result<()> {
         for (index, job) in jobs.iter().enumerate() {
             if should_stop() {
@@ -1012,7 +1044,7 @@ impl Indexer {
             let started = Instant::now();
             let prepared = match ahead.take() {
                 Some(handle) => handle.join().expect("the preparation thread"),
-                None => self.prepare(job, doc_cache),
+                None => self.prepare(job, doc_cache, pdf_cache),
             };
             self.jobs_prepared += 1;
             let next = jobs.get(index + 1);
@@ -1021,8 +1053,9 @@ impl Indexer {
                 let folder = self.scratch.join(format!("batch-{}", self.jobs_prepared));
                 let job = job.clone();
                 let doc_cache = Arc::clone(doc_cache);
+                let pdf_cache = Arc::clone(pdf_cache);
                 std::thread::spawn(move || {
-                    Self::prepare_static(&job, &options, &folder, &doc_cache)
+                    Self::prepare_static(&job, &options, &folder, &doc_cache, &pdf_cache)
                 })
             });
             if skip(job) {
@@ -1086,20 +1119,23 @@ impl Indexer {
 
     /// The scheduled preparation: the same work on the preparation queue, naming the scratch
     /// folder after the batch count.
-    fn prepare(&self, job: &Job, doc_cache: &DocCache) -> Prepared {
+    fn prepare(&self, job: &Job, doc_cache: &DocCache, pdf_cache: &PdfCache) -> Prepared {
         let folder = self.scratch.join(format!("batch-{}", self.jobs_prepared));
-        Self::prepare_static(job, &self.options, &folder, doc_cache)
+        Self::prepare_static(job, &self.options, &folder, doc_cache, pdf_cache)
     }
 
     /// A job read from disk and decoded, ready for the model. Its scratch files live in
     /// `folder`. Files that fail to read settle as outcomes, not as panics. `doc_cache` is
     /// the run's single-entry chunk slot (issue #29, Point B): a long document's continuation
-    /// steps reuse the first step's chunks instead of re-extracting per step.
+    /// steps reuse the first step's chunks instead of re-extracting per step. `pdf_cache` is
+    /// the run's single-entry open-document slot (issue #36, PA-10): a long PDF's continuation
+    /// steps reuse the first step's open document instead of re-parsing per step.
     fn prepare_static(
         job: &Job,
         options: &IndexOptions,
         folder: &Path,
         doc_cache: &DocCache,
+        pdf_cache: &PdfCache,
     ) -> Prepared {
         let batch = job.files.clone();
         let mut prepared = Prepared {
@@ -1165,86 +1201,110 @@ impl Indexer {
                 prepared.payload = Payload::Images { screenshot, ready };
                 Ok(())
             }
-            FileKind::Pdf => {
+            FileKind::Pdf => (|| -> std::result::Result<(), ExtractError> {
                 // Long PDFs (books) get their first pages now and the rest after everything
                 // else. The step range is PLANNED FROM THE DOCUMENT'S REAL TOTAL inside the
                 // one read that reads the pages (Swift's `range: { total in … }`,
                 // Indexer.swift:434-438): the audit-base opened the PDF twice per prepare
                 // — `pages_of` for the count, then the pages — and a book re-prepares for
                 // every step, so the extra full parse recurs per step.
+                //
+                // PA-10 (issue #36): the OPEN document now rides the run's single-entry
+                // slot (the doc slot's shape): `finish_long_files` makes one job PER STEP
+                // and a book re-prepares per step, so the full `FPDF_LoadCustomDocument`
+                // structure parse used to recur with every step (a 5,000-page book ≈ 165
+                // opens). The slot keys on a FRESH stat — (id, size, mtime, inode, device),
+                // the store's own change fingerprint fed by the same `crawler::file_info`
+                // as the doc slot — and on a hit the parse is skipped; a changed file
+                // misses and re-opens; a stat error answers no hit and no store, and the
+                // read below fails the way it always did.
+                let file = &prepared.batch[0];
+                let fingerprint = digup_core::crawler::file_info(&file.path)
+                    .map(|info| (info.size, info.mtime, info.inode, info.device));
+                let cached = fingerprint.as_ref().and_then(|fp| {
+                    let slot = pdf_cache.lock().expect("the pdf document slot");
+                    slot.as_ref()
+                        .filter(|entry| entry.id == file.id && &entry.fingerprint == fp)
+                        .map(|entry| Arc::clone(&entry.document))
+                });
+                let document = match cached {
+                    Some(document) => document,
+                    None => {
+                        let document = Arc::new(pdf::open(&url)?);
+                        if let Some(fp) = fingerprint {
+                            *pdf_cache.lock().expect("the pdf document slot") =
+                                Some(PdfCacheEntry {
+                                    id: file.id,
+                                    fingerprint: fp,
+                                    document: Arc::clone(&document),
+                                });
+                        }
+                        document
+                    }
+                };
                 let step = prepared.step.clone();
                 let big = options.big_pdf_pages;
                 let pdf_step = options.pdf_step as usize;
                 let max_pages = options.max_pages as usize;
-                let mut wanted = 0..0usize;
-                match pdf::pages_with_range(
-                    &url,
-                    |total| {
-                        let raw = step.clone().unwrap_or(if (total as i64) > big {
-                            0..pdf_step
-                        } else {
-                            0..max_pages
-                        });
-                        wanted = clamped(raw, max_pages);
-                        wanted.clone()
-                    },
-                    options.min_page_text as usize,
-                    1400,
-                    folder,
-                ) {
-                    Ok((mut pages, total, title)) => {
-                        // A3 (F-A): the scanned page's words, read from the picture the run just
-                        // rendered (`Extractors+Apple.swift:186-190`). The engine's accept rule is
-                        // the whole policy: keep OCR's reading only where it says MORE than the
-                        // page's own text layer does — `if read.count > text.count`, grapheme
-                        // clusters both sides, Swift's `String.count`. A page with a real text
-                        // layer can only win by losing: a longer reading is a page that had no
-                        // words to lose, and a garbled layer that OCR reads worse stays.
-                        //
-                        // `garbled == nil` is Swift's second gate, and it is a language gate:
-                        // a page whose text layer came out in glyph order (Bengali, Hindi) is
-                        // never read by OCR — Apple's OCR can't read Bengali
-                        // (`Extractors+Apple.swift:153-155`), and ocrs reads the Latin alphabet
-                        // only. Same gate, same answer, for the Arabic repair too: Vision's
-                        // `lostLetters` re-read runs `if OCR.readsArabic` first
-                        // (`Extractors+Apple.swift:163-170`), and `ocr::reads_arabic()` is false
-                        // here, so the probe never runs and a lost-letters page keeps the layer a
-                        // portable run keeps. No special case for this producer: the engine's own
-                        // acceptance tests are what keep a weaker producer from replacing real
-                        // text with a worse guess.
-                        //
-                        // Where the words go: a rendered page's segment is `page_image` (the
-                        // picture's vector, `text` as its words — `indexer.rs:1529-1544`), and the
-                        // `ocr` stamp on the page is the engine's record of where those words came
-                        // from: `", N read by OCR"` in the file's detail (`Indexer.swift:623-625`).
-                        // `scans_ocr` in `meta` is what queued these files for this re-read in the
-                        // first place (`index_store.rs:1980`).
-                        if crate::ocr::available() {
-                            for page in pages.iter_mut() {
-                                let (Some(path), None) = (&page.image_path, &page.garbled) else {
-                                    continue;
-                                };
-                                let read = crate::ocr::text_of(Path::new(path)).trim().to_string();
-                                if digup_core::xmlscan::grapheme_len(&read)
-                                    > digup_core::xmlscan::grapheme_len(&page.text)
-                                {
-                                    page.text = read;
-                                    page.ocr = true;
-                                }
-                            }
-                        }
-                        let read = clamped(wanted, total.min(options.max_pages as usize));
-                        prepared.payload = Payload::Pdf {
-                            pages,
-                            read,
-                            total,
-                            title,
+                let total = document.page_count();
+                let raw = step.unwrap_or(if (total as i64) > big {
+                    0..pdf_step
+                } else {
+                    0..max_pages
+                });
+                let wanted = clamped(raw, max_pages);
+                let mut pages =
+                    document.read(wanted.clone(), options.min_page_text as usize, 1400, folder)?;
+                // A3 (F-A): the scanned page's words, read from the picture the run just
+                // rendered (`Extractors+Apple.swift:186-190`). The engine's accept rule is
+                // the whole policy: keep OCR's reading only where it says MORE than the
+                // page's own text layer does — `if read.count > text.count`, grapheme
+                // clusters both sides, Swift's `String.count`. A page with a real text
+                // layer can only win by losing: a longer reading is a page that had no
+                // words to lose, and a garbled layer that OCR reads worse stays.
+                //
+                // `garbled == nil` is Swift's second gate, and it is a language gate:
+                // a page whose text layer came out in glyph order (Bengali, Hindi) is
+                // never read by OCR — Apple's OCR can't read Bengali
+                // (`Extractors+Apple.swift:153-155`), and ocrs reads the Latin alphabet
+                // only. Same gate, same answer, for the Arabic repair too: Vision's
+                // `lostLetters` re-read runs `if OCR.readsArabic` first
+                // (`Extractors+Apple.swift:163-170`), and `ocr::reads_arabic()` is false
+                // here, so the probe never runs and a lost-letters page keeps the layer a
+                // portable run keeps. No special case for this producer: the engine's own
+                // acceptance tests are what keep a weaker producer from replacing real
+                // text with a worse guess.
+                //
+                // Where the words go: a rendered page's segment is `page_image` (the
+                // picture's vector, `text` as its words — `indexer.rs:1529-1544`), and the
+                // `ocr` stamp on the page is the engine's record of where those words came
+                // from: `", N read by OCR"` in the file's detail (`Indexer.swift:623-625`).
+                // `scans_ocr` in `meta` is what queued these files for this re-read in the
+                // first place (`index_store.rs:1980`).
+                if crate::ocr::available() {
+                    for page in pages.iter_mut() {
+                        let (Some(path), None) = (&page.image_path, &page.garbled) else {
+                            continue;
                         };
-                        Ok(())
+                        let read = crate::ocr::text_of(Path::new(path)).trim().to_string();
+                        if digup_core::xmlscan::grapheme_len(&read)
+                            > digup_core::xmlscan::grapheme_len(&page.text)
+                        {
+                            page.text = read;
+                            page.ocr = true;
+                        }
                     }
-                    Err(error) => Err(error),
                 }
-            }
+                let title = document.title();
+                let read = clamped(wanted, total.min(options.max_pages as usize));
+                prepared.payload = Payload::Pdf {
+                    pages,
+                    read,
+                    total,
+                    title,
+                };
+                Ok(())
+            })(),
             FileKind::Doc => (|| -> std::result::Result<(), ExtractError> {
                 // The chunks are cut the same way every time, so a later step goes on where
                 // the last one stopped. A continuation step of the SAME unchanged file reuses
@@ -2153,9 +2213,10 @@ impl Drop for Indexer {
 
 #[cfg(test)]
 mod tests {
-    use super::{DocCache, Job, Payload};
+    use super::{DocCache, Job, Payload, PdfCache};
     use digup_core::options::IndexOptions;
     use digup_core::{FileKind, FileRecord};
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     fn record(path: &str, kind: FileKind) -> FileRecord {
@@ -2196,6 +2257,7 @@ mod tests {
             &job,
             &IndexOptions::default(),
             &dir.join("batch-0"),
+            &Arc::new(Mutex::new(None)),
             &Arc::new(Mutex::new(None)),
         );
         // The file is 40 base+matra pairs and a newline: 41 characters, 81 scalars.
@@ -2284,7 +2346,13 @@ mod tests {
             files: vec![record.clone()],
             step: Some(0..5),
         };
-        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-1"), &cache);
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-1"),
+            &cache,
+            &Arc::new(Mutex::new(None)),
+        );
         let (first, first_chars, full_total) = match &prepared.payload {
             Payload::Doc {
                 chunks,
@@ -2308,7 +2376,13 @@ mod tests {
             files: vec![record.clone()],
             step: Some(5..10),
         };
-        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-2"), &cache);
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-2"),
+            &cache,
+            &Arc::new(Mutex::new(None)),
+        );
         match &prepared.payload {
             Payload::Doc {
                 chunks,
@@ -2355,7 +2429,13 @@ mod tests {
             files: vec![record.clone()],
             step: Some(0..2),
         };
-        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-1"), &cache);
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-1"),
+            &cache,
+            &Arc::new(Mutex::new(None)),
+        );
         let old = match &prepared.payload {
             Payload::Doc { chunks, .. } => Arc::clone(chunks),
             _ => panic!("a doc job prepares a doc payload"),
@@ -2365,7 +2445,13 @@ mod tests {
         // The file changes: different content AND size (the mtime follows the write).
         std::fs::write(&file, b"a second version with different length\n").expect("the doc");
 
-        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-2"), &cache);
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-2"),
+            &cache,
+            &Arc::new(Mutex::new(None)),
+        );
         let new = match &prepared.payload {
             Payload::Doc { chunks, read, .. } => {
                 // One chunk: the step's range clamps onto the chunk count.
@@ -2381,7 +2467,13 @@ mod tests {
         };
 
         // The slot now carries the NEW entry: a further step hits it.
-        let prepared = super::Indexer::prepare_static(&job, &options, &dir.join("batch-3"), &cache);
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-3"),
+            &cache,
+            &Arc::new(Mutex::new(None)),
+        );
         match &prepared.payload {
             Payload::Doc { chunks, .. } => {
                 assert!(Arc::ptr_eq(chunks, &new), "the slot holds the new entry");
@@ -2416,6 +2508,7 @@ mod tests {
             &IndexOptions::default(),
             &dir.join("batch-1"),
             &cache,
+            &Arc::new(Mutex::new(None)),
         );
         assert!(matches!(prepared.payload, Payload::Doc { .. }));
 
@@ -2432,6 +2525,7 @@ mod tests {
             &IndexOptions::default(),
             &dir.join("batch-2"),
             &cache,
+            &Arc::new(Mutex::new(None)),
         );
         assert!(
             matches!(prepared.payload, Payload::Nothing),
@@ -2441,6 +2535,219 @@ mod tests {
             Some(outcome) => assert_eq!(outcome.state, "failed"),
             None => panic!("the deleted file settles as a failed outcome"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The comparable face of a page: a rendered page's path is UUID-named per render, so
+    /// two reads of the same scanned page differ only in the path's NAME — compare the
+    /// shape with the path's presence, not the path itself.
+    fn page_shape(
+        pages: &[digup_native::pdf::Page],
+    ) -> Vec<(usize, String, bool, Option<String>, bool)> {
+        pages
+            .iter()
+            .map(|page| {
+                (
+                    page.number,
+                    page.text.clone(),
+                    page.ocr,
+                    page.garbled.clone(),
+                    page.image_path.is_some(),
+                )
+            })
+            .collect()
+    }
+
+    /// Issue #36, PA-10: a stepped PDF's preparation holds its open document between steps.
+    /// The first step opens and fills the single-entry slot; the continuation step hits it
+    /// (no re-parse) and serves exactly the pages a fresh read of the same range answers.
+    #[test]
+    fn a_pdfs_continuation_steps_reuse_the_open_document() {
+        let dir =
+            std::env::temp_dir().join(format!("digup-indexer-pdf-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch folder");
+        let file = dir.join("book.pdf");
+        // The 120-page fixture; the job's step is the test's to choose.
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-pdf-longrun.pdf"),
+            &file,
+        )
+        .expect("the fixture");
+        let options = IndexOptions::default();
+        let record = record(&file.to_string_lossy(), FileKind::Pdf);
+        let cache: PdfCache = Arc::new(Mutex::new(None));
+
+        // Step 1 (0..5): a miss — the open fills the slot.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(0..5),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-1"),
+            &Arc::new(Mutex::new(None)),
+            &cache,
+        );
+        let (first_total, first_title) = match &prepared.payload {
+            Payload::Pdf {
+                pages,
+                read,
+                total,
+                title,
+            } => {
+                assert_eq!(*read, 0..5);
+                assert_eq!(*total, 120, "the fixture is the 120-page book");
+                assert!(!pages.is_empty(), "the first step reads its range");
+                (*total, title.clone())
+            }
+            _ => panic!("a pdf job prepares a pdf payload"),
+        };
+        assert!(
+            cache.lock().expect("the slot").is_some(),
+            "the first step fills the slot"
+        );
+
+        // Step 2 (5..10): a hit — the same document, the same pages a fresh read answers.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(5..10),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &options,
+            &dir.join("batch-2"),
+            &Arc::new(Mutex::new(None)),
+            &cache,
+        );
+        match &prepared.payload {
+            Payload::Pdf {
+                pages,
+                read,
+                total,
+                title,
+            } => {
+                assert_eq!(*read, 5..10);
+                assert_eq!(*total, first_total);
+                assert_eq!(title, &first_title);
+                // Parity: the held document serves exactly what a fresh open of the same
+                // range serves.
+                let fresh_folder = dir.join("fresh");
+                std::fs::create_dir_all(&fresh_folder).expect("the fresh folder");
+                let fresh = digup_native::pdf::pages(
+                    &file,
+                    5..10,
+                    options.min_page_text as usize,
+                    1400,
+                    &fresh_folder,
+                )
+                .expect("the fresh read");
+                assert_eq!(page_shape(pages), page_shape(&fresh.0));
+            }
+            _ => panic!("a pdf job prepares a pdf payload"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #36, PA-10: the slot keys on a FRESH stat. A file that changed between steps
+    /// misses and re-opens — a continuation never serves the changed file's old document,
+    /// and the slot takes the new entry.
+    #[test]
+    fn a_changed_pdf_invalidates_the_cached_document() {
+        let dir = std::env::temp_dir().join(format!(
+            "digup-indexer-pdf-cache-change-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch folder");
+        let file = dir.join("book.pdf");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-pdf-longrun.pdf"),
+            &file,
+        )
+        .expect("the fixture");
+        let record = record(&file.to_string_lossy(), FileKind::Pdf);
+        let cache: PdfCache = Arc::new(Mutex::new(None));
+
+        // Step 1: a miss; the slot fills with the 120-page open.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(0..5),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &IndexOptions::default(),
+            &dir.join("batch-1"),
+            &Arc::new(Mutex::new(None)),
+            &cache,
+        );
+        match &prepared.payload {
+            Payload::Pdf { total, .. } => assert_eq!(*total, 120),
+            _ => panic!("a pdf job prepares a pdf payload"),
+        };
+
+        // The file changes: overwritten with the 3-page fixture (size AND mtime differ).
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-pdf-text.pdf"),
+            &file,
+        )
+        .expect("the overwrite");
+
+        // Step 2 (5..10): the stale document would answer 120 pages and serve five of them;
+        // the fresh stat misses, and the re-opened 3-page document clamps the range to
+        // nothing.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(5..10),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &IndexOptions::default(),
+            &dir.join("batch-2"),
+            &Arc::new(Mutex::new(None)),
+            &cache,
+        );
+        match &prepared.payload {
+            Payload::Pdf { pages, total, .. } => {
+                assert_eq!(
+                    *total, 3,
+                    "the re-open sees the new file, not the cached document"
+                );
+                assert!(pages.is_empty(), "5..10 clamps onto the 3-page file's end");
+            }
+            _ => panic!("a pdf job prepares a pdf payload"),
+        };
+
+        // The slot now carries the NEW entry: a step inside its range hits it.
+        let job = Job {
+            files: vec![record.clone()],
+            step: Some(0..2),
+        };
+        let prepared = super::Indexer::prepare_static(
+            &job,
+            &IndexOptions::default(),
+            &dir.join("batch-3"),
+            &Arc::new(Mutex::new(None)),
+            &cache,
+        );
+        match &prepared.payload {
+            Payload::Pdf { pages, total, .. } => {
+                assert_eq!(*total, 3);
+                let fresh_folder = dir.join("fresh");
+                std::fs::create_dir_all(&fresh_folder).expect("the fresh folder");
+                let fresh = digup_native::pdf::pages(
+                    &file,
+                    0..2,
+                    IndexOptions::default().min_page_text as usize,
+                    1400,
+                    &fresh_folder,
+                )
+                .expect("the fresh read");
+                assert_eq!(page_shape(pages), page_shape(&fresh.0));
+            }
+            _ => panic!("a pdf job prepares a pdf payload"),
+        };
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

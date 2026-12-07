@@ -218,6 +218,126 @@ pub fn with_document<T>(
     Ok(made)
 }
 
+/// An open document kept between calls (PA-10, issue #36): `with_document` opens, reads and
+/// closes in one call, but the indexer's PDF continuation steps re-prepare once per step
+/// (`finish_long_files` makes one job per step), so a book pays a full
+/// `FPDF_LoadCustomDocument` structure parse per step. This holds the open handle and the
+/// reader that feeds it between the steps; the indexer keys it on a fresh stat
+/// (size+mtime+inode+device), so a changed file re-opens.
+///
+/// Every use of the handle goes through this crate's `LOCK` (PDFium is not thread-safe):
+/// each method takes the lock around its call, and `Drop` closes the document under the
+/// lock before the reader drops — the document reads through the reader for its whole
+/// life, so closing while the reader is alive is the order `with_document` keeps.
+///
+/// SAFETY: `document` is a raw pointer, but it is only ever dereferenced while `LOCK` is
+/// held, and it is created (`open`) and destroyed (`Drop`) under that same lock. Moving
+/// the pointer value between threads never dereferences it outside the lock, so `Send`
+/// holds; sharing `&OpenDocument` between threads is safe under the same law, so `Sync`
+/// holds. (The indexer's cache carries this across preparation threads through
+/// `Arc<Mutex<…>>`, which needs both.)
+pub struct OpenDocument {
+    document: *mut libc::c_void,
+    /// Never read directly: it keeps the file open for the document's whole life (the
+    /// `get_block` callback reads through it), and `Drop` closes the document BEFORE it
+    /// drops — the field order is the close order.
+    #[allow(dead_code)]
+    reader: Box<FileReader>,
+}
+
+// The law above: the handle is only touched under LOCK, created and closed under it.
+unsafe impl Send for OpenDocument {}
+unsafe impl Sync for OpenDocument {}
+
+impl OpenDocument {
+    /// The real page count (`FPDF_GetPageCount`, clamped at 0 as `pages_with_range` clamps).
+    pub fn page_count(&self) -> usize {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { FPDF_GetPageCount(self.document) }.max(0) as usize
+    }
+
+    /// The pages in `range` (0-based, clamped to the real page count), the law
+    /// `pages_with_range`'s body keeps: text pages as text, scans / slides / glyph-order
+    /// pages rendered into `folder`. A page that will not render is skipped; a picture
+    /// that cannot be written throws (the engine's `try image.write`).
+    pub fn read(
+        &self,
+        range: std::ops::Range<usize>,
+        min_text: usize,
+        render_pixels: usize,
+        folder: &Path,
+    ) -> Result<Vec<Page>, ExtractError> {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let total = unsafe { FPDF_GetPageCount(self.document) }.max(0) as usize;
+        // `.clamped(to: 0..<total)`: a range past the last page reads to it, an empty one reads none.
+        let from = range.start.min(total);
+        let to = range.end.min(total);
+        let mut out: Vec<Page> = Vec::new();
+        for index in from..to {
+            let page = unsafe { FPDF_LoadPage(self.document, index as libc::c_int) };
+            if page.is_null() {
+                continue;
+            }
+            let made = made_page(page, index, min_text, render_pixels, folder);
+            unsafe { FPDF_ClosePage(page) };
+            out.push(made?);
+        }
+        Ok(out)
+    }
+
+    /// The document's "Title" (`meta`, the shape `pages_with_range` returns).
+    pub fn title(&self) -> Option<String> {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        meta(self.document, "Title")
+    }
+}
+
+impl Drop for OpenDocument {
+    fn drop(&mut self) {
+        // Close the document under the lock while the reader is still alive (the field
+        // drops after this body runs): the document reads through it for its whole life.
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { FPDF_CloseDocument(self.document) };
+    }
+}
+
+/// Opens `path` and keeps the document open (PA-10): the open half of `with_document`,
+/// the same guards in the same order (the size cap, the password refusal, the
+/// "can't open PDF" shape).
+pub fn open(path: &Path) -> Result<OpenDocument, ExtractError> {
+    init_library();
+    let reader = FileReader::open(path).map_err(|e| ExtractError::Unreadable {
+        why: format!("can't open PDF ({e})"),
+    })?;
+    // PDFium counts in C's unsigned long: 4 GB at most on Windows (the cast is Windows's).
+    #[allow(clippy::unnecessary_cast)]
+    let too_big = reader.size > libc::c_ulong::MAX as u64;
+    if too_big {
+        return Err(ExtractError::Unreadable {
+            why: "too big".to_string(),
+        });
+    }
+    let reader = Box::new(reader);
+    let mut access = FpdfFileAccess {
+        m_file_len: reader.size as libc::c_ulong,
+        m_get_block: get_block,
+        m_param: Box::into_raw(reader) as *mut libc::c_void,
+    };
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let document = unsafe { FPDF_LoadCustomDocument(&mut access, std::ptr::null()) };
+    // Put the reader back so it drops (and closes) after the document is closed.
+    let reader = unsafe { Box::from_raw(access.m_param as *mut FileReader) };
+    if document.is_null() {
+        if unsafe { FPDF_GetLastError() } == FPDF_ERR_PASSWORD {
+            return Err(ExtractError::Locked);
+        }
+        return Err(ExtractError::Unreadable {
+            why: "can't open PDF".to_string(),
+        });
+    }
+    Ok(OpenDocument { document, reader })
+}
+
 /// `PDFium.text`: the page's text in reading order, lines ending in "\n"
 /// (`PDF+Portable.swift:39-49`). `FPDFText_GetText` counts the terminator in `written`, so the
 /// text is `written - 1` units; lone \r and \r\n pairs become \n. UTF-16 that doesn't decode
@@ -393,26 +513,16 @@ pub fn pages_with_range(
     render_pixels: usize,
     folder: &Path,
 ) -> Result<(Vec<Page>, usize, Option<String>), ExtractError> {
-    with_document(url, |document| {
-        let total = unsafe { FPDF_GetPageCount(document) }.max(0) as usize;
-        let range = plan(total);
-        // `.clamped(to: 0..<total)`: a range past the last page reads to it, an empty one reads none.
-        let from = range.start.min(total);
-        let to = range.end.min(total);
-        let mut out: Vec<Page> = Vec::new();
-        for index in from..to {
-            let page = unsafe { FPDF_LoadPage(document, index as libc::c_int) };
-            if page.is_null() {
-                continue;
-            }
-            // Swift's `try image.write` throws out of `extract`: the pages read so far go with
-            // it and the file is `failed`, not `done` with pictures missing.
-            let made = made_page(page, index, min_text, render_pixels, folder);
-            unsafe { FPDF_ClosePage(page) };
-            out.push(made?);
-        }
-        Ok((out, total, meta(document, "Title")))
-    })?
+    // The held-document shape (PA-10): open once, count, plan, read, title — the same
+    // calls in the same order the one-critical-section body made, each under the lock.
+    // The indexer's continuation steps keep the open between steps instead; this shape
+    // closes it when it returns.
+    let document = open(url)?;
+    let total = document.page_count();
+    let range = plan(total);
+    let pages = document.read(range, min_text, render_pixels, folder)?;
+    let title = document.title();
+    Ok((pages, total, title))
 }
 
 /// One page's line (`PDF+Portable.swift:98-113`): text when its text layer is good enough, a

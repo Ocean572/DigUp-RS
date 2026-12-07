@@ -1058,6 +1058,79 @@ fn lock_serializes_concurrent_reads() {
     }
 }
 
+/// Issue #36, PA-10: the held document (`OpenDocument`) answers every range exactly as a
+/// fresh open does — the indexer's continuation steps reuse one open across a book's steps
+/// instead of re-parsing per step. Ranges come in step order AND out of order (the held
+/// document carries no state between reads), interleaved with fresh reads on the same file
+/// (the preview/estimate shape), and the clamp + refusal laws hold on the held shape.
+#[test]
+fn the_held_document_answers_every_range_as_a_fresh_open_does() {
+    let fixtures = write_fixtures("held-doc");
+    let out = fixtures.join("out");
+    std::fs::create_dir_all(&out).expect("out dir");
+    let path = fixtures.join("longrun.pdf");
+
+    let held = pdf::open(&path).expect("the held open");
+    assert_eq!(held.page_count(), 120, "the fixture is the 120-page book");
+
+    // A read's answer as page rows: rendered pages compare by their PNG's bytes (the same
+    // render hashes the same — `page_row`'s law).
+    let rows = |pages: &[pdf::Page]| -> Vec<Value> { pages.iter().map(page_row).collect() };
+    let folder = |name: &str| {
+        let folder = out.join(name);
+        std::fs::create_dir_all(&folder).expect("folder");
+        folder
+    };
+
+    // Step order: 0..30, then 30..33 — the continuation shape.
+    let held_a = held
+        .read(0..30, 1, 1400, &folder("held-a"))
+        .expect("read a");
+    let held_b = held
+        .read(30..33, 1, 1400, &folder("held-b"))
+        .expect("read b");
+    // Fresh reads of the same ranges, interleaved: a different open on the same file.
+    let fresh_a = pdf::pages(&path, 0..30, 1, 1400, &folder("fresh-a")).expect("fresh a");
+    let fresh_b = pdf::pages(&path, 30..33, 1, 1400, &folder("fresh-b")).expect("fresh b");
+    assert_eq!(rows(&held_a), rows(&fresh_a.0), "range 0..30");
+    assert_eq!(rows(&held_b), rows(&fresh_b.0), "range 30..33");
+    assert_eq!(held.title(), fresh_a.2, "the title is the fresh one");
+
+    // Out of order: 33..36 after 30..33.
+    let held_c = held
+        .read(33..36, 1, 1400, &folder("held-c"))
+        .expect("read c");
+    let fresh_c = pdf::pages(&path, 33..36, 1, 1400, &folder("fresh-c")).expect("fresh c");
+    assert_eq!(rows(&held_c), rows(&fresh_c.0), "range 33..36");
+
+    // The clamp laws on the held document: past the last page reads to it, empty reads none.
+    let held_past = held
+        .read(118..usize::MAX, 1, 1400, &folder("held-past"))
+        .expect("past");
+    assert_eq!(held_past.len(), 2, "118..MAX clamps to the last two pages");
+    assert!(held
+        .read(5..5, 1, 1400, &folder("held-empty"))
+        .expect("empty")
+        .is_empty());
+
+    // The refusals hold on the held shape: a locked file answers `locked`, a missing file
+    // the "can't open PDF" shape — the same errors `with_document` answers.
+    assert!(
+        matches!(
+            pdf::open(&fixtures.join("locked.pdf")),
+            Err(ExtractError::Locked)
+        ),
+        "the held open refuses a locked file"
+    );
+    assert!(
+        matches!(
+            pdf::open(&fixtures.join("no-such.pdf")),
+            Err(ExtractError::Unreadable { .. })
+        ),
+        "the held open fails a missing file"
+    );
+}
+
 /// The engine's `extract` is `throws`: `PDF+Portable.swift:111` runs
 /// `try image.write(to: out, png: true)`, so a page whose rendered copy cannot be written
 /// throws out of the extraction — the file lands `failed` with the write's message, not
