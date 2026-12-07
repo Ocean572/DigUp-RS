@@ -277,7 +277,7 @@ use crate::index_store::{IndexStore, CODE_FILE};
 use crate::model::{Modality, NameQuery, SegmentKind};
 use crate::options::IndexOptions;
 use crate::scoring::{self, VectorMatrix, OCR_EXACT_BONUS, OCR_NUDGE, WORD_WEIGHT, Z_GATE};
-use crate::search_text::{matches, snippet, trim_whitespaces_newlines};
+use crate::search_text::{matches_folded, snippet, trim_whitespaces_newlines, Folded};
 use crate::vectors::DIMENSION;
 
 /// `Searcher.codeWordWeight`: code's words count for less than a prose index's (they
@@ -536,24 +536,28 @@ impl<'a> Searcher<'a> {
     /// same absolute shape v6 stored, so `under:`, the hits, and every client contract are
     /// byte-identical.
     pub fn reload_files(&mut self) -> Result<(), crate::db::Error> {
-        let mut rows: Vec<(i64, Option<String>, Option<String>)> = Vec::new();
         let sql = format!(
             "SELECT f.id, f.kind, {} FROM files f{}",
             self.store.abs_path_sql(),
             self.store.anchors_join()
         );
+        // Rows land in fresh maps as they arrive (PA-16) — the `reload()` pattern: staging
+        // every (id, kind, path) row in a Vec first "doubled the transient" (the vectors'
+        // own lesson, ~100+ MiB alive at once on a 1.8M-file index, after EVERY done job).
+        // The maps are assigned only on success, so a query error leaves the old maps
+        // standing, exactly as the staged shape did.
+        let mut file_kind = std::collections::HashMap::new();
+        let mut file_path = std::collections::HashMap::new();
         self.store.db.query(&sql, [], |row| {
-            rows.push((row.int(0), row.text(1), row.text(2)));
+            let id = row.int(0);
+            if let Some(kind) = row.text(1).and_then(|k| FileKind::parse(&k)) {
+                file_kind.insert(id, kind);
+            }
+            file_path.insert(id, row.text(2).unwrap_or_default());
             Ok(())
         })?;
-        self.file_kind.clear();
-        self.file_path.clear();
-        for (id, kind, path) in rows {
-            if let Some(kind) = kind.and_then(|k| FileKind::parse(&k)) {
-                self.file_kind.insert(id, kind);
-            }
-            self.file_path.insert(id, path.unwrap_or_default());
-        }
+        self.file_kind = file_kind;
+        self.file_path = file_path;
         self.vector_source = self.store.meta("vector_source")?;
         Ok(())
     }
@@ -870,10 +874,13 @@ impl<'a> Searcher<'a> {
                                     .get(id)
                                     .is_some_and(|kind| kinds.contains(kind)),
                             };
+                            // PA-12: no per-file copy on the case-sensitive shape —
+                            // `matches` compares borrowed; only the Windows
+                            // case-insensitive arm needs the lowered string.
                             let checked = if ignore_case {
-                                path.to_lowercase()
+                                std::borrow::Cow::Owned(path.to_lowercase())
                             } else {
-                                path.to_string()
+                                std::borrow::Cow::Borrowed(path.as_str())
                             };
                             kind_ok && crate::folder_selection::matches(&checked, targets, false)
                         })
@@ -1098,12 +1105,16 @@ impl<'a> Searcher<'a> {
                     // unearned.
                     if !ocr_exact.contains(&file) {
                         let words = self.required_of(file, &terms, &mut path_words);
-                        if !words.is_empty()
-                            && words.iter().all(|term| {
-                                !matches(term, body.as_deref().unwrap_or("")).is_empty()
-                            })
-                        {
-                            ocr_exact.insert(file);
+                        if !words.is_empty() {
+                            // Fold the body once, test every term against that one fold
+                            // (PA-15): the old shape folded the same text once per term.
+                            let folded = Folded::new(body.as_deref().unwrap_or(""));
+                            if words
+                                .iter()
+                                .all(|term| !matches_folded(term, &folded).is_empty())
+                            {
+                                ocr_exact.insert(file);
+                            }
                         }
                     }
                 }

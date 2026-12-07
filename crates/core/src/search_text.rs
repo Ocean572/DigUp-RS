@@ -362,11 +362,19 @@ fn is_word_character(grapheme: &str) -> bool {
 /// language that attaches endings, the whole word it starts (SearchText.swift:62). The 500-
 /// match cap of the engine's scan is kept; ranges are returned in scan order.
 pub fn matches(word: &str, text: &str) -> Vec<(usize, usize)> {
+    matches_folded(word, &Folded::new(text))
+}
+
+/// `matches` against an already-folded text (PA-14): the fold is the expensive half of a
+/// match — a full source copy plus three per-unit vectors — so a caller that tests several
+/// terms against one text (a snippet's term loop, the OCR exactness test) folds once and
+/// scans per term instead of refolding per term.
+pub fn matches_folded(word: &str, folded: &Folded) -> Vec<(usize, usize)> {
     let needle = simple_lowercase(&normalized(word));
     if needle.is_empty() {
         return Vec::new();
     }
-    let folded = Folded::new(text);
+    let text = folded.source.as_str();
     let prefix = inflects(word);
     let needle_units: Vec<u16> = needle
         .chars()
@@ -428,11 +436,15 @@ pub fn matches(word: &str, text: &str) -> Vec<(usize, usize)> {
 /// snippet() marks them: the excerpt of a keyword match, from the text as it's written
 /// (SearchText.swift:92). None when none of the terms is in it.
 pub fn snippet(text: &str, terms: &[String], words: usize) -> Option<String> {
-    let mut marks: Vec<(usize, usize)> =
-        terms.iter().flat_map(|term| matches(term, text)).collect();
+    // One fold for the whole call (PA-14): the old shape folded the text N+1 times — once
+    // per term inside `matches`, then again for the window walk below.
+    let folded = Folded::new(text);
+    let mut marks: Vec<(usize, usize)> = terms
+        .iter()
+        .flat_map(|term| matches_folded(term, &folded))
+        .collect();
     marks.sort_by_key(|mark| mark.0); // stable, as Swift's `sorted { lowerBound < … }`
     let first = *marks.first()?;
-    let folded = Folded::new(text);
     let grapheme_len_at = |index: usize| folded.grapheme_at(index).map(str::len).unwrap_or(0);
     // Swift's `text[i].isWhitespace` is a Character test on the *first* scalar (measured:
     // " + U+0301" is whitespace, NBSP is whitespace, ZWSP is not).

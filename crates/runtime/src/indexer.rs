@@ -24,7 +24,7 @@ use digup_core::crawler::{CrawlProgress, CrawlReport, DirFacts};
 use digup_core::doc;
 use digup_core::extract::ExtractError;
 use digup_core::index_store::IndexStore;
-use digup_core::model::{FileKind, FileRecord, Modality, SegmentKind};
+use digup_core::model::{FileKind, FileRecord, Modality, SegmentKind, UnfinishedFile};
 use digup_core::options::IndexOptions;
 use digup_core::paths;
 use digup_core::search_text::{has_prose, has_words};
@@ -877,8 +877,14 @@ impl Indexer {
         on_step: &mut dyn FnMut(&Step),
     ) -> Result<BTreeMap<String, i64>> {
         let mut jobs: Vec<Job> = Vec::new();
-        for file in self.store.unfinished().map_err(Error::from)? {
-            let info = self.store.info_of(file.id).map_err(Error::from)?;
+        for unfinished in self.store.unfinished().map_err(Error::from)? {
+            // The info and the last place ride in `unfinished()`'s rows (PA-20): the old
+            // shape asked `info_of` (and, when info stayed silent, `last_place`) per file.
+            let UnfinishedFile {
+                record: file,
+                info,
+                last,
+            } = unfinished;
             let size = match file.kind {
                 FileKind::Pdf => self.options.pdf_step,
                 _ => self.options.doc_step,
@@ -890,12 +896,7 @@ impl Indexer {
                 .and_then(|text| text.parse::<usize>().ok())
             {
                 Some(value) => value,
-                None => self
-                    .store
-                    .last_place(file.id)
-                    .map_err(Error::from)?
-                    .unwrap_or(0)
-                    .max(0) as usize,
+                None => last.unwrap_or(0).max(0) as usize,
             };
             // At least one step, which settles a file whose length was only guessed (documents
             // cut before schema 5).

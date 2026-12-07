@@ -48,6 +48,7 @@ AGENTS.md
 .agent-journal.md
 session-*.md
 ROADMAP.md
+docs/implementation/perf-audit.md
 
 # Model weights NEVER live in this repository (user, standing 2026-11-25 — copyright).
 # The embedding pair + the six face packs ship from HuggingFace: the app downloads

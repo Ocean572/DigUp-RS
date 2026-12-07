@@ -19,6 +19,13 @@ pub const MIGRATION_BUSY_TIMEOUT_MS: u64 = 60000;
 /// Keystroke keyword search spends most of its time pinning purgeable page-cache pages; mapping
 /// the file skips that path (issue #93; Database.swift:41).
 pub const MMAP_SIZE: i64 = 1_073_741_824;
+/// The prepared-statement cache size (PA-04): rusqlite's default is 16, smaller than the
+/// store's own distinct-query set (one index run touches ~40 of them across the write path,
+/// the counters and the readers) — a full run would evict and re-compile hot statements.
+/// The cache is an LRU, so the dynamic SQL (`pending`'s `only:` id list, the coverage
+/// pass's file list) churns through it without growing it; 64 covers the static set with
+/// room and costs a few KB of compiled statements per connection.
+const STATEMENT_CACHE_CAPACITY: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -131,6 +138,7 @@ impl Database {
             }
         }
         conn.execute_batch(&format!("PRAGMA mmap_size = {MMAP_SIZE}"))?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         Ok(Self {
             conn,
             depth: Cell::new(0),
@@ -156,6 +164,7 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
         )?;
         conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         Ok(Self {
             conn,
             depth: Cell::new(0),
@@ -180,6 +189,12 @@ impl Database {
     }
 
     /// `query` (Database.swift:56): bind `values`, call `row` for each result row.
+    ///
+    /// Prepared through the connection's statement cache (PA-04): a full index run compiles
+    /// each of the store's statements millions of times over when every call re-prepares —
+    /// `add_segment` alone is 1-2 INSERTs per segment. The cache is rusqlite's bounded LRU
+    /// (capacity set at open); identical SQL reuses its compiled statement, dynamic SQL
+    /// (varying `IN` lists) simply misses and compiles, as before.
     pub fn query(
         &self,
         sql: &str,
@@ -188,7 +203,7 @@ impl Database {
     ) -> Result<()> {
         let owned: Vec<Value> = values.into_iter().map(Sql::into_value).collect();
         let params: Vec<&dyn ToSql> = owned.iter().map(|v| v as &dyn ToSql).collect();
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare_cached(sql)?;
         let mut rows = stmt.query(params.as_slice())?;
         while let Some(r) = rows.next()? {
             let view = RowView { row: r };
@@ -208,7 +223,7 @@ impl Database {
         sql: &str,
         rows: impl FnOnce(&mut dyn FnMut(Vec<Sql>) -> Result<()>) -> Result<()>,
     ) -> Result<()> {
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare_cached(sql)?;
         let mut bind = |values: Vec<Sql>| -> Result<()> {
             let owned: Vec<Value> = values.into_iter().map(Sql::into_value).collect();
             let params: Vec<&dyn ToSql> = owned.iter().map(|v| v as &dyn ToSql).collect();
@@ -216,6 +231,16 @@ impl Database {
             Ok(())
         };
         rows(&mut bind)?;
+        Ok(())
+    }
+
+    /// One statement, through the statement cache (PA-04): `execute`'s batch path re-prepares
+    /// per call, and `transaction` runs its BEGIN/SAVEPOINT/RELEASE/COMMIT/ROLLBACK per
+    /// nested transaction — `add_segment`'s savepoint pair paid that compile per segment.
+    /// Every statement here is a single one (the batch path stays for multi-statement DDL).
+    fn execute_cached(&self, sql: &str) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        stmt.execute(())?;
         Ok(())
     }
 
@@ -242,7 +267,7 @@ impl Database {
         } else {
             format!("SAVEPOINT {savepoint}")
         };
-        self.execute(&begin)?;
+        self.execute_cached(&begin)?;
         let result = body();
         let finish = if depth == 0 {
             "COMMIT".to_string()
@@ -250,7 +275,7 @@ impl Database {
             format!("RELEASE {savepoint}")
         };
         match result {
-            Ok(value) => match self.execute(&finish) {
+            Ok(value) => match self.execute_cached(&finish) {
                 Ok(()) => Ok(value),
                 Err(error) => {
                     self.end_early(depth, &savepoint);
@@ -268,10 +293,10 @@ impl Database {
     /// transaction is ended, and the error that was already there is what stands.
     fn end_early(&self, depth: usize, savepoint: &str) {
         if depth == 0 {
-            let _ = self.execute("ROLLBACK");
+            let _ = self.execute_cached("ROLLBACK");
         } else {
-            let _ = self.execute(&format!("ROLLBACK TO {savepoint}"));
-            let _ = self.execute(&format!("RELEASE {savepoint}"));
+            let _ = self.execute_cached(&format!("ROLLBACK TO {savepoint}"));
+            let _ = self.execute_cached(&format!("RELEASE {savepoint}"));
         }
     }
 

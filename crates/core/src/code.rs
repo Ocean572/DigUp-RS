@@ -76,13 +76,17 @@ pub fn read(path: &Path, options: &IndexOptions) -> Result<File, ExtractError> {
     }
     // Swift's read: strict UTF-8, else ISO-Latin-1 (every byte a character), else nothing —
     // with #169's sniff in between: a legacy family the bytes decode cleanly in reads as its
-    // own text (a GBK source file is a source file, not Latin-1 mojibake).
-    let text = match String::from_utf8(data.clone()) {
+    // own text (a GBK source file is a source file, not Latin-1 mojibake). The consume form
+    // (PA-03): no whole-file clone for the error path — `from_utf8` hands the bytes back.
+    let text = match String::from_utf8(data) {
         Ok(text) => text,
-        Err(_) => match crate::charset::sniff(&data) {
-            Some(sniffed) => sniffed.text,
-            None => crate::charset::latin1(&data),
-        },
+        Err(error) => {
+            let data = error.into_bytes();
+            match crate::charset::sniff(&data) {
+                Some(sniffed) => sniffed.text,
+                None => crate::charset::latin1(&data),
+            }
+        }
     };
     check(
         &text,

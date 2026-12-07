@@ -734,12 +734,18 @@ impl IndexStore {
                 Ok(())
             },
         )?;
-        for id in digits {
-            self.db.run(
-                "UPDATE segments SET vec = NULL, modality = 'none' WHERE id = ?",
-                vec![Sql::Int(id)],
-            )?;
-        }
+        // Prepared once, reused per row (PA-23): the old shape ran `db.run` per id — one
+        // prepare + compile per digit-only segment on a legacy v4 index. `run_keeping` is
+        // the migration path's own answer (the counters backfill rides it).
+        self.db.run_keeping(
+            "UPDATE segments SET vec = NULL, modality = 'none' WHERE id = ?",
+            |bind| {
+                for id in &digits {
+                    bind(vec![Sql::Int(*id)])?;
+                }
+                Ok(())
+            },
+        )?;
         self.db.execute(&format!(
             "UPDATE files SET detail = 'read to page 30', info = json_set(info, '$.read_to', '30', '$.read_end', CAST(MIN(CAST(json_extract(info, '$.pages') AS INTEGER), {MAX_PAGES}) AS TEXT)) WHERE kind = 'pdf' AND state = 'partial' AND info IS NOT NULL;
 UPDATE files SET state = 'partial', detail = 'read to chunk 40', info = json_set(info, '$.read_to', '40', '$.read_end', CAST(MIN(MAX(41, (CAST(json_extract(info, '$.chars') AS INTEGER) + 1599) / 1600), {MAX_CHUNKS}) AS TEXT)) WHERE kind = 'doc' AND state = 'done' AND json_extract(info, '$.chunks') = '40';
@@ -1695,21 +1701,42 @@ PRAGMA user_version = 5;"
     }
 
     /// Long files with pages or chunks still to read after their first step, in indexing order
-    /// (`unfinished`, IndexStore.swift:749).
-    pub fn unfinished(&self) -> Result<Vec<FileRecord>> {
+    /// (`unfinished`, IndexStore.swift:749). The `info` and the last stored place ride in the
+    /// same rows (PA-20): the caller's per-file `info_of`/`last_place` round-trips are gone;
+    /// the info column carries `info_of`'s parse law, the subquery is `last_place`'s own.
+    pub fn unfinished(&self) -> Result<Vec<crate::model::UnfinishedFile>> {
         let sql = format!(
-            "SELECT {} FROM {} WHERE state = 'partial'{} ORDER BY {}, mtime DESC",
+            "SELECT {}, f.info, (SELECT MAX(loc) FROM segments WHERE file = {} AND kind IN ('page', 'page_image', 'chunk')) FROM {} WHERE state = 'partial'{} ORDER BY {}, mtime DESC",
             self.select_cols(),
+            self.files_id_ref(),
             self.files_from(),
             self.scope_sql(),
             FileKind::INDEXING_ORDER_SQL,
         );
         let mut out = Vec::new();
         self.db.query(&sql, [], |row| {
-            out.push(IndexStore::record(row));
+            out.push(crate::model::UnfinishedFile {
+                record: IndexStore::record(row),
+                info: Self::parse_info(row.text(9)),
+                last: if row.is_null(10) {
+                    None
+                } else {
+                    Some(row.double(10) as i64)
+                },
+            });
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// The files table's id as the outer query spells it (PA-20's ridden subquery): v7's
+    /// FROM aliases it `f`, v6's is the plain table.
+    fn files_id_ref(&self) -> &'static str {
+        if self.is_v7() {
+            "f.id"
+        } else {
+            "files.id"
+        }
     }
 
     /// What indexing learned about a file (`info(of:)`, IndexStore.swift:780). Swift casts the
@@ -1721,25 +1748,33 @@ PRAGMA user_version = 5;"
             "SELECT info FROM files WHERE id = ?",
             vec![Sql::Int(id)],
             |row| {
-                if let Some(json) = row.text(0) {
-                    if let Ok(serde_json::Value::Object(map)) =
-                        serde_json::from_str::<serde_json::Value>(&json)
-                    {
-                        let strings: std::collections::HashMap<String, String> = map
-                            .iter()
-                            .filter_map(|(key, value)| {
-                                value.as_str().map(|text| (key.clone(), text.to_string()))
-                            })
-                            .collect();
-                        if strings.len() == map.len() {
-                            info = strings;
-                        }
-                    }
-                }
+                info = Self::parse_info(row.text(0));
                 Ok(())
             },
         )?;
         Ok(info)
+    }
+
+    /// The `info(of:)` parse law, shared with `unfinished()`'s ridden column (PA-20): the
+    /// JSON object's values all cast to strings, or the whole info reads empty.
+    fn parse_info(json: Option<String>) -> std::collections::HashMap<String, String> {
+        let mut info = std::collections::HashMap::new();
+        if let Some(json) = json {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(&json)
+            {
+                let strings: std::collections::HashMap<String, String> = map
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        value.as_str().map(|text| (key.clone(), text.to_string()))
+                    })
+                    .collect();
+                if strings.len() == map.len() {
+                    info = strings;
+                }
+            }
+        }
+        info
     }
 
     /// The last page or chunk stored for a file (`lastPlace(of:)`, IndexStore.swift:791): where a
