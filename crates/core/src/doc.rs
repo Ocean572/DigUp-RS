@@ -147,18 +147,33 @@ fn tag_pattern(tag: &str) -> Regex {
 
 /// Word-processing XML as the little HTML `plain_text_from_html` reads: paragraph ends become
 /// `</p>`, breaks `<br>`, tabs and spaces a space; every other tag is stripped there.
+///
+/// The first pass works on the borrowed XML (PA-05): the old shape copied the whole part
+/// (`xml.to_string()`) before the first replacement could reuse it — a 64 MiB document.xml
+/// paid one full copy up front. Passes whose pattern is absent skip their copy (a
+/// `replace_all` that matches nothing answers `Borrowed`, whose `into_owned` is a pure
+/// copy): the string is unchanged either way, so the output is the same bytes.
 fn as_html(xml: &str, paragraphs: &[&str], breaks: &[&str], spaces: &[&str]) -> String {
-    let mut text = xml.to_string();
+    let mut text: Option<String> = None;
     for tag in paragraphs {
-        text = text.replace(&format!("</{tag}>"), "</p>");
+        let from = format!("</{tag}>");
+        text = Some(match text {
+            Some(text) => text.replace(&from, "</p>"),
+            None => xml.replace(&from, "</p>"),
+        });
     }
+    let mut text = text.unwrap_or_else(|| xml.to_string());
     for &tag in breaks {
         let pattern = tag_pattern(tag);
-        text = pattern.replace_all(&text, "<br>").into_owned();
+        if pattern.is_match(&text) {
+            text = pattern.replace_all(&text, "<br>").into_owned();
+        }
     }
     for &tag in spaces {
         let pattern = tag_pattern(tag);
-        text = pattern.replace_all(&text, " ").into_owned();
+        if pattern.is_match(&text) {
+            text = pattern.replace_all(&text, " ").into_owned();
+        }
     }
     text
 }
@@ -207,13 +222,33 @@ static AROUND_NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*
 
 /// Good enough for search: drops scripts, styles and comments, turns block ends into line
 /// breaks, strips the remaining tags, and decodes common entities.
+///
+/// Every replacing pass is guarded by a match check (PA-05): the old shape ran ~15 full-copy
+/// passes end-to-end per docx/odt/html — a regex pass that matched nothing still paid its
+/// `into_owned` copy (a no-match `replace_all` answers `Borrowed`; `into_owned` on it is a
+/// pure copy), and each of the ten entity passes copied the text even when the entity was
+/// absent (`str::replace` on an absent pattern is the identity). A guard skips exactly the
+/// copies that would change nothing, so the output is the same bytes with less traffic; the
+/// pass ORDER is untouched — it is the engine's, and one entity's replacement can create text
+/// the next entity matches ("&amp;lt;").
 pub fn plain_text_from_html(html: &str) -> String {
-    let mut text = SCRIPT.replace_all(html, " ").into_owned();
-    text = STYLE.replace_all(&text, " ").into_owned();
-    text = COMMENT.replace_all(&text, " ").into_owned();
-    text = HEAD.replace_all(&text, " ").into_owned();
-    text = BLOCK_END.replace_all(&text, "\n").into_owned();
-    text = TAG.replace_all(&text, " ").into_owned();
+    let mut text = html.to_string();
+    for (pattern, replacement) in [
+        (&*SCRIPT, " ".to_string()),
+        (&*STYLE, " ".to_string()),
+        (&*COMMENT, " ".to_string()),
+        (&*HEAD, " ".to_string()),
+    ] {
+        if pattern.is_match(&text) {
+            text = pattern.replace_all(&text, replacement).into_owned();
+        }
+    }
+    if BLOCK_END.is_match(&text) {
+        text = BLOCK_END.replace_all(&text, "\n").into_owned();
+    }
+    if TAG.is_match(&text) {
+        text = TAG.replace_all(&text, " ").into_owned();
+    }
     // The engine loops these over a Swift Dictionary, whose iteration order is randomized per
     // process; the port runs them in the engine's written order. Inputs where one entity's
     // replacement creates text that matches the next entity ("&amp;lt;") answer in the engine in
@@ -230,23 +265,31 @@ pub fn plain_text_from_html(html: &str) -> String {
         ("&ndash;", "–"),
         ("&hellip;", "…"),
     ] {
-        text = text.replace(entity, character);
+        if text.contains(entity) {
+            text = text.replace(entity, character);
+        }
     }
-    text = NUMERIC_ENTITY
-        .replace_all(&text, |caps: &regex::Captures| {
-            let code = &caps[1];
-            let value = match code.strip_prefix('x') {
-                Some(hex) => crate::xmlscan::parse_radix(hex, 16),
-                None => crate::xmlscan::parse_radix(code, 10),
-            };
-            value
-                .and_then(char::from_u32)
-                .map(|ch| ch.to_string())
-                .unwrap_or_else(|| " ".to_string())
-        })
-        .into_owned();
-    text = RUNS_OF_SPACES.replace_all(&text, " ").into_owned();
-    text = AROUND_NEWLINES.replace_all(&text, "\n").into_owned();
+    if NUMERIC_ENTITY.is_match(&text) {
+        text = NUMERIC_ENTITY
+            .replace_all(&text, |caps: &regex::Captures| {
+                let code = &caps[1];
+                let value = match code.strip_prefix('x') {
+                    Some(hex) => crate::xmlscan::parse_radix(hex, 16),
+                    None => crate::xmlscan::parse_radix(code, 10),
+                };
+                value
+                    .and_then(char::from_u32)
+                    .map(|ch| ch.to_string())
+                    .unwrap_or_else(|| " ".to_string())
+            })
+            .into_owned();
+    }
+    if RUNS_OF_SPACES.is_match(&text) {
+        text = RUNS_OF_SPACES.replace_all(&text, " ").into_owned();
+    }
+    if AROUND_NEWLINES.is_match(&text) {
+        text = AROUND_NEWLINES.replace_all(&text, "\n").into_owned();
+    }
     office::trim_ws(&text)
 }
 
