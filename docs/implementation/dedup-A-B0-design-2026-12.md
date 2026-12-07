@@ -341,6 +341,21 @@ bytes never reach the model:
    group first, then take the top `limit` representatives, so a `limit 10` answer always
    shows 10 distinct contents (not 10 rows of 3 copies). Documented in the verb help.
 
+**Correction (2026-12-07, measured at the v0.9.5 gates):** §B0.4's "no parity divergence"
+argument covers SCORES — and holds (z, cosine, score move nothing; the pool is byte-identical).
+But the ⑩c pinned suite (`search_answers_match_the_engine`) compares ANSWER SHAPES, and the
+grouping moves the shape: the pinned bytes were recorded on the Swift twin, which has no
+dedup, so a scenario whose hit set includes a byte-identical pair (the corpus's two
+`retry.py` copies — s340/s344/s347/s353) answers one representative where the record carries
+both copies. The harness now measures the ranking with `show_duplicates: true` — the
+pre-B0 shape the record exists in (the eval doc's sanctioned "dedup-off switch" for the
+twin gate) — and the grouped default's shape stays pinned where the feature lives: the
+contract suite's REST/MCP pins, the core suite's
+`search_collapses_identical_content_and_the_numbers_never_move`, and the `content_dedup`
+twin pins. The divergence was latent from PR #40's merge: the release run that merged it
+died at the ⑨ event-count gate (see §B0.2's correction) BEFORE ⑩c ran, and PR CI carries
+no models (⑩c self-skips there).
+
 ## B0.4 What does NOT change — and why (the no-degradation argument)
 
 - **z / the 2.0σ gate.** z is computed over the **full vector pool** (every segment's

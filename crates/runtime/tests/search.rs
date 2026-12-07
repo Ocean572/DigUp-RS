@@ -365,8 +365,17 @@ fn search_answer(
         // The scenarios pin the field-less verb: the Calendar window pools the search, and no
         // scenario here names one (`METADATA.md` §3).
         taken_between: None,
-        // B0: the scenarios pin the field-less verb too — no duplicate collapsing opt-in.
-        show_duplicates: false,
+        // B0: the pinned bytes predate the engine's own grouping layer — the scenarios
+        // were recorded on the Swift twin, which has no dedup — so this gate measures the
+        // ranking in the shape the record exists in: `show_duplicates: true` restores the
+        // pre-B0 answer (one row per path). The grouped default's shape is pinned where
+        // the feature is: the contract suite's REST/MCP pins, the core suite's
+        // `search_collapses_identical_content_and_the_numbers_never_move`, and the
+        // `content_dedup` twin pins. Measured 2026-12-07 at the v0.9.5 gates: with the
+        // grouping on, s340/s344/s347/s353 — the scenarios whose hit sets include the
+        // byte-identical `retry.py` pair — answered one representative row where the
+        // pinned bytes carry both copies.
+        show_duplicates: true,
         prefix_last: sc
             .get("prefixLast")
             .and_then(Value::as_bool)
