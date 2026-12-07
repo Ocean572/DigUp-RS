@@ -263,6 +263,22 @@ bytes never reach the model:
   **[P]** B0 inserts a step: before a file joins an embed batch, compute its sha256; if
   `SELECT id FROM files WHERE content_hash = ? AND state='done' AND id != ?` finds a
   twin, copy that twin's segments and mark the file `done` — skip the batch.
+- **Correction (2026-12-07, measured at the v0.9.5 release gate):** the implementation
+  first extended this seam with QUEUE-INTERNAL deferral (duplicates inside one run's
+  queue held back for a post-pipeline resolve pass). The ⑩ suite
+  (`cross_engine_index_build`, ffmpeg 4.4.2 + models — the gate this box self-skips)
+  caught it on its first run: the event stream is pinned byte-for-byte — one event per
+  file, engine order, the pipeline's own state and note — and a deferred copy can never
+  honor it. A copied twin's note (`content twin of #N`) is not what the pipeline
+  answered; worse, a copy whose first occurrence FAILED has no honest event at all —
+  it stayed pending silently (no event, the run's `done` counter never reaching
+  `total`, the row re-queued and re-hashed every run forever; the ⑩ corpus carries
+  three byte-identical empty files, which is exactly where the 50-vs-48 event count
+  came from). **The seam is the STORE only**, as this section always said: a fresh
+  index has no committed twin, so the first run of an index is the pipeline's exactly
+  (parity-safe by construction); the cross-run twins — the re-index cost that actually
+  lives — are what the seam saves. Regression pin:
+  `a_duplicate_of_a_failed_file_fails_with_its_own_event_and_the_index_settles`.
 - **The copy method** (new, `index_store.rs`), e.g. `copy_content_segments(from, to)`:
 
   ```sql
