@@ -152,6 +152,15 @@ Field notes (engine truth, published as the engine made it):
   `paths` field at all, so every pre-B0 consumer sees the exact shape it always did. The
   collapsed copies are not separate rows (their own search rows are dropped in favour of this
   representative); `show_duplicates: true` brings them back as rows.
+* **`hits[].path_ids` rides only with `paths`** (B0 UI round, 2026-12-07): the server's
+  minted media handle for EVERY path, parallel to `paths[]` — index 0 is this hit's own
+  `media_id` (the engine answers the own path first; a mismatch re-mints rather than
+  desync), the rest name the copies' bytes over the same `/api/v1/media/{id}/file` and
+  `/preview` routes (the copies are byte-identical, so the representative's content facts
+  serve them; the client never sends a path — the server mints from the engine's own reply,
+  the REST law). This is what lets a preview list every copy and open the one on screen.
+  A hit without `paths` carries no `path_ids`; `show_duplicates: true` (no `paths`) never
+  carries it either.
 * An empty answer is honest, not an error: `hits: []` with the engine's `strong`/`meaning` as
   it answered. `200` with no hits beats any invented explanation.
 

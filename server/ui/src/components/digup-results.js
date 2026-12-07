@@ -149,6 +149,10 @@ class DigupResults extends LitElement {
             ${hit.loc !== undefined && hit.loc !== null
               ? html`<span class="badge">at ${clock(hit.loc)}</span>` : null}
             ${hit.z !== undefined ? html`<span class="badge">z ${hit.z.toFixed(1)}</span>` : null}
+            ${hit.paths && hit.paths.length > 1
+              ? html`<span class="badge copies"
+                  title="Exact duplicates of this file — ${hit.paths.length - 1} more ${hit.paths.length - 1 === 1 ? "copy" : "copies"} of the same bytes. Open the preview to see every path.">+${hit.paths.length - 1} ${hit.paths.length - 1 === 1 ? "copy" : "copies"}</span>`
+              : null}
             ${findable ? html`<button class="row-find" type="button"
               aria-label="Find like this" title="Find like this — pictures like this one"
               tabindex=-1 @click=${findLike}>⌕</button>` : null}

@@ -51,3 +51,64 @@ describe("digup-preview — the facts Find-like button", () => {
     expect(links.every((href) => href.includes("/api/v1/media/p1/file"))).toBe(true);
   });
 });
+
+// The copies surface (B0 UI round, 2026-12-07): a grouped hit (paths + the server's
+// parallel path_ids) lists every path, marks the engine's representative "Best", and
+// the picture/facts/Open follow the CURRENT copy — the user's law: the open button
+// belongs to the image on screen.
+const grouped = {
+  media_id: "g1", kind: "image", path: "/x/a.jpg", z: 3.2,
+  paths: ["/x/a.jpg", "/y/dup-a.jpg", "/z/again-a.jpg"],
+  path_ids: ["g1", "g2", "g3"],
+};
+
+describe("digup-preview — the copies surface", () => {
+  let el;
+  afterEach(() => el?.remove());
+
+  it("a grouped hit lists every path, the representative badged Best, one Open per path", async () => {
+    el = await mount(grouped);
+    const rows = [...el.shadowRoot.querySelectorAll(".copy-row")];
+    expect(rows.length).toBe(3);
+    expect(rows.map((r) => r.querySelector(".copy-path").textContent))
+      .toEqual(["/x/a.jpg", "/y/dup-a.jpg", "/z/again-a.jpg"]);
+    expect(rows[0].querySelector(".badge.best").textContent).toBe("Best");
+    expect(rows[1].querySelector(".badge.best")).toBeNull();
+    expect(el.shadowRoot.querySelector(".copies-title").textContent)
+      .toContain("2 copies");
+    const opens = [...el.shadowRoot.querySelectorAll(".copy-row a")].map((a) => a.getAttribute("href"));
+    expect(opens).toEqual(["/api/v1/media/g1/file", "/api/v1/media/g2/file", "/api/v1/media/g3/file"]);
+  });
+
+  it("picking a copy makes it current: the facts Open/Download follow its handle", async () => {
+    el = await mount(grouped);
+    const rows = [...el.shadowRoot.querySelectorAll(".copy-row")];
+    rows[2].querySelector(".copy-pick").click();
+    await el.updateComplete;
+    expect(rows[2].classList.contains("current")).toBe(true);
+    expect(rows[2].querySelector(".copy-pick").getAttribute("aria-pressed")).toBe("true");
+    expect(rows[0].querySelector(".copy-pick").getAttribute("aria-pressed")).toBe("false");
+    // The facts block now describes the current copy and its Open rides its handle.
+    expect(el.shadowRoot.querySelector(".facts .title").textContent).toBe("again-a.jpg");
+    const links = [...el.shadowRoot.querySelectorAll(".facts a")].map((a) => a.getAttribute("href"));
+    expect(links.every((href) => href.includes("/api/v1/media/g3/file"))).toBe(true);
+  });
+
+  it("a selection change resets to the representative (the engine's own path first)", async () => {
+    el = await mount(grouped);
+    el.shadowRoot.querySelectorAll(".copy-row")[1].querySelector(".copy-pick").click();
+    await el.updateComplete;
+    el.hit = { ...grouped, media_id: "h1", path: "/x/a.jpg" };
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector(".copy-row.current .copy-path").textContent).toBe("/x/a.jpg");
+    expect(el.shadowRoot.querySelector(".facts a").getAttribute("href")).toContain("/api/v1/media/h1/file");
+  });
+
+  it("an ungrouped hit — or a mismatched path_ids — renders no copies block (pre-B0 shape)", async () => {
+    el = await mount(photo);
+    expect(el.shadowRoot.querySelector(".copies")).toBeNull();
+    el.remove();
+    el = await mount({ ...grouped, path_ids: ["g1", "g2"] });   // desynced: never render
+    expect(el.shadowRoot.querySelector(".copies")).toBeNull();
+  });
+});

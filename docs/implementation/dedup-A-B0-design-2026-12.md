@@ -9,6 +9,15 @@ stamp) is settled — **Option A: bump to v8, forward-only, write-time commit** 
 review optimizations are folded in. See **B0.8 (Resolutions)**; Parts A/B0 bodies below
 carry the settled decisions inline.
 
+**Status update (2026-12-07):** **B0 is SHIPPED** (v0.9.5, commit `1eed54d`, PR #40):
+schema v8 `content_hash`, twin-copy at index time, `paths[]` grouping, `show_duplicates`
+opt-out, `rehash` verb. **B1 is REJECTED permanently** (z-pool surgery; off the table —
+see `dedup-eval-2026-12.md`). **A is DEFERRED to a future round** (user decision
+2026-12-07: not building today; the spec below stands, re-verify the cited seams against
+the tree before any future start). The active piece is the **B0 UI round** — the copies
+surface in the preview, all fronts — recorded in **PART R** below, together with the
+community research (PhotoPrism / Immich / community tools) that shaped it.
+
 **Reading key.** Every claim is tagged:
 
 - **[V]** = verified against the current tree, with `file:line`. A reviewer can open it.
@@ -469,6 +478,124 @@ The fork-in-the-road decisions and review optimizations, as settled:
    (…)` query per batch instead of per-file.
 7. **Index-time hashing stays simple**: sha256 every new/changed file as-is (~0.5–1 GB/s,
    cheap next to embedding); no size-group gating at write time.
+
+---
+
+# PART R — community research + the harmonized model (added 2026-12-07)
+
+Recorded after the user asked how PhotoPrism / Immich / the community approach duplicate
+and similar clustering, and before any B0-UI build. A stays DEFERRED (future round);
+this part is the research record + the decisions for the **B0 UI round** (the copies
+surface), which is what is active now.
+
+## R.1 PhotoPrism — source-verified (develop branch, 2026-12-07)
+
+PhotoPrism has **three distinct mechanisms**, and the load-bearing finding is that it does
+**not** cluster near-copies perceptually — its own docs say so.
+
+| Mechanism | How | What it produces | Source |
+|---|---|---|---|
+| Exact duplicates | SHA1 + size; per-hash lock while indexing; a file whose hash matches an on-disk twin is recorded in a `duplicates` table and **skipped** (`IndexDuplicate`) — it never becomes a second photo | Dups appear once in search/albums; the `duplicates` table is the list (REST-exposed since Mar 2026) — but **no UI to view/delete them** (issue #1308, ~5 years open; users threaten to switch to Immich over it) | `internal/photoprism/index_mediafile.go` `UserMediaFile`; `internal/entity/duplicate.go`; `index_filehash.go` |
+| Stacking (companions, NOT copies) | Metadata-driven grouping of related files of one capture: sidecars (always), same stack name/sequence, same XMP document ID (`StackUUID`), or same time+GPS+camera-serial (`StackMeta`); merged via `photo.Merge()` into one photo with many files | RAW+JPEG+XMP shown as one stack | `index_related.go` `IndexRelated`, `index_mediafile.go` stack queries |
+| Perceptual hash | Computed at index time, stored per file | Used **only for sorting** results by visual similarity. Their docs, verbatim: *"it is not yet possible to automatically stack files based on this and that the hash is not 100% precise… This is because it was developed for sorting and not for stacking or finding duplicates."* | docs.photoprism.app developer-guide/perceptual-hashes |
+
+**Lessons for us:** (1) don't auto-join on a perceptual hash alone — theirs is sort-only
+because a user experiment with auto-stacking on it reported more false positives than
+dedicated tools; our A rule (cosine ≥ 0.8 **AND** dHash ≤ 6 at some rotation,
+complete-linkage) is already stricter. (2) Their exact-dup skip **loses the duplicate's
+identity** (the `duplicates` table is a dead end) — B0's model is better and already
+shipped: rows stay real, vectors stay in the pool, z never moves, `paths[]` preserves
+every copy's identity. (3) One UI surface for duplicates, not three — they never built
+the view; we should. (4) Companion-stacking (RAW+JPEG → one photo) is a **different
+axis** than copies (one capture, many files); it would touch the index model and is
+recorded here as a separate future candidate, NOT conflated with copies.
+
+## R.2 Immich — the review-queue model (docs.immich.app/features/duplicates-utility)
+
+- CLIP-embedding duplicate-detection job → a **"Review duplicates"** queue; the user
+  keeps/trashes per group. Auto-preselects the keeper (file size in bytes, then EXIF
+  count). Trash has a 30-day safety window; metadata from trashed assets syncs to the
+  keeper; optional auto-stack of kept assets; tombstones reject re-uploads.
+- **Known failure mode (validates our design):** CLIP-only flags **burst shots** —
+  "doesn't understand intent". This is exactly our measured 0.987-cosine-different-photos
+  case (`dedup-eval-2026-12.md`): semantic similarity without a hash gate merges photos
+  that are not copies. Immich has no hash gate; our A does (copies ≤ 1 dHash bit,
+  different pictures ≥ 12 bits). Their threshold is a server-side ML setting; re-runs at
+  100k scale are slow.
+- **Worth borrowing:** the review-queue UX (grouped review, keeper preselect, safe trash)
+  and the honesty of "the engine offers, the user decides" — we never auto-delete.
+
+## R.3 Community tools (corroboration)
+
+- **czkawka** — Blake3 exact + perceptual near-dup modes; **digiKam** — Haar-wavelet
+  fingerprints; **agross/immich-duplicates** — findimagedupes dHash + a Vue browser with
+  a Hamming-distance knob. The community-proven shape is dHash + Hamming threshold — the
+  same rule as our A, at a different scale of strictness.
+
+## R.4 The harmonized model (settled with the user, 2026-12-07)
+
+One **"copies" surface** renders both layers; B0 finally gets the UI it shipped without
+(`1eed54d` touched no UI code — the "clustering in the preview" is the implicit effect of
+the engine sending one representative per content):
+
+- Representative card carries a `+N copies` badge (B0 exact, from `paths[]`) and — when A
+  lands — a `~N similar` badge (A near-groups). One component, two layers.
+- **Preview picks the best copy to display; the user scrolls through the copies**
+  (user decision 2026-12-07). The **open button acts on the copy currently displayed** —
+  this is the clean resolution of the open-icon asymmetry: shell opens by path
+  (`open_path`/`reveal`, `shell/ui/results.js:46`, Tauri `main.rs:668/:842`); web opens
+  by handle only (`#openHit`, `server/ui/src/components/digup-app.js:362` →
+  `/api/v1/media/{media_id}/file`), so the server mints a handle for every copy in
+  `paths[]` and rides an additive `path_ids[]` field parallel to `paths[]`
+  **[P]** — engine shape untouched, pre-B0 consumers see the byte-identical shape,
+  same bookkeeping as hits (`HitCache` LRU 1024 vs ~20-hit limit: monitored, not a risk).
+- **Best-copy scoring** (user decision 2026-12-07, from a Gemini proposal, reviewed):
+  pure metadata rules — highest pixel resolution → lossless/RAW over compressed JPEG →
+  largest file size → oldest creation timestamp — tag one copy "Best" in the expanded
+  list. Index facts already stored: `size` + `mtime` columns, `info.width`/`info.height`
+  for images (**[V]** `crates/runtime/src/indexer.rs:1735-1736`, `schema.rs:36-37`),
+  EXIF `taken_at`/`taken_from` (**[V]** `indexer.rs:216-217`). No extra inference, no
+  index change. **Two honest corrections **[RISK]**:** (1) B0's copies are
+  **byte-identical** (same sha256 → same resolution/format/size), so the rules tie on
+  every B0 group — the badge degenerates to a deterministic tie-break (prefer
+  `taken_at` → `mtime` → shortest path); the full value of the rules arrives with A's
+  near-copies, where they decide "keep the RAW, recycle the re-save". (2) The index
+  stores `mtime` + EXIF taken-at, **not** file birth time — "oldest creation timestamp"
+  reads as taken_at → mtime, stated as such in the UI copy.
+- **Pre-check the rest for cleanup**: the "Best" badge ships with the copies surface;
+  the pre-checked cleanup action ships **with A's cleanup round** (trash-move, never
+  delete, per-file confirmation, honest per-file errors — PhotoPrism's #1308 lesson is
+  that the delete UI is the hard part, and an unchecked pre-check on a byte-identical
+  group is harmless today only because no action exists yet).
+- **All fronts, same round** (Faces law): server UI (`digup-preview.js` + `digup-big.js`
+  for the web) and the shell (`panel.js` `renderPreview`, `shell/ui/panel.js:270-301`)
+  ride the SAME shell code on Linux/macOS/Windows at packaging time; the round is not
+  done until the app is rebuilt + relaunched on this box (GPU pin pair). New UI carries
+  NO scroller and NO height cap (bundle-wide `test_media_ui` pin) — the copy strip uses
+  page scroll.
+
+## R.5 The dHash correction (settled, supersedes A.0's "stored dHash")
+
+A.0 said the in-index scan reads "image vectors + **stored dHash**" — contradicted by
+A.4/A.6 (the real index never stores dHash; scratch-only, which is what keeps parity
+safe). Settled 2026-12-07: **in-index mode computes dHash on the fly at scan time**
+(decode each image, hash, compare; read-only, nothing written); **scratch mode stores it
+at index time in the scratch index only**. Cosine-only-without-dHash is **not** an
+acceptable fallback (fork measured different photos at 0.987 cosine). On-the-fly decode
+is proven feasible (`/tmp/opencode/dedup-measure.py` measured 2,000 images this way);
+cost over 136K images is decode time on the HDD — a deliberate, cancellable scan tool.
+
+## R.6 What the B0 UI round must not break (checked 2026-12-07)
+
+- Engine/parity: zero impact — `paths[]`/`path_ids[]` are additive server/UI work; no
+  schema, no score, no z move (grouping is post-ranking, B0.4).
+- Response-shape pins: API.md + contract pins move additively; a new contract scenario
+  with planted copies joins the B0 pins (`crates/{core,runtime}/tests/content_dedup.rs`).
+- Hit identity: web `hitsById` is keyed by `media_id` (`search-controller.js:140`);
+  copies are NOT hits — they live in separate render state, never enter the map.
+- `show_duplicates` law (`crates/server/src/service.rs:202-218`) unchanged.
+- Privacy: the server reads `paths[]` from the ENGINE's reply and mints handles from it;
+  the client never sends paths (the REST law, `service.rs:106`).
 
 ---
 

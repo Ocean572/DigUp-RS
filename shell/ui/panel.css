@@ -369,6 +369,29 @@ html, body {
 
 .buttons button:active { filter: brightness(0.92); }
 
+/* The copies surface (B0 UI round, 2026-12-07): the grouped hit's paths, each with
+   its own Open. Bounded — the list scrolls inside its own share (max-height 45%) so
+   the picture always keeps the rest; the panel itself never scrolls (.list owns the
+   results scroll). Ember is the shell's text accent in both themes (the .status
+   .update precedent); --link marks the current copy, both themes defined. */
+.copies { flex: none; display: flex; flex-direction: column; min-height: 0;
+  max-height: 45%; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.copies-title { flex: none; font-size: 12px; font-weight: 600; color: var(--text); }
+.copies-list { margin-top: 6px; min-height: 0; overflow-y: auto; display: flex;
+  flex-direction: column; gap: 4px; }
+.copy-row { flex: none; display: flex; gap: 6px; align-items: center; }
+.copy-pick { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center;
+  text-align: left; font: inherit; font-size: 12px; color: var(--text);
+  background: var(--chip); border: 1px solid transparent; border-radius: 7px;
+  padding: 5px 8px; cursor: pointer; }
+.copy-row.current .copy-pick { border-color: var(--link); }
+.copy-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.copy-open { flex: none; font: inherit; font-size: 12px; color: var(--text);
+  background: var(--chip); border: 0; border-radius: 7px; padding: 5px 12px; }
+.copy-open:active { filter: brightness(0.92); }
+.copies-note { flex: none; margin-top: 6px; font-size: 11px; color: var(--secondary); }
+.badge.best { color: var(--ember); }
+
 .message {
   flex: 1;
   display: flex;

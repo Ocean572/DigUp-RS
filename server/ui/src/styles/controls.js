@@ -34,6 +34,9 @@ export const badgeCss = css`
      the same specificity, so the later .badge won the cascade and the warning rendered in
      muted grey — identical to the decorative badges beside it. Two classes win on one. */
   .badge.warn { color: var(--warn); border-color: var(--warn); }
+  /* The copies surface's "Best" tag (B0 UI round, 2026-12-07): the engine's
+     top-scoring representative of a content group. Same two-class rule as .warn. */
+  .badge.best { color: var(--good); border-color: var(--good); }
   .kind-image, .kind-screenshot { border-color: var(--kind-image); color: var(--kind-image); }
   .kind-video   { border-color: var(--kind-video); color: var(--kind-video); }
   .kind-audio   { border-color: var(--kind-audio); color: var(--kind-audio); }
