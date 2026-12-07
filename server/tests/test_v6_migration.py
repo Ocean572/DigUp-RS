@@ -41,7 +41,9 @@ def _wait_job(client, job_id: str, timeout: float = 600.0) -> dict:
 def test_the_first_write_verb_lands_the_shared_v6_store_on_v7(index, corpus):
     """The migration is a write-verb fact, not a boot fact: the job the server runs
     carries the store over, and the store answers the same rows it always answered."""
-    app = LiveApp(_cfg(index, (corpus,)), config_dir=str(index / "server-config-migration"))
+    app = LiveApp(
+        _cfg(index, (corpus,)), config_dir=str(index / "server-config-migration")
+    )
     app.start()
     try:
         started = app.client.post("/api/v1/index", json={})
@@ -53,26 +55,38 @@ def test_the_first_write_verb_lands_the_shared_v6_store_on_v7(index, corpus):
 
     con = _conn(index)
     try:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 7, "the write verb stamped v7"
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 8, (
+            "the write verb chained v6 → v7 → v8"
+        )
         anchors = [r[0] for r in con.execute("SELECT abs FROM anchors ORDER BY id")]
-        assert anchors == [str(corpus)], "the corpus root's anchor row (the cluster validated)"
+        assert anchors == [str(corpus)], (
+            "the corpus root's anchor row (the cluster validated)"
+        )
         rows = [r[0] for r in con.execute("SELECT path FROM files ORDER BY path")]
-        assert len(rows) >= 15, "every stored row migrated — the root validates every cluster"
-        assert all(not p.startswith("/") and ".." not in p.split("/") for p in rows), \
+        assert len(rows) >= 15, (
+            "every stored row migrated — the root validates every cluster"
+        )
+        assert all(not p.startswith("/") and ".." not in p.split("/") for p in rows), (
             "the STORED row is RELATIVE (the v7 law: no leading slash, no `..`)"
+        )
         assembled = [
-            r[0] for r in con.execute(
+            r[0]
+            for r in con.execute(
                 "SELECT a.abs || '/' || f.path FROM files f JOIN anchors a ON a.id = f.anchor"
             )
         ]
-        assert all(str(corpus).rstrip("/") + "/" in path for path in assembled), \
+        assert all(str(corpus).rstrip("/") + "/" in path for path in assembled), (
             "answers assemble the absolute spelling at the row edge, byte-for-byte"
+        )
         buckets = {r[0] for r in con.execute("SELECT DISTINCT bucket FROM counters")}
-        assert buckets and all(b.startswith("1/") for b in buckets), \
+        assert buckets and all(b.startswith("1/") for b in buckets), (
             "counters re-keyed into the anchor-prefixed bucket space (the triggers ride verbatim)"
+        )
         total = con.execute("SELECT count(*) FROM files").fetchone()[0]
         counters = con.execute("SELECT coalesce(sum(n), 0) FROM counters").fetchone()[0]
-        assert counters == total, "the counters agree with the rows — no ghost key survived"
+        assert counters == total, (
+            "the counters agree with the rows — no ghost key survived"
+        )
         marker = con.execute(
             "SELECT coalesce((SELECT value FROM meta WHERE key = 'portable_migration'), '')"
         ).fetchone()[0]

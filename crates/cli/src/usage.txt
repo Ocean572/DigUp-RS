@@ -3,8 +3,11 @@ digup: search your files by meaning (DigUp developer CLI)
   digup estimate <folder>... [--json]     what would be indexed, and how long the first pass takes
   digup index <folder>... [--limit N]     sync the index with these folders, embed what's new, then the rest
                                           of long PDFs and documents
+  digup rehash [--json]                   the one-time content-hash retrofit: hash every file the index never
+                                          hashed, so identical copies collapse in results and future duplicates
+                                          skip embedding (running it converts the index to schema v8)
   digup search <words>... [--code | --all] [--in DIR]... [--here] [--kind K,K] [--keyword] [--strong]
-                          [--text] [--ext EXT] [--after DAY] [--before DAY] [-n 10] [--json]
+                          [--text] [--ext EXT] [--after DAY] [--before DAY] [--show-duplicates] [-n 10] [--json]
                                           "code: <words>" or --code searches the code index; --all searches both
   digup find <photo> [--in DIR]... [--here] [--kind K,K] [--ext EXT] [--strong]
                      [--after DAY] [--before DAY] [-n 10] [--json]
@@ -59,6 +62,8 @@ Options:
   --text               include the full matched segment text (page, passage, OCR or code lines) in search output
   --keyword            keyword-only search (FTS5 + symbol definition lookup, skips loading the embedding model)
   --strong             omit weaker tail matches (below 0.5× the top hit's score)
+  --show-duplicates    search: answer one row per path — skip collapsing exact duplicates to their
+                       representative (collapsed copies otherwise ride the hit's "paths" list in --json)
   --kind K,K           screenshot, image, pdf, doc, audio, video, code
   --ext EXT            search only files with this extension (repeatable, comma-separated: "mp4,pdf")
   --include-code       also index loose source code and data files as documents (outside code projects)

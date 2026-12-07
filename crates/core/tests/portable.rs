@@ -355,10 +355,11 @@ fn a_v6_store_opens_reads_verbatim_and_the_first_write_migrates() {
     assert!(store.set_scope(Some(vec!["/data".to_string()])).is_ok());
     assert_eq!(store.pending_count().unwrap(), 1);
 
-    // The first write verb migrates: the insert lands, the store is v7, the old row rides.
+    // The first write verb migrates: the insert lands, the store is v8 (the v6 → v7 → v8
+    // chain rides the one write_guard entry), the old row rides.
     let b = store.insert(&cand("/data/b.jpg", FileKind::Image)).unwrap();
-    assert_eq!(store.mode(), StoreMode::V7, "the first write lands v7");
-    assert_eq!(store.db.user_version().unwrap(), 7);
+    assert_eq!(store.mode(), StoreMode::V8, "the first write lands v8");
+    assert_eq!(store.db.user_version().unwrap(), 8);
     let anchors = store.anchors().unwrap();
     assert_eq!(
         anchors.iter().map(|a| a.abs.as_str()).collect::<Vec<_>>(),
@@ -521,12 +522,13 @@ fn migration_splits_rows_rekeys_counters_and_answers_identically() {
         (3, 2, 1, 1, 0),
         "3 rows read, 2 migrated under the /data anchor, the /else cluster pruned with its count"
     );
-    // The first write verb rides on the migrated store.
+    // The first write verb rides on the migrated store (the v7 → v8 content-hash
+    // conversion chains on the same write_guard entry).
     store
         .insert(&cand("/data/new.png", FileKind::Image))
         .unwrap();
-    assert_eq!(store.mode(), StoreMode::V7);
-    assert_eq!(store.db.user_version().unwrap(), 7);
+    assert_eq!(store.mode(), StoreMode::V8);
+    assert_eq!(store.db.user_version().unwrap(), 8);
 
     let mut raw = raw_rows(&store);
     raw.sort();
@@ -652,8 +654,8 @@ fn an_interrupted_migration_resumes_from_the_marker() {
     store
         .insert(&cand("/data/n/y.png", FileKind::Image))
         .unwrap();
-    assert_eq!(store.db.user_version().unwrap(), 7);
-    assert_eq!(store.mode(), StoreMode::V7);
+    assert_eq!(store.db.user_version().unwrap(), 8);
+    assert_eq!(store.mode(), StoreMode::V8);
     assert_eq!(
         row_count(&store),
         2,
@@ -695,8 +697,8 @@ fn migration_heals_tampered_counters_before_stamping() {
     store.insert(&cand("/data/z.png", FileKind::Image)).unwrap();
     assert_eq!(
         store.db.user_version().unwrap(),
-        7,
-        "the self-heal completed"
+        8,
+        "the self-heal completed — the write verb chained v6 → v7 → v8 (B0)"
     );
     assert!(
         store.counters_are_consistent().unwrap(),
@@ -841,7 +843,7 @@ fn migration_preserves_segments_vectors_and_name_rows() {
     let store = open(tmp.path(), digup_core::MAIN_FILE);
     store.set_scope(Some(vec!["/data".to_string()])).unwrap();
     store.insert(&cand("/data/c.png", FileKind::Image)).unwrap();
-    assert_eq!(store.db.user_version().unwrap(), 7);
+    assert_eq!(store.db.user_version().unwrap(), 8);
     let conn = open_conn(&store);
     let segs: Vec<(i64, i64, String)> = conn
         .prepare("SELECT id, file, kind FROM segments ORDER BY id")
@@ -1010,7 +1012,10 @@ fn migration_prunes_a_cluster_with_an_ambiguous_tail() {
         "the tail `photos` matches both roots — ambiguous, pruned with its count"
     );
     assert_eq!(row_count(&store), 0, "the cluster's rows are gone");
-    assert_eq!(store.db.user_version().unwrap(), 7);
+    // The verb lands v8, not v7 (B0): the scope re-apply inside the migration writes an
+    // anchor (`ensure_anchor`), and the write guard chains the store up — v6 → v7 at the
+    // swap, v7 → v8 at the first write after it. The additive column stands, every row NULL.
+    assert_eq!(store.db.user_version().unwrap(), 8);
     assert_eq!(
         counter_buckets(&store),
         Vec::<String>::new(),
@@ -1125,7 +1130,9 @@ fn migration_prunes_a_root_level_file_outside_the_roots() {
         "the cluster validates, the row under no bound prunes with its count"
     );
     assert_eq!(row_count(&store), 0);
-    assert_eq!(store.db.user_version().unwrap(), 7);
+    // The verb lands v8 (B0): the scope re-apply's `ensure_anchor` write chains the store
+    // up — v6 → v7 at the swap, v7 → v8 at the first write after it.
+    assert_eq!(store.db.user_version().unwrap(), 8);
     assert!(store.counters_are_consistent().unwrap());
     assert_eq!(marker(&store), "");
 }

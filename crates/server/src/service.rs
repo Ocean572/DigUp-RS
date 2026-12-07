@@ -96,6 +96,10 @@ pub struct SearchParams<'a> {
     /// capture-date window in seconds, inclusive on both edges, validated at the API edge.
     /// `None` = the field-less verb (the kinds-law shape: byte-parity for every existing pin).
     pub taken: Option<digup_services::search_service::TakenWindow>,
+    /// `show_duplicates` (B0, content dedup): one row per path instead of the collapsed
+    /// representative. Rides the verb only when true (the `name_only` law: false is the
+    /// field-less verb, byte-parity for every existing pin).
+    pub show_duplicates: bool,
 }
 
 /// The `find_similar` verb's params (#162/#121, 2026-11-25): `path` is the
@@ -195,6 +199,7 @@ impl SearchService {
             ext,
             person,
             taken,
+            show_duplicates,
         } = params;
         let mut fields = op_fields("search");
         fields.insert("q".into(), Value::String(q.to_string()));
@@ -206,6 +211,11 @@ impl SearchService {
         // field-less verb, byte-parity for every existing pin.
         if *name_only {
             fields.insert("name_only".into(), Value::Bool(true));
+        }
+        // `show_duplicates` (B0): the same law — only true rides the verb; absent is the
+        // grouped default (exact duplicates collapse, the representative carries `paths`).
+        if *show_duplicates {
+            fields.insert("show_duplicates".into(), Value::Bool(true));
         }
         // Scope + extension ride only when named — empty lists are the field-less
         // verb (the kinds law shape; every existing pin stays byte-parity).

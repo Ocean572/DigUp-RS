@@ -78,6 +78,7 @@ One query, the engine's answer.
 | `ext` | array of extensions | absent | file-type keep (lowercase, no dot): post-ranking, the engine's ranked rows ride verbatim, the filter KEEPS, it never re-scores |
 | `after` | string date | absent | **the Calendar filter (round thirteen, 2026-12-01, [`METADATA.md`](../../docs/implementation/METADATA.md) §1–§4)**: the search is POOLED into the files **taken** on or after this day — the engine's capture-date chain (`info.taken_at`: EXIF → GPS → container `creation_time` → the name → the file's own time, and every hit says which one answered, `info.taken_from`), and the z-gate is computed **inside that pool** exactly like `person`. `YYYY-MM-DD` names that day whole, `YYYY-MM` a month, `YYYY` a year, a digit string an epoch. A `number` is refused (pydantic's `string_type`: the epoch spelling is the digits as a string); a spelling the calendar cannot name answers 422 `value_error` naming its own field (`after is not a date: … (say YYYY-MM-DD)`) |
 | `before` | string date | absent | the window's last day, **inclusive on both edges**; one-sided windows are a "since" / an "until" search. `after` past its `before` is the 422 `value_error` said on **both** fields ("that window holds no day, so it has no answer") — a pool with no day has no z to report. Absent/`null` on both is the byte-parity verb. Never with `code`: code files carry no capture date. The answer says the window it ran on (`taken_from`, § below) |
+| `show_duplicates` | bool | `false` | **B0 content dedup (2026-12)**: byte-identical duplicates collapse to their top-scoring representative — the collapsed copies ride the representative's `paths` array (this hit's path first, the rest path-sorted, scoped to the same answer pool). `true` answers one row per path (the pre-B0 shape). Grouping is post-ranking: no score, z, or cosine moves; a store whose hashes are not filled yet (never rehashed) answers every file as its own content. Absent/false is the byte-parity grouped verb |
 
 **Prefixes inside `q`** (the engine parses them, so every client gets them through one path):
 
@@ -145,6 +146,12 @@ Field notes (engine truth, published as the engine made it):
   `file`) say the day the file was taken and **which source named it** — the chain is
   [METADATA.md §1–§2](../../docs/implementation/METADATA.md). Every info value is a string, the
   engine's own map shape included.
+* **`hits[].paths` rides only when the hit's content has more than one copy** (B0): every
+  in-scope file whose bytes hash alike, this hit's own path first, the rest in path order —
+  `["/media/photos/a/photo.jpg", "/media/photos/b/photo.jpg"]`. A unique hit carries no
+  `paths` field at all, so every pre-B0 consumer sees the exact shape it always did. The
+  collapsed copies are not separate rows (their own search rows are dropped in favour of this
+  representative); `show_duplicates: true` brings them back as rows.
 * An empty answer is honest, not an error: `hits: []` with the engine's `strong`/`meaning` as
   it answered. `200` with no hits beats any invented explanation.
 
@@ -808,7 +815,7 @@ what its REST admin routes answer key-free.
 
 | tool | scope | what it relays |
 |---|---|---|
-| `search` | read | the `POST /api/v1/search` answer: `hits` (path, kind, segment, score, z, loc, excerpt…), `strong`, `meaning`. `limit` defaults to **10** (max 100 — the engine's own cap) to keep agent context small; `kinds`, `code`, `name_only`, `under`, `ext` ride the REST model; the API surface adds `person` (the People filter) and `after`/`before` (the Calendar window — a POOL, so the answer's z's are the window's and it carries `taken_from`) |
+| `search` | read | the `POST /api/v1/search` answer: `hits` (path, kind, segment, score, z, loc, excerpt…), `strong`, `meaning`. `limit` defaults to **10** (max 100 — the engine's own cap) to keep agent context small; `kinds`, `code`, `name_only`, `under`, `ext`, `show_duplicates` ride the REST model; the API surface adds `person` (the People filter) and `after`/`before` (the Calendar window — a POOL, so the answer's z's are the window's and it carries `taken_from`) |
 | `status` | read | the `GET /api/v1/status` counts, verbatim |
 | `show` | read | one segment's stored full text by its `segment_id` (from a hit row) — the search daemon's `text` verb |
 | `find_like` | read | **#162/#121**: the `POST /api/v1/find-like` answer relayed. The API surface names the reference by the clicked hit's `media_id` (REST: paths never cross the API); the stdio surface is local and names it by `path`. Same gate, same rows, `found_from` relayed (stdio: with its path, local only) |

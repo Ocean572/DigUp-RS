@@ -1746,6 +1746,7 @@ async fn search(
             ext: req.ext.unwrap_or_default(),
             person: req.person,
             taken: req.taken,
+            show_duplicates: req.show_duplicates,
         })?;
         let mut row = match strip(reply) {
             Value::Object(row) => row,

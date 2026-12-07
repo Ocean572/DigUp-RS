@@ -189,6 +189,11 @@ async fn execute(
                     body[name] = json!(day);
                 }
             }
+            // B0 (content dedup): relayed verbatim — absent is the grouped default (exact
+            // duplicates collapse to their representative, which carries `paths`).
+            if let Some(show_duplicates) = args.get("show_duplicates").and_then(Value::as_bool) {
+                body["show_duplicates"] = json!(show_duplicates);
+            }
             let response = crate::search(
                 State(app),
                 Extension(ctx.clone()),

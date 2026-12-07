@@ -41,8 +41,10 @@ NO_DAY = {"after": "1971-01-01", "before": "1971-12-31"}
 
 @pytest.fixture(scope="module")
 def client(corpus, index, tmp_path_factory):
-    with live_server(_cfg(index, (corpus,)),
-                     config_dir=str(tmp_path_factory.mktemp("calendar-config"))) as c:
+    with live_server(
+        _cfg(index, (corpus,)),
+        config_dir=str(tmp_path_factory.mktemp("calendar-config")),
+    ) as c:
         yield c
 
 
@@ -85,12 +87,15 @@ def pool(index):
 
 
 def search(client, **fields):
-    reply = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 40, **fields})
+    reply = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "limit": 40, **fields}
+    )
     assert reply.status_code == 200, reply.text
     return reply.json()
 
 
 # ── 1. the store's law, read off its bytes ─────────────────────────────────────
+
 
 def test_every_done_file_carries_its_capture_date_and_its_source(index):
     """METADATA.md §1–§2, on the suite's own index: a `done` file ends with a date, and the
@@ -98,18 +103,27 @@ def test_every_done_file_carries_its_capture_date_and_its_source(index):
     undated (an undated file is invisible to every window, silently)."""
     db = sqlite3.connect(f"file:{index / 'index.sqlite'}?mode=ro", uri=True)
     try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7, "the Calendar spends no v8"
-        rows = db.execute("SELECT path, state, info FROM files WHERE state = 'done'").fetchall()
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8, (
+            "the suite's index is v8 (the Calendar's dates ride the additive column, B0)"
+        )
+        rows = db.execute(
+            "SELECT path, state, info FROM files WHERE state = 'done'"
+        ).fetchall()
         assert rows, "the suite index is filled"
         for path, _state, info in rows:
             facts = json.loads(info or "{}")
             for key, value in facts.items():
-                assert isinstance(value, str), f"{path}: info.{key} is {value!r} — the map is strings"
+                assert isinstance(value, str), (
+                    f"{path}: info.{key} is {value!r} — the map is strings"
+                )
             at = facts.get("taken_at")
             assert at is not None, f"{path} finished with no capture date"
-            assert at.isdigit(), f"{path}: taken_at is {at!r}, not seconds spelled as a string"
-            assert facts.get("taken_from") in SOURCES, \
+            assert at.isdigit(), (
+                f"{path}: taken_at is {at!r}, not seconds spelled as a string"
+            )
+            assert facts.get("taken_from") in SOURCES, (
                 f"{path}: taken_from is {facts.get('taken_from')!r}, not a source of the chain"
+            )
     finally:
         db.close()
 
@@ -128,13 +142,15 @@ def test_the_window_mask_runs_on_the_expression_index(index):
             "cast(json_extract(info,'$.taken_at') as integer) BETWEEN ? AND ?",
             (0, 2_000_000_000),
         ).fetchall()
-        assert any("files_taken_at" in row[-1] for row in plan), \
+        assert any("files_taken_at" in row[-1] for row in plan), (
             f"SQLite would scan: {[row[-1] for row in plan]}"
+        )
     finally:
         db.close()
 
 
 # ── 2. a window is a POOL ───────────────────────────────────────────────────────
+
 
 def test_the_window_pools_the_search_and_names_itself(client, pool):
     """The answer says the window it ran on (`taken_from`), its rows are files taken inside it,
@@ -144,15 +160,18 @@ def test_the_window_pools_the_search_and_names_itself(client, pool):
     assert window, "a windowed answer must name the window it ran on"
     assert {"from", "to", "from_day", "to_day"} <= set(window)
     assert window["from"] < window["to"]
-    assert len(window["from_day"]) == 10 and len(window["to_day"]) == 10, \
+    assert len(window["from_day"]) == 10 and len(window["to_day"]) == 10, (
         f"the days are spelled for the human: {window}"
-    assert window["from_day"] == pool["after"] and window["to_day"] == pool["before"], \
+    )
+    assert window["from_day"] == pool["after"] and window["to_day"] == pool["before"], (
         "the engine's edges are the spelled days, inclusive on both"
+    )
     for hit in reply["hits"]:
         facts = hit.get("info") or {}
         assert facts.get("taken_from") in SOURCES, f"{hit['path']}: {facts}"
-        assert window["from"] <= int(facts["taken_at"]) <= window["to"], \
+        assert window["from"] <= int(facts["taken_at"]) <= window["to"], (
             f"{hit['path']} is outside the window it answered in"
+        )
 
 
 def test_an_unwindowed_answer_carries_no_window(client):
@@ -178,10 +197,15 @@ def test_one_sided_edges_are_a_since_and_an_until_search(client, pool):
     (`earliest` / `latest`) — the UI's unset edge is not a date the engine has to name."""
     since = search(client, after=pool["after"])
     assert since["taken_from"]["from_day"] == pool["after"]
-    assert since["taken_from"]["to"] is None and since["taken_from"]["to_day"] == "latest"
+    assert (
+        since["taken_from"]["to"] is None and since["taken_from"]["to_day"] == "latest"
+    )
 
     until = search(client, before=pool["before"])
-    assert until["taken_from"]["from"] is None and until["taken_from"]["from_day"] == "earliest"
+    assert (
+        until["taken_from"]["from"] is None
+        and until["taken_from"]["from_day"] == "earliest"
+    )
     assert until["taken_from"]["to_day"] == pool["before"]
     for hit in until["hits"]:
         assert int(hit["info"]["taken_at"]) <= until["taken_from"]["to"]
@@ -195,15 +219,19 @@ def test_the_windowed_zs_are_the_pools_not_the_fields(client, pool):
     pooled = search(client, **pool)
     field = search(client)
     whole = {(h["path"], h["segment_id"]): h for h in field["hits"]}
-    shared = [(whole[key], hit) for key, hit in
-              (((h["path"], h["segment_id"]), h) for h in pooled["hits"]) if key in whole]
+    shared = [
+        (whole[key], hit)
+        for key, hit in (((h["path"], h["segment_id"]), h) for h in pooled["hits"])
+        if key in whole
+    ]
     assert shared, (
         "the pool shares no row with the field's answer — with every row at limit 40 over the "
         f"corpus that means the pool ranked its winners out of the field's answer: "
         f"{[h['path'] for h in pooled['hits']]}"
     )
-    assert all(abs(a["z"] - b["z"]) > 1e-9 for a, b in shared), \
+    assert all(abs(a["z"] - b["z"]) > 1e-9 for a, b in shared), (
         "the window's z's are its own: an identical z means the pool was not applied"
+    )
 
 
 def test_find_like_takes_the_window_as_the_pool_it_ranks(client, pool):
@@ -213,18 +241,25 @@ def test_find_like_takes_the_window_as_the_pool_it_ranks(client, pool):
     seed = search(client, **pool)
     assert seed["hits"], f"the suite corpus answered nothing inside {pool}"
     reference = seed["hits"][0]
-    reply = client.post("/api/v1/find-like",
-                        json={"media_id": reference["media_id"], "limit": 20, **pool})
+    reply = client.post(
+        "/api/v1/find-like",
+        json={"media_id": reference["media_id"], "limit": 20, **pool},
+    )
     assert reply.status_code == 200, reply.text
     body = reply.json()
     assert body["taken_from"]["from_day"] == pool["after"]
     for hit in body["hits"]:
         facts = hit.get("info") or {}
-        assert facts.get("taken_from") in SOURCES and \
-            body["taken_from"]["from"] <= int(facts["taken_at"]) <= body["taken_from"]["to"]
+        assert (
+            facts.get("taken_from") in SOURCES
+            and body["taken_from"]["from"]
+            <= int(facts["taken_at"])
+            <= body["taken_from"]["to"]
+        )
 
 
 # ── 3. the edge rules, at the API's own gate ───────────────────────────────────
+
 
 def test_a_number_is_refused_the_way_a_string_field_refuses_it(client):
     """`after`/`before` are spelled, never numeric (METADATA.md §4): the epoch spelling is the
@@ -233,7 +268,9 @@ def test_a_number_is_refused_the_way_a_string_field_refuses_it(client):
         bad = client.post("/api/v1/search", json={"q": "x", name: 1_700_000_000})
         assert bad.status_code == 422, bad.text
         items = [item for item in bad.json()["detail"] if item["loc"] == ["body", name]]
-        assert items and all(item["type"] == "string_type" for item in items), bad.json()["detail"]
+        assert items and all(item["type"] == "string_type" for item in items), (
+            bad.json()["detail"]
+        )
 
 
 def test_a_day_the_calendar_cannot_name_names_its_own_field(client):
@@ -263,26 +300,38 @@ def test_a_year_and_a_month_are_windows_the_engine_names(client, pool):
 def test_an_after_past_its_before_is_said_naming_both_fields(client):
     """A window holding no day has no answer, so the refusal names both fields (the client's
     pair is the error, not one of its halves)."""
-    bad = client.post("/api/v1/search",
-                      json={"q": "x", "after": "2024-12-31", "before": "2024-01-01"})
+    bad = client.post(
+        "/api/v1/search", json={"q": "x", "after": "2024-12-31", "before": "2024-01-01"}
+    )
     assert bad.status_code == 422, bad.text
     detail = bad.json()["detail"]
-    assert {tuple(item["loc"]) for item in detail} == {("body", "after"), ("body", "before")}, detail
+    assert {tuple(item["loc"]) for item in detail} == {
+        ("body", "after"),
+        ("body", "before"),
+    }, detail
     assert all("holds no day" in item["msg"] for item in detail), detail
     # The same rules on the reference route, same shapes.
-    like = client.post("/api/v1/find-like",
-                       json={"media_id": "deadbeefdeadbe", "after": "2024-12-31",
-                             "before": "2024-01-01"})
+    like = client.post(
+        "/api/v1/find-like",
+        json={
+            "media_id": "deadbeefdeadbe",
+            "after": "2024-12-31",
+            "before": "2024-01-01",
+        },
+    )
     assert like.status_code == 422, like.text
-    assert {tuple(item["loc"]) for item in like.json()["detail"]} == \
-        {("body", "after"), ("body", "before")}
+    assert {tuple(item["loc"]) for item in like.json()["detail"]} == {
+        ("body", "after"),
+        ("body", "before"),
+    }
 
 
 def test_a_null_edge_is_the_field_less_verb(client):
     """`null` is "no window" (the models' `str | None`), not a date the engine must parse, and
     it answers exactly like the absent field."""
-    named = client.post("/api/v1/search",
-                        json={"q": "wakeboarding", "after": None, "before": None}).json()
+    named = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "after": None, "before": None}
+    ).json()
     absent = search(client)
     assert "taken_from" not in named
     assert [h["path"] for h in named["hits"]] == [h["path"] for h in absent["hits"]]
