@@ -20,13 +20,13 @@ A search that misses is a bug too. The ranking is measured against sets of searc
 
 :::: tabs
 ::: tab Mac
-`app.log` and `indexer.log` in `{{ site.paths.mac_logs }}`. In Finder, choose Go → Go to Folder… and paste the path.
+The logs in `~/Library/Logs/com.abdurrahim.DigUp` — `index.log`, `search.log`, `speed.log` and the rest. In Finder, choose Go → Go to Folder… and paste the path.
 :::
 ::: tab Windows
-The logs in `{{ site.paths.windows_logs }}`, and `worker.log` in `{{ site.paths.windows_data }}\index`. Paste the path into File Explorer's address bar.
+The logs in `%LOCALAPPDATA%\com.abdurrahim.DigUp\logs`, and `worker.log` in the index folder (Settings → Storage says where that is). Paste the path into File Explorer's address bar.
 :::
 ::: tab Linux
-The logs in `{{ site.paths.linux_logs }}`, and `worker.log` in `{{ site.paths.linux_data }}/index`.
+The logs in `~/.local/share/com.abdurrahim.DigUp/logs`, and `worker.log` in `~/.local/share/digup/index`.
 :::
 ::::
 

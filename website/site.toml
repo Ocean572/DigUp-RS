@@ -1,4 +1,4 @@
-# Facts and settings for DigUp's website.
+# Facts and settings for DigUp's website (the DigUp-RS project).
 #
 # Anything that appears on more than one page lives here, so a change is one edit. Templates read it as `site.…`,
 # and Markdown pages can use `{{ site.model.download }}` and the like. Versions, file sizes and dates of the current
@@ -6,26 +6,25 @@
 
 name = "DigUp"
 tagline = "Describe it. Dig it up."
-description = "Search the files on your computer by what's in them. DigUp runs Google DeepMind's EmbeddingGemma 2 on your Mac, Windows PC or Linux machine and finds the photo, the PDF page, the minute in a recording or the moment in a video. Free and open source."
+description = "Search the files on your computer by what's in them. DigUp runs Google DeepMind's EmbeddingGemma 2 locally — engine, REST API and MCP server in pure Rust — and finds the photo, the PDF page, the minute in a recording or the moment in a video. Free and open source."
 
-# Where the site is served. For https://arahim.dev/DigUp/ instead, set base_url to "https://arahim.dev/DigUp"
-# and base_path to "/DigUp/".
-base_url = "https://digup.arahim.dev"
-base_path = "/"
+# Where the site is served: GitHub Pages for the DigUp-RS repository.
+base_url = "https://ocean572.github.io"
+base_path = "/DigUp-RS/"
 
-repo = "ARahim3/DigUp"
-github = "https://github.com/ARahim3/DigUp"
-releases = "https://github.com/ARahim3/DigUp/releases"
-issues = "https://github.com/ARahim3/DigUp/issues"
-new_issue = "https://github.com/ARahim3/DigUp/issues/new/choose"
-security_report = "https://github.com/ARahim3/DigUp/security/advisories/new"
-advisories = "https://github.com/ARahim3/DigUp/security/advisories"
-support = "https://arahim3.gumroad.com/l/support"
-support_terms = "Through Gumroad: pay what you want, from $5, once. No account or subscription needed."
+repo = "Ocean572/DigUp-RS"
+github = "https://github.com/Ocean572/DigUp-RS"
+releases = "https://github.com/Ocean572/DigUp-RS/releases"
+issues = "https://github.com/Ocean572/DigUp-RS/issues"
+new_issue = "https://github.com/Ocean572/DigUp-RS/issues/new/choose"
+security_report = "https://github.com/Ocean572/DigUp-RS/security/advisories/new"
+advisories = "https://github.com/Ocean572/DigUp-RS/security/advisories"
+org = "Ocean572"
+org_url = "https://github.com/Ocean572"
+# DigUp was originally created by Abdur Rahim; this repository is the pure-Rust port, kept byte-compatible with it.
+upstream = "https://github.com/ARahim3/DigUp"
 author = "Abdur Rahim"
 author_url = "https://arahim.dev/"
-homebrew = "brew install --cask arahim3/tap/digup"
-homebrew_tap = "https://github.com/ARahim3/homebrew-tap"
 
 [model]
 name = "EmbeddingGemma 2"
@@ -57,50 +56,31 @@ length = "1:00"
 description = "Search the files on your Mac by what’s in them. DigUp runs Google DeepMind’s EmbeddingGemma 2 on your Mac, so you can describe what you remember and land right on it."
 
 [requirements]
-mac = "an Apple Silicon Mac (M1 or later) with macOS 14 or later"
+mac = "a Mac — the universal builds cover Apple Silicon and Intel"
 windows = "64-bit Windows 10 or 11"
-linux = "a 64-bit Intel or AMD processor: Ubuntu 22.04, Debian 12, Mint 21 or newer for the .deb, and most distributions for the AppImage"
+linux = "a 64-bit Intel or AMD processor: Ubuntu 22.04, Debian 12 or Mint 21+ for the .deb, an AppImage for most distributions, or the CLI tarballs anywhere"
 
 [shortcut]
 mac = "⇧⌘Space"
 other = "Ctrl+Shift+Space"
 
-# Measured on the developer's Mac (an M4 Pro) and the project's test files.
-[numbers]
-results = "about 0.12 s"
-results_cold = "about 0.35 s"
-idle_mac = "12 to 30 MB"
-query_encoder = "about 250 MB"
-indexing_peak = "under about 2 GB"
-new_file = "about a second"
-picture_cpu = "a few seconds"
-evals_first = "98 of 111"
-evals_top5 = "109 of 111"
-
+# Where things live. The CLI's index default is the same shape on every platform ($XDG_DATA_HOME when set);
+# the model folder follows the platform unless DIGUP_MODELS names one. The server takes all of it from
+# the environment (DIGUP_INDEX_DIR, DIGUP_MODELS_DIR, DIGUP_CONFIG_DIR) — see the server docs.
 [paths]
-mac_data = "~/Library/Application Support/DigUp"
-mac_logs = "~/Library/Application Support/DigUp/index.noindex"
-mac_settings = "~/Library/Preferences/com.abdurrahim.DigUp.plist"
-mac_cli = "/Applications/DigUp.app/Contents/Helpers/digup"
-windows_data = "%LOCALAPPDATA%\\DigUp"
-windows_app = "%LOCALAPPDATA%\\com.abdurrahim.DigUp"
-windows_logs = "%LOCALAPPDATA%\\com.abdurrahim.DigUp\\logs"
-linux_data = "~/.local/share/digup"
-linux_app = "~/.local/share/com.abdurrahim.DigUp"
-linux_config = "~/.config/com.abdurrahim.DigUp"
-linux_logs = "~/.local/share/com.abdurrahim.DigUp/logs"
-linux_autostart = "~/.config/autostart/DigUp.desktop"
-linux_cli = "/usr/lib/DigUp/helper/digup"
+index = "~/.local/share/digup/index"
+mac_models = "~/Library/Application Support/DigUp/Models"
+windows_models = "%LOCALAPPDATA%\\DigUp\\Models"
+linux_models = "~/.local/share/digup/Models"
+models_env = "DIGUP_MODELS"
 
 [editors]
-all = "Zed, VS Code, Cursor, Windsurf, VSCodium, Sublime Text and JetBrains IDEs"
-mac = "Xcode, BBEdit and TextMate"
-windows = "Notepad++"
+all = "VS Code, Cursor, Windsurf, VSCodium, Zed, Sublime Text, Notepad++, gedit and the JetBrains IDEs (IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, RustRover, Rider)"
 
 [docs]
 # The sidebar's groups, in order. Each page names its group in its front matter.
 sections = ["Get started", "Search", "Your files", "Help", "Reference", "Under the hood", "Project"]
-edit_base = "https://github.com/ARahim3/DigUp/edit/main/website/content/"
+edit_base = "https://github.com/Ocean572/DigUp-RS/edit/main/website/content/"
 
 [[nav]]
 label = "Features"
@@ -122,29 +102,29 @@ href = "changelog/"
 # The platform cards on the home page and the download page.
 [platforms.mac]
 name = "Mac"
-lives = "In the menu bar"
-gpu = "Runs the model on the GPU with Metal."
+lives = "A desktop app, plus the digup command in a terminal"
+gpu = "Runs the model on your machine — GPU where it's supported (Metal), otherwise the processor."
 notes = [
-  "Screenshots and scanned pages are also searchable by their text, with Apple's text recognition.",
-  "Videos open at the moment in QuickTime Player or IINA.",
+  "The universal app and the CLI tarball cover Apple Silicon and Intel.",
+  "Text inside screenshots and scanned pages is searchable too, once you download the small OCR weights.",
 ]
 
 [platforms.windows]
 name = "Windows"
-lives = "In the tray"
-gpu = "Runs the model on the graphics card with Vulkan when that's faster, otherwise on the processor."
+lives = "A desktop app, plus the digup command in a terminal"
+gpu = "The app runs the model on the graphics card (Vulkan) when that's faster, otherwise the processor; the command runs on the processor."
 notes = [
-  "Installs for you only, with no admin rights.",
-  "Not yet: text inside screenshots, old .doc files, RAW photos, SVG pictures.",
+  "An installer that needs no admin rights.",
+  "The CLI ships as a zip you extract anywhere.",
 ]
 
 [platforms.linux]
 name = "Linux"
-lives = "In the tray"
-gpu = "Runs the model on the graphics card with Vulkan when that's faster, otherwise on the processor."
+lives = "A desktop app, plus the digup command in a terminal"
+gpu = "The app runs the model on the graphics card (Vulkan) when that's faster, otherwise the processor; the command runs on the processor. The server image comes with CUDA for NVIDIA cards."
 notes = [
-  "A .deb for Ubuntu, Debian and Mint, and an AppImage for the rest.",
-  "Not yet: text inside screenshots, old .doc files, RAW photos, SVG pictures.",
+  "A .deb for Ubuntu, Debian and Mint, an AppImage for the rest, and CLI tarballs for x86_64 and aarch64.",
+  "The same engine runs as a server: REST API, MCP and a web UI in one container.",
 ]
 
 # What's the same and what differs, on the download page. A cell of "yes" shows a check, "no" a dash.
@@ -162,54 +142,48 @@ linux = "yes"
 
 [[compare]]
 what = "Text inside screenshots and scanned PDF pages"
-mac = "Apple's text recognition"
-windows = "no"
-linux = "no"
+mac = "yes, after a one-time OCR download"
+windows = "yes, after a one-time OCR download"
+linux = "yes, after a one-time OCR download"
 
 [[compare]]
-what = "Old Word .doc files, RAW photos, SVG pictures"
-mac = "yes"
-windows = "no"
-linux = "no"
-
-[[compare]]
-what = "Code search"
+what = "Code search, opened at the line in your editor"
 mac = "yes"
 windows = "yes"
 linux = "yes"
 
 [[compare]]
-what = "Where the model runs"
-mac = "GPU (Metal)"
-windows = "Graphics card (Vulkan) when faster, else processor"
-linux = "Graphics card (Vulkan) when faster, else processor"
+what = "Runs as a server: REST API, MCP and a web UI"
+mac = "yes, with Docker"
+windows = "yes, with Docker"
+linux = "yes"
 
 [[compare]]
 what = "Videos and recordings open at the moment in"
-mac = "QuickTime Player, IINA"
+mac = "VLC, mpv"
 windows = "VLC, mpv, MPC-HC"
 linux = "VLC, mpv"
 
 [[compare]]
-what = "PDFs open"
-mac = "In Preview, with your words searched"
-windows = "At the page in Edge, Chrome, Firefox, Acrobat or SumatraPDF"
-linux = "At the page in Evince, Papers, Okular, Firefox or Chrome"
+what = "PDFs open at the page in"
+mac = "Acrobat, a browser"
+windows = "SumatraPDF, Acrobat, a browser"
+linux = "Evince, Okular, Papers, a browser"
 
 [[compare]]
 what = "Updates"
-mac = "One click"
-windows = "One click"
-linux = "One click with the AppImage; the .deb opens the release page"
+mac = "One click, in the app"
+windows = "One click, in the app"
+linux = "One click, in the app"
 
 [[compare]]
 what = "Search shortcut"
 mac = "⇧⌘Space"
 windows = "Ctrl+Shift+Space"
-linux = "Ctrl+Shift+Space (on GNOME and KDE under Wayland, in the desktop's settings)"
+linux = "Ctrl+Shift+Space (on Wayland, set it in the desktop's keyboard settings)"
 
 [[compare]]
 what = "Status"
-mac = "Stable"
-windows = "Beta"
-linux = "Beta"
+mac = "App, CLI and server: stable"
+windows = "App, CLI and server: stable"
+linux = "App, CLI and server: stable"

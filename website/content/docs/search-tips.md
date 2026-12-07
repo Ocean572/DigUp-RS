@@ -20,7 +20,7 @@ Type what you'd say to a friend who's helping you look. {{ site.model.name }} co
 
 ## Add the exact words you know
 
-Exact words count too. Invoice numbers, error codes, order numbers, names and file names are matched as written, next to the meaning, so "INV-2047" or "ERR_CONNECTION_RESET" find the file that has them. Numbers of four digits or more are matched as written too, even in a file that's mostly numbers. On a Mac that includes the text inside screenshots and scanned pages.
+Exact words count too. Invoice numbers, error codes, order numbers, names and file names are matched as written, next to the meaning, so "INV-2047" or "ERR_CONNECTION_RESET" find the file that has them. Numbers of four digits or more are matched as written too, even in a file that's mostly numbers. That includes the text inside screenshots and scanned pages, on every system, once you download the small OCR weights ([what DigUp reads](/docs/file-types/)).
 
 A word you've only half typed matches the start of longer words, and a word of three letters or more that's in no file as typed matches as the start of one: "grok" finds "Grok4".
 
@@ -34,7 +34,7 @@ The model knows {{ site.model.languages }} languages, and a search in one finds 
 
 <figure><img src="/assets/img/shots/mac-any-language.jpg" alt="Three DigUp search panels on a Mac with the same search in English, Bengali and Arabic, each finding the photo of a dog on a beach" width="1600" height="826" loading="lazy"><figcaption>The same search in English, Bengali and Arabic finds the same photo.</figcaption></figure>
 
-Exact-word matching has two limits. Languages written without spaces between words, like Chinese, Japanese and Thai, aren't split into words yet, so exact-word matching misses most words in them. And the text inside screenshots is read only on a Mac, by Apple's text recognition, which knows about 25 languages. Meaning search works in all of them either way.
+Exact-word matching has two limits. Languages written without spaces between words, like Chinese, Japanese and Thai, aren't split into words yet, so exact-word matching misses most words in them. And the text inside screenshots and scanned pages is read by OCR, which reads Latin-script text only — and needs its one-time weights download. Meaning search works in all of them either way.
 
 ## Code
 

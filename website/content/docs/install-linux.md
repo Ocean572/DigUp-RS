@@ -1,12 +1,12 @@
 +++
 title = "Install on Linux"
-description = "Install the DigUp beta from the .deb on Ubuntu, Debian and Mint, or run the AppImage anywhere else."
+description = "Install DigUp from the .deb on Ubuntu, Debian and Mint, or run the AppImage anywhere else."
 section = "Get started"
 order = 3
 platforms = ["linux"]
 +++
 
-DigUp for Linux is a beta. The search is the same as on the Mac, with the same model and the same results; it has had less use, so expect some rough edges and please [report them](/docs/report-a-bug/).
+The search is the same as on the Mac, with the same model and the same results. The app is newer on this system than on the Mac, so expect some rough edges and please [report them](/docs/report-a-bug/).
 
 ## What you need
 
@@ -48,8 +48,8 @@ DigUp lives in the tray. On GNOME the tray needs the AppIndicator extension, whi
 
 ## Graphics card or processor
 
-During setup, DigUp times the model on your graphics card (with Vulkan) and on the processor, and uses the card only if it's faster and gives the same results. If searches come back empty or wrong, turn on Settings → General → **Run the model on the processor**. The last line of `speed.log`, in `{{ site.paths.linux_logs }}`, says which one DigUp picked; a report of what it found on your card helps, since few Linux graphics cards have been tried.
+During setup, DigUp times the model on your graphics card (with Vulkan) and on the processor, and uses the card only if it's faster and gives the same results. If searches come back empty or wrong, turn on Settings → General → **Run the model on the processor**. The last line of `speed.log`, in `~/.local/share/com.abdurrahim.DigUp/logs`, says which one DigUp picked; a report of what it found on your card helps, since few Linux graphics cards have been tried.
 
-## Not yet on Linux
+## Good to know
 
-The text inside screenshots isn't read yet (a screenshot is found by what it shows), and old .doc files, RAW photos and SVG pictures are skipped. A PDF viewer or a video player installed as a Flatpak can't be told the page or the moment, so it opens the file from the start; see [Opening results](/docs/opening-results/).
+This build reads everything the Mac build reads: the same formats, old .doc files, RAW photos and SVG pictures included, and the same OCR reads the text inside screenshots and scanned pages, with a one-time weights download (see [What DigUp reads](/docs/file-types/)). A PDF viewer or a video player installed as a Flatpak can't be told the page or the moment, so it opens the file from the start; see [Opening results](/docs/opening-results/).

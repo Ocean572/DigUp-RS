@@ -5,9 +5,13 @@ section = "Reference"
 order = 3
 +++
 
-The helper DigUp uses to index and to search is also a command-line program, `digup`. It ships inside the app, so there's nothing more to install.
+The helper DigUp uses to index and to search is also a command-line program, `digup`. It ships inside the app, and the [download page](/download/) carries it as a standalone tarball or zip too.
 
-On a Mac it's `{{ site.paths.mac_cli }}`. The Windows and Linux apps carry the same program in their helper folder (with the .deb, `{{ site.paths.linux_cli }}`), though it has had less use from a terminal there.
+Where it lives, if you want to run it from the app's copy:
+
+- Mac: `DigUp.app/Contents/MacOS/helper/digup`
+- Windows: `%LOCALAPPDATA%\DigUp\helper\digup.exe`
+- Linux, from the .deb: `/usr/lib/DigUp/helper/digup`
 
 ## Search
 
@@ -18,12 +22,14 @@ digup search "code: retry a failed call with backoff"
 digup search "invoice 2047" --json
 ```
 
-It searches the app's own index, the same one the panel uses. `--json` prints the results for scripts and other tools, `--kind` limits them to kinds (screenshot, image, pdf, doc, audio, video), and `-n` sets how many. Each search loads the text part of the model first, so the first result takes about half a second.
+It searches DigUp's index, the same one the panel uses. `--json` prints the results for scripts and other tools, `--kind` limits them to kinds (screenshot, image, pdf, doc, audio, video, code), and `-n` sets how many. On a Mac and on Linux the app's index is the default; on Windows, point it at the app's index folder — Settings → Storage shows where that is — with `--index`. Each search loads the text part of the model first, so the first result is the slow one.
 
 ## Other commands
 
-- `digup status` says what's in the index.
+- `digup status` says what's in the index, and where it is.
 - `digup estimate <folder>` says what would be read in a folder and how long its first pass would take, without reading it.
+- `digup download-model --ocr` downloads the small OCR weights, so the text inside screenshots and scanned pages becomes searchable.
+- `digup mcp` turns the same program into an MCP server for assistants — see [MCP](/docs/mcp/).
 - `digup --help` lists everything, including the commands the app itself uses.
 
 `search`, `status` and `estimate` are safe to run while the app runs. Don't run `digup index` on the app's own index, since the app's helper writes to it too; give it another folder with `--index` instead.

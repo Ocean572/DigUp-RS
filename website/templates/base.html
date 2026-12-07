@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 {% set full_title = page.title if page.url == "" else page.title ~ " – DigUp" %}
-<title>{% block title %}{{ "DigUp: search your files by what's in them" if page.url == "" else full_title }}{% endblock %}</title>
+<title>{% block title %}{{ "DigUp – search your files by what's in them, in Rust" if page.url == "" else full_title }}{% endblock %}</title>
 <meta name="description" content="{{ page.description }}">
 <link rel="canonical" href="{{ absolute(page.url) }}">
 <script>
@@ -22,8 +22,8 @@
 <link rel="icon" href="{{ asset('img/icon.svg') }}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{{ asset('img/icon-180.png') }}">
 <link rel="alternate" type="application/atom+xml" title="DigUp releases" href="{{ url('changelog/feed.xml') }}">
-<meta name="theme-color" content="#f5f7f1" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1712" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fcfbf9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a1614" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="DigUp">
 <meta property="og:title" content="{{ 'DigUp. Describe it. Dig it up.' if page.url == '' else full_title }}">
@@ -47,7 +47,6 @@
       <a href="{{ url('docs/') }}"{% if page.url.startswith('docs/') and page.url != 'docs/troubleshooting/' %} aria-current="page"{% endif %}>Docs</a>
       <a href="{{ url('docs/troubleshooting/') }}"{% if page.url == 'docs/troubleshooting/' %} aria-current="page"{% endif %}>Help</a>
       <a href="{{ url('changelog/') }}"{% if page.url == 'changelog/' %} aria-current="page"{% endif %}>Changelog</a>
-      <a class="nav-donate" href="{{ url('donate/') }}"{% if page.url == 'donate/' %} aria-current="page"{% endif %}>{{ icon('heart') }}Donate</a>
     </div>
     <div class="nav-tools">
       <button class="search-trigger" type="button" data-search-open aria-label="Search the site">
@@ -64,7 +63,6 @@
           <a href="{{ url('docs/') }}">Docs</a>
           <a href="{{ url('docs/troubleshooting/') }}">Help</a>
           <a href="{{ url('changelog/') }}">Changelog</a>
-          <a class="nav-donate" href="{{ url('donate/') }}">{{ icon('heart') }}Donate</a>
           <a href="{{ site.github }}">GitHub</a>
         </div>
       </details>
@@ -81,8 +79,8 @@
   <div class="wrap footer-grid">
     <div class="footer-brand">
       <a class="brand" href="{{ url() }}"><img src="{{ asset('img/icon.svg') }}" alt="" width="28" height="28"><span>DigUp</span></a>
-      <p>{{ site.tagline }} Search the files on your computer by what's in them, with {{ site.model.by }}'s {{ site.model.name }}.</p>
-      <p class="footer-small">Free and open source under the MIT license. Made by <a href="{{ site.author_url }}">{{ site.author }}</a>.</p>
+      <p>{{ site.tagline }} Search the files on your computer by what's in them — engine, REST API and MCP server in pure Rust, powered by {{ site.model.by }}'s {{ site.model.name }}.</p>
+      <p class="footer-small">Free and open source under the MIT license. A pure-Rust port of <a href="{{ site.upstream }}">the original DigUp</a> by <a href="{{ site.author_url }}">{{ site.author }}</a>.</p>
     </div>
     <div>
       <h2>Get DigUp</h2>
@@ -111,12 +109,13 @@
         <li><a href="{{ url('docs/how-it-works/') }}">How it works</a></li>
         <li><a href="{{ url('docs/contributing/') }}">Contributing</a></li>
         <li><a href="{{ url('docs/credits/') }}">Credits and licenses</a></li>
-        <li><a href="{{ url('donate/') }}">Donate</a></li>
+        <li><a href="{{ site.releases }}">Releases</a></li>
       </ul>
     </div>
   </div>
   <div class="wrap footer-legal">
-    <p>DigUp is built on <a href="{{ site.model.url }}">{{ site.model.name }}</a> by {{ site.model.by }} ({{ site.model.license }}) and <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> (MIT). It isn't affiliated with Google, Apple or Microsoft. Gemma is a trademark of Google LLC; Mac and Spotlight are trademarks of Apple Inc.; Windows is a trademark of Microsoft Corporation.</p>
+    <p>DigUp is a pure-Rust port of <a href="{{ site.upstream }}">the original DigUp</a> by <a href="{{ site.author_url }}">{{ site.author }}</a>. It runs <a href="{{ site.model.url }}">{{ site.model.name }}</a> by {{ site.model.by }} ({{ site.model.license }}) through <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> (MIT); the desktop app is built with <a href="https://tauri.app">Tauri</a> (MIT/Apache-2.0). It isn't affiliated with Google, Apple or Microsoft. Gemma is a trademark of Google LLC; Mac and Spotlight are trademarks of Apple Inc.; Windows is a trademark of Microsoft Corporation.</p>
+    <p>Face recognition is off until you enable it. DigUp ships no face-model weights: the packs the People tab uses are downloaded at your own direction, under their publishers' terms — most are research- or non-commercial-licensed, their training datasets included — and DigUp grants no rights over any training data. Face vectors live in a local store on your machine; disabling the feature deletes them, and it never deletes your photos.</p>
     <p>This site sets no cookies and runs no analytics. <a href="{{ url('changelog/feed.xml') }}">Release feed</a></p>
   </div>
 </footer>

@@ -11,7 +11,7 @@ order = 3
 
 :::: tabs
 ::: tab Mac
-A recording or a video opens at its moment in QuickTime Player or IINA. The first time, macOS asks whether DigUp may control QuickTime Player; DigUp uses that only to start it at the moment. If you said no, turn it on in System Settings → Privacy & Security → Automation → DigUp. Other players open the file from the start.
+A recording or a video opens in the app macOS opens that file with, from the start — DigUp can't tell it the moment yet. DigUp's own preview plays the recording from the moment that matched.
 :::
 ::: tab Windows
 A recording or a video opens at its moment in VLC, mpv or MPC-HC (and MPC-BE), when it's the app Windows opens that file with. Other players open the file from the start.
@@ -25,7 +25,7 @@ A recording or a video opens at its moment in VLC or mpv, when it's your default
 
 :::: tabs
 ::: tab Mac
-A PDF opens in Preview with words from the page that matched in its search box, so Preview lists the matches page by page in its sidebar. Preview doesn't jump to the page by itself; <kbd>Space</kbd> in DigUp shows Quick Look right at the page.
+A PDF opens in Preview from the first page — DigUp can't tell it the page yet. DigUp's preview shows the page that matched, and <kbd>Space</kbd> shows it big.
 :::
 ::: tab Windows
 A PDF opens at the page in Edge, Chrome, Firefox, Brave, Acrobat or SumatraPDF, when it's the app Windows opens PDFs with. Other viewers open it at the first page.
@@ -39,7 +39,7 @@ A PDF opens at the page in Evince (and Papers, Atril or Xreader), Okular, Firefo
 
 ## Code
 
-Code opens in the editor you choose in Settings, at the line that matched: {{ site.editors.all }}, and on a Mac also {{ site.editors.mac }}, on Windows also {{ site.editors.windows }}. See [Code search](/docs/code-search/).
+Code opens in the editor you choose in Settings, at the line that matched: {{ site.editors.all }}. See [Code search](/docs/code-search/).
 
 ## Everything else
 

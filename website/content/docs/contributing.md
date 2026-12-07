@@ -5,7 +5,7 @@ section = "Project"
 order = 1
 +++
 
-DigUp is a small project with one maintainer and a plan for where it's going. Reports, ideas and fixes are welcome, and a few notes up front save everyone time.
+DigUp is a small project with a plan for where it's going. Reports, ideas and fixes are welcome, and a few notes up front save everyone time.
 
 ## Open an issue first
 
@@ -18,7 +18,7 @@ DigUp keeps everything on your computer, so changes that send data elsewhere, li
 Once an issue says go:
 
 - Keep it to one fix or one feature, with the reason in the description.
-- Make sure `cargo test --workspace` passes (the engine suite in `crates/`), and `cargo test` in `shell/src-tauri` if you change the Windows/Linux/macOS app.
+- Make sure `cargo fmt --check`, `cargo clippy` and `cargo test --workspace` pass (the engine suite in `crates/`, which is what CI runs), and `cargo test` in `shell/src-tauri` if you change the desktop app.
 - If it changes what search returns, run the evals in `evals/` before and after, and include both results.
 - For speed or memory changes, measure before and after on the same computer.
 
@@ -33,21 +33,26 @@ The engine is Rust on every system. You'll need a Rust toolchain (the workspace 
 the usual build tools.
 
 ```sh
-git clone {{ site.github }} && cd DigUp
+git clone {{ site.github }} && cd DigUp-RS
 scripts/fetch-vendor.sh             # SQLite/FTS5, stb, miniz, PDFium at pinned hashes
 scripts/build-llama.sh              # llama.cpp at a pinned tag, with a one-line patch
 scripts/build-ffmpeg.sh             # the small ffmpeg the packages carry
 cargo test --workspace              # the engine suite; model-pinned tests skip without the models
-cargo build --release -p digup-cli  # target/release/digup — the CLI and the shell's helper
+cargo build --release -p digup-cli  # target/release/digup — the CLI and the app's helper
 ```
 :::
-::: tab Windows and Linux
-`scripts/package-linux.sh` makes the .deb and the AppImage, `scripts/package-windows.sh` the
-NSIS installer: each builds the Rust helper, stages the C libraries beside it, and bundles the
-Tauri shell. `scripts/rust/package-*.sh` ship the payload tarballs (the same file set the Docker
-payload stage ships). On Windows run them in Git for Windows' bash inside a Visual Studio
-developer environment. [The packages workflow]({{ site.github }}/blob/main/.github/workflows/packages.yml)
-has every step, down to the packages each system needs.
+::: tab Packages
+The app bundles and the CLI tarballs are built by the scripts in `scripts/` and
+`scripts/rust/`, on the architecture they're for — native builds only, never under
+emulation:
+
+- `scripts/package-linux.sh` — the .deb and the AppImage (the Tauri shell with the helper inside)
+- `scripts/package-windows.sh` — the NSIS installer (run it in Git for Windows' bash inside a Visual Studio developer environment)
+- `scripts/rust/package-macos.sh` — the macOS payload, universal when both toolchains are present
+- `scripts/rust/package-linux.sh [--shell]` and `scripts/rust/package-windows.sh [--shell]` — the CLI tarballs and zips, and with `--shell` the app bundles too
+
+[The packages workflow]({{ site.github }}/blob/main/.github/workflows/packages.yml) has every
+step, down to the packages each system needs.
 :::
 ::::
 
@@ -59,6 +64,6 @@ The search engine is the Rust `crates/` workspace — extraction, scoring and ve
 
 This website is in `website/`: Markdown pages in `website/content/`, built with `uv run website/build.py --serve`. A fix to the docs is as welcome as a fix to the code.
 
-## Supporting the project
+## The project
 
-DigUp is free and stays that way. If it helps you, you can [support it]({{ site.support }}). Stars, good bug reports and telling people about it help just as much.
+DigUp is free and stays that way — stars, good bug reports and telling people about it help just as much as code. DigUp was created by {{ site.author }}; {{ site.repo }} is the community's pure-Rust port of it, kept byte-compatible with the original's indexes.

@@ -12,19 +12,15 @@ DigUp keeps its model, its index and its settings in a few known places, so remo
 Quit DigUp from its menu, then:
 
 1. Delete DigUp from Applications.
-2. Delete `{{ site.paths.mac_data }}`, which holds the model and the indexes.
-3. Delete `{{ site.paths.mac_settings }}`, its settings.
-
-With Homebrew, this does all three:
-
-```sh
-brew uninstall --cask --zap digup
-```
+2. Delete `~/.local/share/digup` — the index.
+3. Delete `~/Library/Application Support/DigUp` — the model.
+4. Delete `~/Library/Application Support/com.abdurrahim.DigUp` — the settings, and the face vectors if you turned People on.
+5. Delete `~/Library/Logs/com.abdurrahim.DigUp` — the logs.
 :::
 ::: tab Windows
-Uninstall DigUp in Settings → Apps → Installed apps. Tick "Delete the application data" to remove the model and the index too.
+Uninstall DigUp in Settings → Apps → Installed apps. Tick "Delete the application data" to remove the model and the index too — they live in `%LOCALAPPDATA%\DigUp`.
 
-By hand, they're in `{{ site.paths.windows_data }}` (the model and the index) and `{{ site.paths.windows_app }}` (settings and logs).
+By hand, the settings and the face vectors are in `%APPDATA%\com.abdurrahim.DigUp`, and the logs in `%LOCALAPPDATA%\com.abdurrahim.DigUp\logs`.
 :::
 ::: tab Linux
 Remove the package, or delete the AppImage:
@@ -35,9 +31,10 @@ sudo apt remove dig-up
 
 Then delete:
 
-- `{{ site.paths.linux_data }}`, the model and the index
-- `{{ site.paths.linux_config }}` and `{{ site.paths.linux_app }}`, settings and logs
-- `{{ site.paths.linux_autostart }}`, if DigUp opened at login
+- `~/.local/share/digup` — the model and the index
+- `~/.config/com.abdurrahim.DigUp` — the settings, and the face vectors if you turned People on
+- `~/.local/share/com.abdurrahim.DigUp` — the logs
+- the autostart entry in `~/.config/autostart`, if DigUp opened at login
 
 On GNOME, also remove DigUp's shortcut in Settings → Keyboard → Keyboard Shortcuts.
 :::

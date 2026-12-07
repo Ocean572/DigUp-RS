@@ -11,8 +11,10 @@ Nothing you index leaves your computer. This page says exactly what DigUp does, 
 
 DigUp goes online for two things only.
 
-1. The model, once. On first launch it downloads the two model files ({{ site.model.download }}) from [Hugging Face]({{ site.model.gguf_url }}), checks their size and SHA-256 against values built into the app, and keeps them. On a Mac you can also hand it files downloaded elsewhere.
+1. The model, once. On first launch it downloads the two model files ({{ site.model.download }}) from [Hugging Face]({{ site.model.gguf_url }}), checks their size and SHA-256 against values built into the app, and keeps them. The `digup` command can do the same download from a terminal, and takes the files from the Hugging Face cache on your computer when they're there.
 2. An update check, once a day. It asks GitHub for a small file listing the current release. The request carries what any download does, like the app's version and your system type, and nothing about your files or searches. Turn it off in Settings → General; an update is installed only when you choose it.
+
+Two more downloads are yours to direct, never automatic: the OCR weights (about 12 MB, so the text inside screenshots and scanned pages becomes searchable) and the face-model packs, if you turn People on. Both come with `digup download-model`, and DigUp checks their SHA-256 like the model's.
 
 There's no account, no telemetry, no crash reporting and no analytics. Your searches are read by the model on your computer and never sent anywhere.
 
@@ -32,8 +34,8 @@ While it indexes, DigUp writes temporary resized copies of what the model reads 
 
 ## Signing and updates
 
-- The Mac app is signed with the developer's Apple Developer ID, notarized by Apple, and runs with the hardened runtime. Its updates are signed with a separate key whose public half the app carries, and it refuses an update that isn't signed with it.
-- The Windows installer isn't code-signed yet, so Windows asks before running it. Updates to it and to the Linux AppImage are signed, and the app checks the signature before installing.
+- The Mac builds aren't notarized by Apple yet, so macOS asks before the first launch (right-click, Open). Updates to the Mac app, the Windows installer and the Linux AppImage are signed with a key whose public half the app carries, and it refuses an update that isn't signed with it. With the .deb, replacing the app needs admin rights, so DigUp opens the release page instead.
+- The Windows installer isn't code-signed yet, so Windows asks before running it.
 - Every file on GitHub Releases shows its SHA-256, and the [download page](/download/) repeats it.
 - The project is open source under the MIT license and builds from the repository with pinned dependencies, so what runs can be checked against what's published.
 

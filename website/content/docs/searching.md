@@ -32,7 +32,7 @@ You can change the shortcut in Settings → General. On GNOME and KDE under Wayl
 
 ## The search window
 
-<kbd>⌘</kbd><kbd>O</kbd> (or <kbd>Ctrl</kbd><kbd>O</kbd>) opens the same search in a window. It has filters by kind (All, Screenshots, Images, Docs, Video, Audio, and Code when [code search](/docs/code-search/) is on), a grid for pictures and screenshots, and the same preview. Opening DigUp from Applications, the Start menu or your app list shows this window too.
+<kbd>⌘</kbd><kbd>O</kbd> (or <kbd>Ctrl</kbd><kbd>O</kbd>) opens the same search in a window. It has filters by kind (All, Screenshots, Images, Documents, Video, Audio, and Code when [code search](/docs/code-search/) is on), a grid for pictures and screenshots, and the same preview. Opening DigUp from Applications, the Start menu or your app list shows this window too.
 
 ## While the first pass runs
 

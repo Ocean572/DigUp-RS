@@ -2,8 +2,7 @@
 #
 # Each problem: a stable `id` (it's the link people share, so don't change it), the `area` it belongs to, a `title`
 # that describes the symptom the way someone would put it, the `platforms` it happens on, and a Markdown `body`
-# (what's going on, then what to do). `fixed` says which release fixed it, by system; "next" means the release after
-# the current one, and should be replaced with the version once it's out.
+# (what's going on, then what to do).
 
 [[areas]]
 id = "installing"
@@ -33,6 +32,14 @@ title = "The shortcut and the tray"
 id = "updates"
 title = "Updates"
 
+[[areas]]
+id = "command-line"
+title = "The command line"
+
+[[areas]]
+id = "server"
+title = "The server"
+
 [[problem]]
 id = "windows-smartscreen"
 area = "installing"
@@ -50,7 +57,9 @@ area = "installing"
 title = "DigUp won't open on my Mac"
 platforms = ["mac"]
 body = """
-DigUp needs {{ site.requirements.mac }}; it doesn't run on Intel Macs. If your Mac fits and DigUp still won't open, note any message macOS shows and include it in a [bug report](/docs/report-a-bug/).
+The Mac builds aren't notarized by Apple yet, so macOS stops DigUp the first time: right-click DigUp in your Applications folder and choose **Open** — once is enough.
+
+The download is one universal build for Apple Silicon and Intel, so it runs on either. If DigUp still won't open, note any message macOS shows and include it in a [bug report](/docs/report-a-bug/).
 """
 
 [[problem]]
@@ -70,7 +79,11 @@ platforms = ["mac", "windows", "linux"]
 body = """
 DigUp downloads two files from Hugging Face, once ({{ site.model.download }} together). Some networks block Hugging Face, and a firewall or a proxy can stop the download. A download that only stopped partway resumes where it left off when DigUp opens again.
 
-On a Mac, download the two files on another network and choose them with **Use Files…** in Settings → Storage; **Copy Links** there copies their addresses. DigUp checks each file's size and SHA-256 before it uses it.
+The `digup` command can do the download too, with the same resume and the same size and SHA-256 checks:
+
+```sh
+digup download-model
+```
 
 On every system, DigUp also takes the files from the Hugging Face cache on your computer when they're there. With the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli), on a network that reaches Hugging Face:
 
@@ -78,17 +91,16 @@ On every system, DigUp also takes the files from the Hugging Face cache on your 
 hf download {{ site.model.gguf }} {{ site.model.text_file }} {{ site.model.mmproj_file }} --revision {{ site.model.revision }}
 ```
 
-Then open DigUp again.
+Then open DigUp again, or run `digup download-model` to have it checked into the models folder.
 """
 
 [[problem]]
 id = "linux-download-stops"
 area = "model"
-title = "On Linux, the model download stops after each file"
+title = "The model download stops after each file"
 platforms = ["linux"]
-fixed = { linux = "0.7.0-beta.2" }
 body = """
-On some distributions, Debian 13 and Ubuntu 26.04 among them, the download stopped after each file it finished, and DigUp had to be opened again to go on. It finishes in one go since 0.7.0-beta.2, and since 0.7.0-beta.3 DigUp checks the files once more before calling a download failed. Update to the latest beta.
+Older DigUp versions stopped after each file they finished on some distributions, and had to be opened again to go on. The download runs to the end in one go now, and a download that stopped partway resumes where it left off. If it still stops, run `digup download-model` from a terminal — it resumes and checks each file — and include what the terminal says in a [bug report](/docs/report-a-bug/).
 """
 
 [[problem]]
@@ -100,11 +112,11 @@ body = """
 A few things explain most cases:
 
 - The model isn't in yet. Until both files are downloaded, only file names are searchable and nothing counts as indexed.
-- The files aren't of a kind DigUp reads, or they're in a part of the folder it leaves out. Click "N not read" next to the folder in Settings → Folders to see why: inside code projects, only in the cloud, types DigUp doesn't read, or folders that look like datasets.
+- The files aren't of a kind DigUp reads, or they're in a part of the folder it leaves out. Click "N not read" next to the folder in Settings → Folders to see why: inside code projects, in the cloud only, types DigUp doesn't read, or folders that look like datasets.
 - Code folders are read after your other folders, so they show nothing at first.
-- Indexing is paused or waiting: for a charger on a Mac, for the hours you set, or for Low Power Mode to end.
+- Indexing is paused, or waiting for the hours you set in Settings → Folders.
 
-On Windows, a file between 2 and 4 GB in a folder used to stop indexing before it started; that's fixed since 0.7.0-beta.2. If none of this fits, a [bug report](/docs/report-a-bug/) with the logs helps.
+If none of this fits, a [bug report](/docs/report-a-bug/) with the logs helps.
 """
 
 [[problem]]
@@ -112,11 +124,8 @@ id = "only-screenshots"
 area = "indexing"
 title = "A folder I chose only has its screenshots indexed"
 platforms = ["mac", "windows", "linux"]
-fixed = { mac = "0.6.2", windows = "0.7.0-beta.3", linux = "0.7.0-beta.3" }
 body = """
-A folder with a `.git`, a `package.json`, a `requirements.txt` or the like counts as a code project, and inside code projects only screenshots are read. Before these versions that applied to a folder you chose too, so a home folder with its dotfiles in git kept only its screenshots.
-
-Now a folder you choose is always read whole. Folders inside it that look like code projects still give only their screenshots; to read one of them whole, add it as a folder of its own.
+A folder with a `.git`, a `package.json`, a `requirements.txt` or the like counts as a code project, and inside code projects only screenshots are read. A folder you choose yourself is always read whole, even when it holds a code project — but folders inside it that look like code projects still give only their screenshots. To read one of them whole, add it as a folder of its own, or give it to code search in Settings → Code.
 """
 
 [[problem]]
@@ -133,11 +142,10 @@ id = "date-named-photos"
 area = "indexing"
 title = "A folder of phone photos named by date is skipped"
 platforms = ["mac", "windows", "linux"]
-fixed = { windows = "0.7.0-beta.3", linux = "0.7.0-beta.3", mac = "next" }
 body = """
-Folders with hundreds of machine-named files of one kind are skipped as datasets, like training data. Photos named by date and time, like Samsung's `20261021_143022.jpg`, were taken for one.
+Folders with hundreds of machine-named files of one kind are skipped as datasets, like training data. Names that start with a date — photos named by date and time, like Samsung's `20261021_143022.jpg` — are never taken for machine-made ones, so folders of them are indexed like any other.
 
-Until your version has the fix, add that folder itself as a folder to search: a folder you choose is never taken for a dataset.
+If a folder of phone photos is still skipped, turn on Index dataset folders in Settings → Folders, or add the folder itself as a folder to search: a folder you choose is never taken for a dataset. Click "N not read" in Settings → Folders to see the reason a file was left out.
 """
 
 [[problem]]
@@ -146,7 +154,7 @@ area = "indexing"
 title = "Indexing seems stuck on one file"
 platforms = ["mac", "windows", "linux"]
 body = """
-If reading one file runs away (a damaged PDF once took tens of gigabytes inside the system's own reader), DigUp stops it, skips that file and goes on. Pause and Quit work even while it's on a difficult file.
+If reading one file runs away, DigUp stops it, skips that file and goes on. Pause and Quit work even while it's on a difficult file.
 
 If the same file stops indexing again and again, its name is in the logs. A [bug report](/docs/report-a-bug/) with the kind of file and the log lines helps; whether to share the file itself is up to you.
 """
@@ -157,7 +165,7 @@ area = "indexing"
 title = "The first pass is taking hours"
 platforms = ["mac", "windows", "linux"]
 body = """
-It can, once. On a processor alone a picture takes a few seconds, so a large photo library takes hours on a computer without a usable graphics card; on a Mac, a big Downloads folder takes about an hour. After the first pass, only new and changed files are read. Things that help:
+It can, once. On a processor alone a picture takes a few seconds, so a large photo library takes hours on a computer without a usable graphics card. After the first pass, only new and changed files are read. Things that help:
 
 - Skip subfolders you don't need searched, like years of raw footage, in Settings → Folders.
 - Let it run at night with Index only at set hours.
@@ -169,23 +177,21 @@ You can search while it runs; the newest files go first.
 [[problem]]
 id = "battery-drain"
 area = "indexing"
-title = "DigUp drains the battery or keeps the CPU busy after the first pass"
-platforms = ["mac"]
-fixed = { mac = "0.6.2" }
+title = "DigUp keeps the CPU busy after the first pass"
+platforms = ["mac", "windows", "linux"]
 body = """
-Two causes are fixed: a folder where something rewrites files all the time (a database, logs, a build) made DigUp check every folder every few seconds, and iCloud Drive or Google Drive folders made every check take minutes. Update to the latest version.
+The first pass itself is heavy; after it, DigUp only reads what's new or changed. If the processor stays busy, a folder may be changing constantly — a database, a log file, a build — and DigUp waits for it to settle, syncing at most every ten minutes while it does.
 
-The first pass itself is heavy. To keep it off battery, turn off Index on battery power in Settings → Folders, or keep it to the night with Index only at set hours.
+To keep the first pass out of your working hours, use Index only at set hours in Settings → Folders. If the CPU stays busy with nothing changing, a [bug report](/docs/report-a-bug/) with the logs helps.
 """
 
 [[problem]]
 id = "idle-memory"
 area = "indexing"
 title = "DigUp keeps memory in use while idle"
-platforms = ["mac", "linux"]
-fixed = { linux = "0.7.0-beta.3" }
+platforms = ["mac", "windows", "linux"]
 body = """
-While you search, a helper keeps the text part of the model in memory (about 250 MB) so results come fast, and quits after ten minutes without a search. On Linux the search helper used to stay; it quits the same way since 0.7.0-beta.3. The app itself stays small, about {{ site.numbers.idle_mac }} on a Mac while idle. During the first pass the indexing helper uses more, up to about 2 GB on a Mac, and quits when it's done.
+While you search, a helper keeps the text part of the model in memory so results come fast, and quits after ten minutes without a search; the next search loads it again, which is why the first result after a pause is the slow one. During the first pass, the indexing helper uses more memory and quits when it's done. The app itself stays small. If memory stays high with nothing running, a [bug report](/docs/report-a-bug/) with the logs helps.
 """
 
 [[problem]]
@@ -214,9 +220,9 @@ Then describe it another way, or add a word you know is in it. [Writing a good s
 id = "screenshot-text"
 area = "searching"
 title = "A code or number typed into the search doesn't find a screenshot"
-platforms = ["windows", "linux"]
+platforms = ["mac", "windows", "linux"]
 body = """
-On Windows and Linux, the text inside screenshots isn't read yet, so a screenshot is found by what it shows rather than by an exact code or number in it. On a Mac, Apple's text recognition reads it, for about 25 languages.
+The text inside screenshots and scanned pages is read by DigUp's OCR, on every system — but its weights are a one-time download, not part of the app. Run `digup download-model --ocr` with the `digup` that ships inside the app, or with a CLI tarball, and the text becomes searchable at the next index. Until then, a screenshot is found by what it shows rather than by an exact code or number in it.
 """
 
 [[problem]]
@@ -234,9 +240,9 @@ area = "opening"
 title = "A video or recording opens from the start"
 platforms = ["mac", "windows", "linux"]
 body = """
-DigUp tells the app that opens the file where to start, when that app can be told: QuickTime Player and IINA on a Mac; VLC, mpv and MPC-HC on Windows; VLC and mpv on Linux. Other apps open the file from the start, and <kbd>Space</kbd> in DigUp plays it from the moment in the preview.
+DigUp tells the app that opens the file where to start, when that app can be told: VLC, mpv and MPC-HC (and MPC-BE) on Windows; VLC and mpv on Linux. On a Mac, DigUp can't tell the player the moment yet, so the file opens from the start. A player installed as a Flatpak can't be told the moment either.
 
-On a Mac, if QuickTime Player opens from the start, DigUp may not be allowed to control it. Turn it on in System Settings → Privacy & Security → Automation → DigUp → QuickTime Player. On Linux, a player installed as a Flatpak can't be told the moment.
+DigUp's own preview always plays a recording from the moment that matched: the preview pane does, and <kbd>Space</kbd> shows it big.
 """
 
 [[problem]]
@@ -245,9 +251,9 @@ area = "opening"
 title = "A PDF opens at the first page"
 platforms = ["mac", "windows", "linux"]
 body = """
-On a Mac, Preview opens with words from the matching page in its search box and lists the matches by page in its sidebar; it doesn't jump to the page by itself. <kbd>Space</kbd> in DigUp shows Quick Look right at the page.
+On a Mac, DigUp can't tell the PDF viewer the page yet, so it opens at the first page. <kbd>Space</kbd> in DigUp shows the page that matched, big.
 
-On Windows and Linux, a PDF opens at the page in viewers that can be told one: Edge, Chrome, Firefox, Brave, Acrobat and SumatraPDF on Windows; Evince, Papers, Okular, Firefox and Chrome on Linux. Make one of them your default PDF app, or use <kbd>Space</kbd> for the preview.
+On Windows and Linux, a PDF opens at the page in viewers that can be told one: Edge, Chrome, Firefox, Brave, Acrobat and SumatraPDF on Windows; Evince (and Papers, Atril or Xreader), Okular, Firefox, Chrome, Chromium and Brave on Linux. Make one of them your default PDF app. A viewer installed as a Flatpak opens at the first page.
 """
 
 [[problem]]
@@ -258,7 +264,7 @@ platforms = ["linux"]
 body = """
 On GNOME and KDE under Wayland, apps can't set global shortcuts, so DigUp adds <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Space</kbd> to the desktop's own settings during setup. Look for it in Settings → Keyboard → Keyboard Shortcuts on GNOME, or System Settings → Shortcuts on KDE, and change it there.
 
-On other Wayland desktops, like Sway or Hyprland, bind a shortcut yourself: Settings in DigUp shows the command, DigUp's path followed by `--toggle`.
+On other Wayland desktops, like Sway or Hyprland, bind a shortcut yourself: DigUp's settings show the command — DigUp's path followed by `--toggle`.
 """
 
 [[problem]]
@@ -289,10 +295,52 @@ That's expected: a .deb is installed with apt, so DigUp tells you when there's a
 """
 
 [[problem]]
-id = "brew-upgrade"
-area = "updates"
-title = "brew upgrade doesn't update DigUp"
-platforms = ["mac"]
+id = "cli-empty-search"
+area = "command-line"
+title = "digup search finds nothing although the app has results"
+platforms = ["mac", "windows", "linux"]
 body = """
-DigUp updates itself, so Homebrew leaves it to do that and `brew upgrade` skips it. Use DigUp → Check for Updates…, or leave Check for updates automatically on in Settings → General.
+The `digup` command searches the index folder it's pointed at. On a Mac and on Linux that's the app's index by default. On Windows it isn't: the command's default index folder is `<your home>\\.local\\share\\digup\\index`, while the app's index is in `%LOCALAPPDATA%\\DigUp\\index` — Settings → Storage shows where that is. Point the command at it:
+
+```sh
+digup search "your words" --index "%LOCALAPPDATA%\\DigUp\\index"
+```
+
+If the command says the model isn't there, it's looking in a different models folder than the app's; `DIGUP_MODELS` names the app's (Settings → Storage shows it).
+"""
+
+[[problem]]
+id = "server-409"
+area = "server"
+title = "POST /api/v1/index answers 409"
+body = """
+A job is already running for that index — one writer at a time, by design. Busy means a job is running, not that something is wrong: watch it in the web UI, or `GET /api/v1/jobs`, and start again when it's done. Never try to force a second index job against the same folder.
+"""
+
+[[problem]]
+id = "server-503"
+area = "server"
+title = "The server answers 503, or /api/v1/health answers 503"
+body = """
+The searcher is warming up or being respawned — around twenty to thirty seconds after the container starts, or after a searcher exit. The container is healthy; the API is honest. Treat 503 as "try again in a moment" — the health check counts it as alive on purpose.
+"""
+
+[[problem]]
+id = "server-401"
+area = "server"
+title = "The server answers 401 or 403 on search"
+body = """
+A guarded deployment wants a token: `Authorization: Bearer <token>`, the read token for searches. No credential, or one that isn't this server's, answers `401`; a read token on an endpoint that also indexes answers `403` saying so. Tokens are minted into the config folder when the deployment mints keys; see the [REST API](/docs/api/).
+"""
+
+[[problem]]
+id = "server-empty-search"
+area = "server"
+title = "The server's searches come back empty"
+body = """
+The server answers only for files under the roots it was started with. If the media folder was moved or remounted at a new path, the rows from the old path fall out of scope, and searches come back thin or empty. Re-index with prune so the old rows are retired:
+
+```sh
+curl -s -X POST http://127.0.0.1:8787/api/v1/index -H 'content-type: application/json' -d '{"prune": true}'
+```
 """

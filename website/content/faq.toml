@@ -21,13 +21,21 @@ title = "Files and languages"
 id = "platforms"
 title = "Mac, Windows and Linux"
 
+[[groups]]
+id = "search"
+title = "Search itself"
+
+[[groups]]
+id = "command-line"
+title = "Terminals, scripts and assistants"
+
 [[question]]
 id = "what-is-digup"
 group = "about"
 home = true
 title = "What is DigUp?"
 body = """
-A search app for the files on your computer. It runs {{ site.model.by }}'s {{ site.model.name }}, a model that puts text, pictures, sound and video in one shared space, on your own machine. You describe what you remember, and it finds the photo, the PDF page, the minute in a recording or the moment in a video. It's free and open source, on a Mac, on Windows and on Linux.
+A search app for the files on your computer, written in pure Rust. It runs {{ site.model.by }}'s {{ site.model.name }}, a model that puts text, pictures, sound and video in one shared space, on your own machine. You describe what you remember, and it finds the photo, the PDF page, the minute in a recording or the moment in a video. It's free and open source, on a Mac, on Windows and on Linux — and the same engine also runs as a command-line program, an HTTP server and an MCP server for assistants.
 """
 
 [[question]]
@@ -44,7 +52,7 @@ id = "chatbot"
 group = "about"
 title = "Does it answer questions about my files, like a chatbot?"
 body = """
-No. DigUp is a search: you describe what you remember and it finds the file and the place in it. No language model writes answers, and nothing is sent anywhere.
+No. DigUp is a search: you describe what you remember and it finds the file and the place in it. No language model writes answers, and nothing is sent anywhere. Your assistant can search through DigUp, though — see [MCP](/docs/mcp/).
 """
 
 [[question]]
@@ -52,7 +60,7 @@ id = "free"
 group = "about"
 title = "Is it free?"
 body = """
-Yes. DigUp is open source under the MIT license, with no account, subscription or paid tier. If it helps you, you can [support it]({{ site.support }}), but you don't have to.
+Yes. DigUp is open source under the MIT license, with no account, subscription or paid tier. If it helps you, a star on [GitHub]({{ site.github }}), a good bug report, or telling people about it is plenty.
 """
 
 [[question]]
@@ -60,7 +68,15 @@ id = "official"
 group = "about"
 title = "Where do I get the official DigUp?"
 body = """
-From this site, the [GitHub repository]({{ site.github }}) and the Homebrew tap `arahim3/tap`. Every download comes from [GitHub Releases]({{ site.releases }}). Other sites offering DigUp aren't the project's; don't download from them.
+From this site and the [GitHub repository]({{ site.github }}). Every download comes from [GitHub Releases]({{ site.releases }}), and the app's update feeds point at the same place. Other sites offering DigUp aren't the project's; don't download from them.
+"""
+
+[[question]]
+id = "rust-port"
+group = "about"
+title = "Is this the same DigUp as before?"
+body = """
+DigUp was created by {{ site.author }}; this is the community's pure-Rust port of it, [{{ site.repo }}]({{ site.github }}). The engine, the CLI, the server and the app share one index format, so an index written by either works in both, and the search is the same search. The builds on this site are the Rust ones.
 """
 
 [[question]]
@@ -76,7 +92,15 @@ id = "embedding-server"
 group = "about"
 title = "Can the model run on another machine, like a home server?"
 body = """
-Not yet. An option to use your own embedding server is planned. Until then, the model runs on the same computer as DigUp.
+The app searches on the computer it runs on; there's no setting to point it at another machine's model. To search from more than one computer, run [digup-server](/docs/server/) on your own machine or home server: it serves the same engine over REST, MCP and a web UI, and any computer on your network can search it.
+"""
+
+[[question]]
+id = "status"
+group = "about"
+title = "Is it stable?"
+body = """
+The command-line program and the server are stable. The Mac, Windows and Linux apps are stable; the Windows and Linux apps are newer on their systems, so expect some rough edges and please [report them]({{ site.issues }}). See [Updates and versions](/docs/updates/).
 """
 
 [[question]]
@@ -85,7 +109,7 @@ group = "privacy"
 home = true
 title = "What does DigUp send over the network?"
 body = """
-Nothing you index leaves your computer. DigUp goes online for two things: to download the model once, from Hugging Face, and to check for updates once a day, on GitHub. The update check sends nothing about your files, and you can turn it off in Settings → General. No account, no telemetry. [Privacy and security](/docs/privacy/) has the details.
+Nothing you index leaves your computer. DigUp goes online for two things: to download the model once, from Hugging Face, and to check for updates once a day, on GitHub. The update check sends nothing about your files, and you can turn it off in Settings → General. Two more downloads are yours to direct: the OCR weights (about 12 MB), and the face-model packs if you turn People on. No account, no telemetry. [Privacy and security](/docs/privacy/) has the details.
 """
 
 [[question]]
@@ -113,12 +137,20 @@ Yes. Don't choose it, or skip it in Settings → Folders with Skip a Folder… o
 """
 
 [[question]]
+id = "faces"
+group = "privacy"
+title = "What about face search — is it safe?"
+body = """
+Face search is off until you turn it on in Settings → People, and DigUp ships no face-model weights: the packs are downloads you direct, under their publishers' terms. Face vectors live in a local store on your machine; turning the feature off deletes them, and it never deletes your photos.
+"""
+
+[[question]]
 id = "download-size"
 group = "performance"
 home = true
-title = "Why is the download 865 MB?"
+title = "Why is the model download 865 MB?"
 body = """
-That's the model: the text part ({{ site.model.text_part }}) and the image and audio encoders ({{ site.model.encoders }}). It downloads once. The app itself is about 20 MB on a Mac, and 40 to 140 MB on Windows and Linux, depending on the package, since those carry their own PDF, video and image readers.
+That's the model: the text part ({{ site.model.text_part }}) and the image and audio encoders ({{ site.model.encoders }}). It downloads once, on first launch. The app itself is smaller — the [download page](/download/) shows each build's size — and the CLI tarball carries the engine and its libraries in one folder.
 """
 
 [[question]]
@@ -127,7 +159,7 @@ group = "performance"
 home = true
 title = "Will it slow my computer down?"
 body = """
-Only the first pass is heavy, and it happens once. After that DigUp reads only what's new or changed. The model runs in a separate helper that quits when it's done, and the search side only loads while you search. On a Mac, Low Power Mode and a hot Mac make the first pass wait, and Index only at set hours can keep it to the night.
+Only the first pass is heavy, and it happens once. After that DigUp reads only what's new or changed. The model runs in a separate helper that quits when it's done, and the search helper loads while you search and quits after ten minutes without one. Index only at set hours keeps the first pass to the hours you choose.
 """
 
 [[question]]
@@ -135,7 +167,7 @@ id = "first-pass"
 group = "performance"
 title = "How long does the first pass take?"
 body = """
-On a Mac, a few minutes for a few hundred files, and about an hour for a big Downloads folder. On Windows and Linux it depends on whether the model runs on the graphics card: on a processor alone a picture takes a few seconds (about five on a 2017 laptop's Core i5), so a large photo library can take hours. Setup and Settings show the estimate for each folder, measured on your computer.
+It depends on what's there and on your machine. Setup and Add Folders show the estimate for each folder before anything runs, measured on your computer, and the estimates get better as DigUp learns how long each kind of file takes there. On a graphics card the first pass is much quicker; on a processor alone a picture takes a few seconds, so a large photo library can take hours.
 """
 
 [[question]]
@@ -143,7 +175,7 @@ id = "index-size"
 group = "performance"
 title = "How big does the index get?"
 body = """
-It depends on what your files are more than on how much space they take. Measured on the project's test files: a photo adds about 1.6 KB, a screenshot about 3 KB with its text, a PDF page about 6 KB, an hour of audio about 0.25 MB, an hour of video 1 to 2 MB, and documents 2 to 3 times the size of their text. So 100,000 photos come to about 160 MB, and text is what adds up: about 2 MB for a 300-page book. The model is {{ site.model.download }} on top.
+It depends on what your files are more than on how much space they take. A photo or a screenshot adds a couple of kilobytes, a PDF page a few more, and text is what adds up: a long document is a few megabytes. The index is one SQLite file, and Settings → Storage shows how big it has become. The model is {{ site.model.download }} on top.
 """
 
 [[question]]
@@ -151,7 +183,7 @@ id = "ssd"
 group = "performance"
 title = "Does it keep scanning, and wear out my SSD?"
 body = """
-No. After the first pass DigUp doesn't rescan: the system tells it which folders changed, and it reads only what's new or changed. Reading doesn't wear an SSD; writing does, and after the first pass that's a few KB for each new file.
+No. After the first pass DigUp doesn't rescan: the system tells it which folders changed, and it reads only what's new or changed. Reading doesn't wear an SSD; writing does, and after the first pass that's a few kilobytes for each new file.
 """
 
 [[question]]
@@ -159,7 +191,7 @@ id = "memory"
 group = "performance"
 title = "How much memory does it use?"
 body = """
-On a Mac the app idles at about {{ site.numbers.idle_mac }}. While you search, a helper holds the text part of the model, about 250 MB, and quits after ten minutes without a search. During the first pass the indexing helper uses up to about 2 GB on a Mac, and quits when it's done.
+The app itself stays small. While you search, a helper holds the text part of the model in memory and quits after ten minutes without a search; the next search loads it again, which is why the first result after a pause is the slow one. During the first pass, the indexing helper uses more memory and quits when it's done.
 """
 
 [[question]]
@@ -167,7 +199,7 @@ id = "which-files"
 group = "files"
 title = "Which files does it read?"
 body = """
-Pictures and screenshots, PDFs (scans too), documents (txt, md, typ, rtf, docx, odt, html, and on a Mac doc), spreadsheets and slides (xlsx, ods, pptx, odp), audio and video of any length, and code in the folders you pick for code search. Pages, Keynote, Numbers and EPUB files aren't read. [What DigUp reads](/docs/file-types/) has the full list.
+Pictures and screenshots, PDFs (scans too), documents (txt, md, typ, rtf, docx, odt, html, old Word .doc, exported mail messages), spreadsheets and slides (xlsx, ods, pptx, odp), audio and video of any length, and code in the folders you pick for code search. The same list on every system. Pages, Keynote, Numbers and EPUB files aren't read. [What DigUp reads](/docs/file-types/) has the full list.
 """
 
 [[question]]
@@ -176,7 +208,15 @@ group = "files"
 home = true
 title = "Which languages does it understand?"
 body = """
-The model knows {{ site.model.languages }} languages, and DigUp searches in all of them, across languages too: a search in English can find a note in Bengali or Arabic. DigUp's tests cover English, Bengali and Arabic because those are the languages of the files it was tested on, and Google notes that the model isn't equally strong in every language. Two limits apply to exact words, not to meaning: the text inside screenshots is read only on a Mac, by Apple's text recognition (about 25 languages), and languages written without spaces, like Chinese, Japanese and Thai, aren't split into words.
+The model knows {{ site.model.languages }} languages, and DigUp searches in all of them, across languages too: a search in English can find a note in Bengali or Arabic. The text inside screenshots and scanned pages is read by OCR on every system, which reads Latin-script text. Languages written without spaces, like Chinese, Japanese and Thai, aren't split into words for exact-word search.
+"""
+
+[[question]]
+id = "ocr"
+group = "files"
+title = "How do I make the text inside screenshots and scans searchable?"
+body = """
+With DigUp's OCR — a one-time download of two small weight files, about 12 MB between them. Run `digup download-model --ocr` with the `digup` that ships inside the app, or with a CLI tarball; the weights land in the same models folder the app uses, which Settings → Storage shows. The text OCR reads joins both the meaning search and exact-word search, on every system.
 """
 
 [[question]]
@@ -192,7 +232,7 @@ id = "one-folder"
 group = "files"
 title = "Can I search inside one folder only?"
 body = """
-Not yet. A search covers all the folders you chose; the search window filters results by kind.
+The app's search covers all the folders you chose; the search window filters results by kind. From a terminal, `digup search --in DIR` (or `--here`) searches inside one folder.
 """
 
 [[question]]
@@ -200,7 +240,7 @@ id = "photos-library"
 group = "files"
 title = "What about the Photos library on a Mac?"
 body = """
-Not read yet: the pictures sit inside the library package, which DigUp doesn't open. Photos exported to a folder are read like any other pictures.
+Not read: the pictures sit inside the library package, which DigUp doesn't open. Photos exported to a folder are read like any other pictures.
 """
 
 [[question]]
@@ -208,7 +248,7 @@ id = "email"
 group = "files"
 title = "Does it read email?"
 body = """
-No. Mail apps keep messages in their own stores, which DigUp doesn't open.
+Mail apps keep messages in their own stores, which DigUp doesn't open. Exported mail messages (.emlx) are read like any other document.
 """
 
 [[question]]
@@ -216,7 +256,7 @@ id = "intel-mac"
 group = "platforms"
 title = "Does it run on an Intel Mac?"
 body = """
-No. DigUp needs {{ site.requirements.mac }}.
+Yes. The Mac download is one universal build for Apple Silicon and Intel.
 """
 
 [[question]]
@@ -224,7 +264,7 @@ id = "windows-linux"
 group = "platforms"
 title = "What's different on Windows and Linux?"
 body = """
-The search is the same: the same model and the same results. Two things are missing for now: the text inside screenshots isn't read yet, so a screenshot is found by what it shows rather than by an exact code typed into the search; and old Word .doc files, RAW photos and SVG pictures are read only on a Mac. Both are betas, so expect some rough edges, and please report them. The [download page](/download/#compare) compares the three.
+The engine is the same — the same model, the same readers, the same results — and the CLI and server are stable there. The desktop app is newer on these systems, so expect some rough edges, and please [report them]({{ site.issues }}). The [download page](/download/#compare) compares the three.
 """
 
 [[question]]
@@ -232,15 +272,15 @@ id = "gpu"
 group = "platforms"
 title = "Is it using my graphics card?"
 body = """
-On a Mac, always, with Metal. On Windows and Linux, a quick check at setup compares the graphics card with the processor and uses the card only when it's faster and gives the same results. The last line of `speed.log` says which one DigUp picked: `"device": "gpu"` or `"cpu"`. It's in `{{ site.paths.windows_logs }}` on Windows and `{{ site.paths.linux_logs }}` on Linux.
+On a Mac, always, with Metal. On Windows and Linux, a quick check at setup compares the graphics card (Vulkan) with the processor and uses the card only when it's faster and gives the same results. The last line of `speed.log` says which one DigUp picked: `"device": "gpu"` or `"cpu"`. It's in `%LOCALAPPDATA%\\com.abdurrahim.DigUp\\logs` on Windows, `~/.local/share/com.abdurrahim.DigUp/logs` on Linux, and `~/Library/Logs/com.abdurrahim.DigUp` on a Mac. Settings → General → Run the model on the processor forces the processor.
 """
 
 [[question]]
 id = "arm"
 group = "platforms"
-title = "Is there a version for ARM Linux or Windows on ARM?"
+title = "Is there a version for ARM?"
 body = """
-Not yet. The Windows and Linux packages are for 64-bit Intel and AMD processors.
+On Linux, the CLI comes as an aarch64 tarball; the .deb and the AppImage are for x86_64. The Windows app and CLI are for 64-bit Intel and AMD processors (x64) only.
 """
 
 [[question]]
@@ -257,4 +297,36 @@ group = "platforms"
 title = "How do I remove DigUp?"
 body = """
 [Uninstall](/docs/uninstall/) has the steps for each system, including where the model and the index are.
+"""
+
+[[question]]
+id = "nothing-found"
+group = "search"
+title = "Why am I getting few or no results?"
+body = """
+DigUp keeps results whose meaning is strong enough — a fixed statistical gate — so an index of a few folders can answer few or nothing even when a file is there: with few candidates, few clear the gate. Adding more folders usually helps. Exact words (invoice numbers, error codes) are matched as written and don't wait on the gate; the text inside screenshots and scans joins exact-word search once you download the OCR weights (see [What DigUp reads](/docs/file-types/)). And code only shows up when you've chosen folders for code search.
+"""
+
+[[question]]
+id = "terminal"
+group = "command-line"
+title = "Can I use DigUp from a terminal or a script?"
+body = """
+Yes. The `digup` command that ships inside the app — and the CLI tarball on the [download page](/download/) — searches the same index: `digup search "…" --json` prints results for scripts, `digup estimate` says what a folder would add, and `digup status` says what's in the index. On Windows, point it at the app's index folder with `--index` (Settings → Storage shows where that is). See [Command line](/docs/command-line/).
+"""
+
+[[question]]
+id = "mcp"
+group = "command-line"
+title = "Can my assistant search my files?"
+body = """
+Yes, over MCP (the Model Context Protocol). DigUp ships an MCP server: `digup mcp` speaks to Claude Desktop and any MCP client over stdio, with tools to search, check status and open results. In the app it's one click: Settings → General → AI agents copies the config, or adds DigUp to a project's `.mcp.json`. The server exposes the same tools over HTTP. See [MCP](/docs/mcp/).
+"""
+
+[[question]]
+id = "server"
+group = "command-line"
+title = "Can I run DigUp on a server?"
+body = """
+Yes. `digup-server` is the same engine as an HTTP service: search, index and jobs over REST, a web UI, and an MCP endpoint, in one container (`ghcr.io/ocean572/digup-server`, with a CUDA image for NVIDIA cards). Tokens decide who may read and who may also index. See [the server guide](/docs/server/) and [the REST API](/docs/api/).
 """

@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ocean572.github.io/DigUp-RS/"><b>Website</b></a> ·
   <a href="https://github.com/Ocean572/DigUp-RS/releases/latest"><b>Download</b></a> ·
   <a href="#docker-compose-deployment"><b>Docker Compose</b></a> ·
   <a href="#command-line-usage"><b>CLI</b></a> ·

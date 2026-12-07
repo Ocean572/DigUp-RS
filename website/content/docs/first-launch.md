@@ -26,7 +26,7 @@ DigUp downloads {{ site.model.by }}'s {{ site.model.name }} once: the text part 
 
 Once both model files are in, DigUp reads the folders you chose, newest files first, so last month's screenshots and photos are searchable within minutes. File names are searchable right away, before the model is in.
 
-How long the whole pass takes depends on what's there and on your computer: a few minutes for a few hundred files on a Mac, about an hour for a big Downloads folder. On a processor alone, a picture takes a few seconds, so a large photo library can take hours. It happens once; after that, DigUp only reads what's new or changed. [Indexing](/docs/indexing/) explains the progress, pausing, and indexing only at set hours.
+How long the whole pass takes depends on what's there and on your computer; setup showed the estimate for each folder, measured on your machine. On a graphics card the first pass is much quicker; on a processor alone a picture takes a few seconds, so a large photo library can take hours. It happens once; after that, DigUp only reads what's new or changed. [Indexing](/docs/indexing/) explains the progress, pausing, and indexing only at set hours.
 
 ## Where DigUp lives
 

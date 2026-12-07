@@ -1,12 +1,12 @@
 +++
 title = "Install on Windows"
-description = "Install the DigUp beta on 64-bit Windows 10 or 11, without admin rights."
+description = "Install DigUp on 64-bit Windows 10 or 11, without admin rights."
 section = "Get started"
 order = 2
 platforms = ["windows"]
 +++
 
-DigUp for Windows is a beta. The search is the same as on the Mac, with the same model and the same results; it has had less use, so expect some rough edges and please [report them](/docs/report-a-bug/).
+The search is the same as on the Mac, with the same model and the same results. The app is newer on this system than on the Mac, so expect some rough edges and please [report them](/docs/report-a-bug/).
 
 ## What you need
 
@@ -28,7 +28,7 @@ The installer isn't code-signed yet, so Microsoft Defender SmartScreen may stop 
 
 During setup, DigUp times the model on your graphics card (with Vulkan) and on the processor, and uses the card only if it's faster and gives the same results. On a processor alone a picture takes a few seconds, so a large photo library can take hours the first time; setup shows the estimate before anything runs.
 
-If searches come back empty or wrong after indexing on a graphics card, turn on Settings → General → **Run the model on the processor**. The last line of `speed.log`, in `{{ site.paths.windows_logs }}`, says which one DigUp picked.
+If searches come back empty or wrong after indexing on a graphics card, turn on Settings → General → **Run the model on the processor**. The last line of `speed.log`, in `%LOCALAPPDATA%\com.abdurrahim.DigUp\logs`, says which one DigUp picked.
 
 ## On Windows
 
@@ -36,6 +36,6 @@ If searches come back empty or wrong after indexing on a graphics card, turn on 
 
 DigUp lives in the tray. A click on its icon opens the window or the search panel, as you choose in Settings, and a right-click opens its menu. <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Space</kbd> opens the panel from any app.
 
-Not in the beta yet: the text inside screenshots isn't read (a screenshot is found by what it shows), and old .doc files, RAW photos and SVG pictures are skipped. Files that only live in OneDrive aren't downloaded.
+This build reads everything the Mac build reads: the same formats, old .doc files, RAW photos and SVG pictures included, and the same OCR reads the text inside screenshots and scanned pages, with a one-time weights download (see [What DigUp reads](/docs/file-types/)). Files that only live in OneDrive — online-only, not downloaded — are left alone.
 
 PDFs open at the page in Edge, Chrome, Firefox, Acrobat or SumatraPDF, and recordings and videos at the moment in VLC, mpv or MPC-HC, if that's the app Windows opens them with. See [Opening results](/docs/opening-results/).

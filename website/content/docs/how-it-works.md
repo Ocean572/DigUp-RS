@@ -20,14 +20,14 @@ Nothing long is squeezed into one point. Each file is read in pieces the size th
 | Kind | What becomes a point | Where it opens |
 |---|---|---|
 | Photo | The picture | The file |
-| Screenshot | The picture, at twice a photo's detail. On a Mac, its text is read too, for exact words | The file |
+| Screenshot | The picture, at twice a photo's detail. Its text is read too, for exact words | The file |
 | PDF | Each page's text; a page with little text, like a scan, as a picture | The page |
 | Document, spreadsheet, slides | Passages of about 1,800 characters; sheets by name and rows, slides with their notes | The passage |
 | Audio | 30-second windows, one every 25 seconds, so no sentence falls between two | The moment |
 | Video | A frame every 3 seconds, kept when the picture changed (about one per shot), plus the soundtrack | The moment |
 | Code | Stretches of whole lines up to 1,800 characters, with the file's path in its repository | The line |
 
-The readers that turn files into pictures, text and sound come from each system: on a Mac, macOS's own ImageIO, PDFKit and AVFoundation; on Windows and Linux, PDFium, FFmpeg, stb and miniz. They only decode files. Everything after that is the same code everywhere.
+The readers that turn files into pictures, text and sound are the same everywhere: PDFium for PDFs, FFmpeg for audio and video, stb for pictures, miniz for documents and spreadsheets, and small Rust readers for camera RAW and SVG. They only decode files. Everything after that is the same code on every system.
 
 ## One file for the index
 
@@ -37,17 +37,17 @@ Every point is stored at half precision (1.5 KB each) in one SQLite file, next t
 
 Your words go through the same model, with its search prompt, while you type. Each piece in the index gets a meaning score: how close it is to your words, measured against the other pieces of its kind for this search, so a picture and a page can be ranked together. Exact words add to it: the more of your words a file has, in its name or its text, the more they count, and a query that looks like an invoice number or an error code counts them double. A kind you name ("in a video") gets a small boost.
 
-This combination was chosen by measurement. On the project's test sets, it put the right file first more often than fusing two ranked lists did (0.88 against 0.73 on the synthetic set), because rank fusion throws away how strong each match is: one common word in a terminal screenshot could beat a chart that matched by meaning.
+This combination was chosen by measurement. On the project's test sets, it put the right file first more often than fusing two ranked lists did, because rank fusion throws away how strong each match is: one common word in a terminal screenshot could beat a chart that matched by meaning.
 
 Results below half the best score fold under "weaker matches", a display rule only.
 
 ## Exact words
 
-Keyword search runs in SQLite's full-text index over file names, document and page text, and on a Mac the text read from screenshots and scans. Words match whole, with their endings; a word of three letters or more that's in no file as typed matches as the start of longer words. Numbers of four digits or more are matched as written. The model alone found 5 of 9 exact lookups like error codes in the project's tests; with keywords, all of them.
+Keyword search runs in SQLite's full-text index over file names, document and page text, and the text read from screenshots and scans. Words match whole, with their endings; a word of three letters or more that's in no file as typed matches as the start of longer words. Numbers of four digits or more are matched as written. Exact words are what find invoice numbers and error codes the model alone can't place by meaning.
 
 ## Running the model
 
-The model runs in a helper process next to the app. On a Mac it runs on the GPU with Metal. On Windows and Linux it runs on the graphics card with Vulkan when a quick check at setup finds that faster and giving the same results, and on the processor otherwise; searches always run on the processor there, so the panel never waits for a graphics card to wake up.
+The model runs in a helper process next to the app. On a Mac it runs on the GPU with Metal. On Windows and Linux it runs on the graphics card with Vulkan when a quick check at setup finds that faster and giving the same results, and on the processor otherwise.
 
 The indexing helper reads the next batch of files while the model embeds the current one, and quits when it's done. A smaller helper holds just the text part of the model while you search, and quits after ten minutes without one. If reading a file runs away, the helper stops it, notes the file, skips it and goes on.
 
@@ -55,18 +55,8 @@ The indexing helper reads the next batch of files while the model embeds the cur
 
 The index remembers which model, revision and version of its vectors made them, and never mixes them. Before any update to llama.cpp ships, a test checks that fixed inputs (texts, pictures, a recording) still give the stored reference vectors, at a cosine similarity of 0.999 or more. An update that passes keeps your index; one that didn't would make DigUp read everything again by itself.
 
-## Numbers
+## Speed
 
-Measured on the developer's Mac (an M4 Pro) and the project's test files. The test sets are small, so these give a sense of scale, not a benchmark.
-
-| What | Measured |
-|---|---|
-| Results after you stop typing | {{ site.numbers.results }}, {{ site.numbers.results_cold }} the first time |
-| A new screenshot becomes searchable | About a second after it lands |
-| Right file first on the test sets | {{ site.numbers.evals_first }} searches (English, Bengali, Arabic), {{ site.numbers.evals_top5 }} in the top 5 |
-| The app, idle | {{ site.numbers.idle_mac }} |
-| The search helper | About 250 MB, while you search |
-| The indexing helper | Under about 2 GB at peak |
-| Index size | A photo about 1.6 KB, a PDF page about 6 KB, an hour of video 1 to 2 MB |
+How fast DigUp is depends on your machine — the model is small enough to run on a laptop, and a graphics card helps where it's supported. The first pass over a folder takes as long as the folder needs; after that, only what's new or changed is read. `digup speed` measures your machine next to the reference, and `speed.log` in the app's log folder records what the setup check found.
 
 The code is open: [github.com/{{ site.repo }}]({{ site.github }}).
