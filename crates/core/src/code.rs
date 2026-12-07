@@ -361,7 +361,7 @@ pub fn summary(text: &str) -> String {
     // ZWSP and the line IS the definition).
     let lines: Vec<String> = split_lines(text, false)
         .into_iter()
-        .map(|line| trim_whitespaces(&line).to_string())
+        .map(|line| trim_whitespaces(line).to_string())
         .filter(|line| !line.is_empty())
         .collect();
     let definition = lines
