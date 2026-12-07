@@ -64,6 +64,10 @@ pub struct SearchReq {
     /// `after`/`before` (round thirteen, `METADATA.md` §4): the capture-date window, validated to
     /// seconds and inclusive on both edges; `None` is the field-less verb.
     pub taken: Option<digup_services::search_service::TakenWindow>,
+    /// `show_duplicates: bool = False` (B0, content dedup): answer one row per path —
+    /// skip collapsing byte-identical duplicates to their representative. Absent/false is
+    /// the grouped verb (the exact duplicates collapse; the representative carries `paths`).
+    pub show_duplicates: bool,
 }
 
 pub struct EmbedAheadReq {
@@ -403,6 +407,7 @@ pub fn search(body: &Value) -> Result<SearchReq, Vec<Value>> {
     let under = check_string_list(body, "under", &mut errors);
     let ext = check_string_list(body, "ext", &mut errors);
     let taken = check_taken_window(body, &mut errors);
+    let show_duplicates = check_bool(body, "show_duplicates", false, &mut errors);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -418,6 +423,7 @@ pub fn search(body: &Value) -> Result<SearchReq, Vec<Value>> {
         under,
         ext,
         taken,
+        show_duplicates,
     })
 }
 

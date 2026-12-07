@@ -110,6 +110,7 @@ pub fn tool_defs(surface: Surface, allow_admin: bool) -> Vec<Value> {
                     ("ext", serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Extension allow-list: keep only rows whose file carries one of these extensions (mp4, .pdf, …); omit = all"})),
                     ("after", serde_json::json!({"type": "string", "description": "Calendar window, first day: keep only files taken on or after this date — YYYY-MM-DD names that day whole, YYYY-MM and YYYY a month and a year, a digit string an epoch; the window POOLS the search (z is computed inside it) and every row says where its date came from (info.taken_from); omit = open end"})),
                     ("before", serde_json::json!({"type": "string", "description": "Calendar window, last day (inclusive on both edges): keep only files taken on or before this date; omit = open end"})),
+                    ("show_duplicates", serde_json::json!({"type": "boolean", "default": false, "description": "Answer one row per path: skip collapsing byte-identical duplicates to their representative (a collapsed hit carries the others in its `paths` array); default groups"})),
                 ],
                 &["q"],
             ),

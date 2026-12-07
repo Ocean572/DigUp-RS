@@ -156,6 +156,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("rehash") => {
+            // B0's one-time retrofit: fill the content hashes the pre-B0 library never had.
+            if let Err(e) = rehash(&args) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
         Some("search") => {
             if let Err(e) = search(&args) {
                 eprintln!("error: {e}");
@@ -1124,6 +1131,58 @@ fn index(args: &Arguments) -> Result<(), String> {
     Ok(())
 }
 
+/// `rehash` (B0, `docs/implementation/dedup-A-B0-design-2026-12.md`): the one-time
+/// content-hash retrofit — reads every file the index never hashed (every NULL row, the
+/// FULL pass), computes its sha256, and fills the row. No model, no embedding, no
+/// vectors: bytes and rows only. Running it IS the point of no return — the first
+/// write converts a v7 store to v8 (the write-time commit law: an older build refuses
+/// a v8 store), which is what the usage text spells out. The v6 store refuses honestly
+/// (the portable migration rides an index job first).
+fn rehash(args: &Arguments) -> Result<(), String> {
+    use digup_core::IndexStore;
+    let store =
+        IndexStore::open(&args.index_folder(), args.store_file()).map_err(|e| e.to_string())?;
+    let json = args.flag("--json");
+    let home = std::env::var("HOME").unwrap_or_default();
+    // Progress to stderr every 250 rows (a 173k-row pass is minutes of silence
+    // otherwise); stdout stays the report's channel, so a redirected stdout is clean.
+    let mut shown = 0i64;
+    let report = digup_runtime::indexer::rehash(&store, &|| false, &mut |done, total, path| {
+        if json || done - shown < 250 {
+            return;
+        }
+        eprintln!(
+            "rehash: {}/{}  {}",
+            formats::number(done),
+            formats::number(total),
+            formats::tilde(path, &home)
+        );
+        shown = done;
+    })
+    .map_err(|e| e.to_string())?;
+    if json {
+        let mut row = serde_json::Map::new();
+        row.insert("hashed".into(), serde_json::json!(report.hashed));
+        row.insert("skipped".into(), serde_json::json!(report.skipped));
+        row.insert("bytes".into(), serde_json::json!(report.bytes));
+        row.insert("seconds".into(), serde_json::json!(report.seconds));
+        println!("{}", swift_json_value(&serde_json::Value::Object(row)));
+        return Ok(());
+    }
+    if report.hashed == 0 && report.skipped == 0 {
+        println!("rehash: nothing to hash — every row already carries one");
+        return Ok(());
+    }
+    println!(
+        "rehash: {} hashed · {} unreadable · {:.1} GiB read · {}",
+        formats::number(report.hashed),
+        formats::number(report.skipped),
+        report.bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        formats::duration(report.seconds)
+    );
+    Ok(())
+}
+
 /// `status(_:)` (main.swift:398): the CLI's own status text — the index path,
 /// vector + segment counts, the per-kind table, the fingerprint, this build's
 /// tag, the bytes on disk. `formats.rs` pins the exact shapes; the server
@@ -2047,6 +2106,9 @@ fn search(args: &Arguments) -> Result<(), String> {
         z_gate: f64,
         /// `--after`/`--before` (round thirteen): the capture-date window, seconds, inclusive.
         taken: Option<digup_core::dates::TakenWindow>,
+        /// `--show-duplicates` (B0): answer one row per path instead of collapsing exact
+        /// duplicates to their representative.
+        show_duplicates: bool,
         started: Instant,
     }
 
@@ -2121,6 +2183,7 @@ fn search(args: &Arguments) -> Result<(), String> {
             under: scope_of(p.scope),
             person_files: None,
             taken_between: p.taken,
+            show_duplicates: p.show_duplicates,
         };
         let mut paired: Vec<(usize, SearchHit)> = Vec::new();
         let main_hits = searchers[0]
@@ -2185,6 +2248,7 @@ fn search(args: &Arguments) -> Result<(), String> {
             under: scope_of(p.scope),
             person_files: None,
             taken_between: p.taken,
+            show_duplicates: p.show_duplicates,
         };
         let hits = searchers[0]
             .search(p.query, vector.as_deref(), &opts)
@@ -2211,6 +2275,7 @@ fn search(args: &Arguments) -> Result<(), String> {
         word_weight,
         z_gate,
         taken,
+        show_duplicates: args.flag("--show-duplicates"),
         started,
     };
     let flow = if args.all() && !use_code {
@@ -2326,6 +2391,16 @@ fn search(args: &Arguments) -> Result<(), String> {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         println!("      {}", formats::tilde(&folder, &home));
+        // B0: the content's other copies — the count only; the paths themselves ride in
+        // `--json` ("paths"), and `--show-duplicates` answers every copy as its own row.
+        if hit.paths.len() > 1 {
+            let extra = hit.paths.len() - 1;
+            println!(
+                "      +{} identical {}",
+                extra,
+                if extra == 1 { "copy" } else { "copies" }
+            );
+        }
         let full_text = if args.want_text() {
             // Swift's `try? entry.searcher.text(ofSegment:)`: a read failure prints
             // the excerpt, never a crash.
@@ -2467,6 +2542,9 @@ fn find(args: &Arguments) -> Result<(), String> {
         // round twelve) is a text-search act, the CLI's find verb carries no pool.
         person_files: None,
         taken_between: taken,
+        // B0: exact duplicates collapse to their representative here too (the opt-out is
+        // the text search's act, not this one's).
+        show_duplicates: false,
     };
     let mut paired: Vec<SearchHit> = searcher
         .search("", Some(&vector), &opts)
@@ -2844,6 +2922,9 @@ fn evaluate(args: &Arguments) -> Result<(), String> {
             under: None,
             person_files: None,
             taken_between: None,
+            // B0: eval measures the engine's ranked rows — grouping stays at its default
+            // (the eval corpora carry no duplicates, so it is a no-op there by fact).
+            show_duplicates: false,
         };
         let hits = searcher
             .search(&texts[i], vectors[i].as_deref(), &opts)

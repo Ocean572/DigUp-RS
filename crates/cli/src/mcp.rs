@@ -212,6 +212,11 @@ fn execute(
                     fields.insert(name.into(), json!(day));
                 }
             }
+            // B0 (content dedup): rides the daemon verb verbatim — absent is the grouped
+            // default (exact duplicates collapse, the representative carries `paths`).
+            if let Some(show_duplicates) = call.get("show_duplicates").and_then(Value::as_bool) {
+                fields.insert("show_duplicates".into(), json!(show_duplicates));
+            }
             let reply = daemon.send(fields).map_err(|e| (mcp::INTERNAL_ERROR, e))?;
             Ok(CallOutcome {
                 is_error: refused(&reply),

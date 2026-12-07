@@ -248,6 +248,11 @@ fn end_reading() {
     *reading_cell().lock().expect("the reading lock") = None;
 }
 
+/// B0's twin interception splits a queue into the files the pipeline embeds and the
+/// queue-internal duplicates that defer to a post-pipeline resolve pass (each carrying the
+/// hash it matched on).
+type TwinSplit = (Vec<FileRecord>, Vec<(FileRecord, [u8; 32])>);
+
 /// Keeps the index in step with the chosen folders, then extracts and embeds whatever is
 /// pending. `make_embedder` starts the model on first use (its failure is the run's failure);
 /// `close_worker` frees it again between runs.
@@ -853,13 +858,32 @@ impl Indexer {
         on_event: &mut dyn FnMut(&Event),
     ) -> Result<BTreeMap<String, i64>> {
         let queue = self.store.pending(limit, only).map_err(Error::from)?;
+        let total = queue.len();
+        let mut states: BTreeMap<String, i64> = BTreeMap::new();
+        let mut done: usize = 0;
+        // B0 (content dedup): the twin-copy interception pass — hash each queued file's
+        // bytes once; a file whose bytes match an already-indexed twin copies that twin's
+        // vectors instead of re-embedding (the expensive part is the embedding, not the
+        // storage). Queue-internal duplicates defer to a resolve pass after the pipeline:
+        // the first occurrence must commit before the copies have a source.
+        let (queue, deferred) =
+            self.intercept_twins(&queue, should_stop, &mut |file, twin, seconds| {
+                *states.entry("done".to_string()).or_insert(0) += 1;
+                done += 1;
+                on_event(&Event {
+                    done,
+                    total,
+                    path: file.path.clone(),
+                    kind: file.kind,
+                    state: "done".to_string(),
+                    seconds,
+                    note: Some(format!("content twin of #{twin}")),
+                });
+            })?;
         let jobs: Vec<Job> = Self::batches(&queue)
             .into_iter()
             .map(|files| Job { files, step: None })
             .collect();
-        let mut states: BTreeMap<String, i64> = BTreeMap::new();
-        let mut done: usize = 0;
-        let total = queue.len();
         self.process(
             &jobs,
             should_stop,
@@ -881,7 +905,99 @@ impl Indexer {
             },
             &|_job| false,
         )?;
+        // B0: the deferred pass — queue-internal duplicates whose first occurrence has now
+        // committed copy it; one whose first occurrence failed stays pending (the next run
+        // re-queues it, the engine's honest resume).
+        self.resolve_deferred(&deferred, &mut |file, twin, seconds| {
+            *states.entry("done".to_string()).or_insert(0) += 1;
+            done += 1;
+            on_event(&Event {
+                done,
+                total,
+                path: file.path.clone(),
+                kind: file.kind,
+                state: "done".to_string(),
+                seconds,
+                note: Some(format!("content twin of #{twin}")),
+            });
+        })?;
         Ok(states)
+    }
+
+    /// B0: the twin-copy interception pass. Hashes each queued file's bytes once and:
+    /// - a file whose bytes match an already-`done` twin copies that twin's vectors
+    ///   (`copy_content_twin`) and is done — out of the queue, the worker never sees it;
+    /// - a file whose bytes match an EARLIER queued file defers: the first occurrence must
+    ///   commit before the copy has a source (`resolve_deferred` runs it after the pipeline);
+    /// - a file that cannot be read stays in the queue — the pipeline fails it honestly,
+    ///   and its hash (if any later run computes one) rides the row.
+    ///
+    /// The hash rides on the row as soon as it is known (`set_content_hash`, write-guarded:
+    /// the first write converts a v7 store — the write-time commit law), so a twin found
+    /// later in the same pass sees every hash computed so far. A store that is not v8 after
+    /// the guard answers no twins: this pass is a no-op there by construction.
+    fn intercept_twins(
+        &mut self,
+        queue: &[FileRecord],
+        should_stop: &dyn Fn() -> bool,
+        on_twin: &mut dyn FnMut(&FileRecord, i64, f64),
+    ) -> Result<TwinSplit> {
+        let mut kept = Vec::with_capacity(queue.len());
+        let mut deferred = Vec::new();
+        let mut seen: HashSet<[u8; 32]> = HashSet::new();
+        for (index, file) in queue.iter().enumerate() {
+            if should_stop() {
+                // Stopped mid-pass: the rest of the queue stays pending, resumes next run.
+                kept.extend_from_slice(&queue[index..]);
+                break;
+            }
+            let started = Instant::now();
+            let hash = match hash_file(&file.path) {
+                Ok(hash) => hash,
+                Err(_) => {
+                    kept.push(file.clone());
+                    continue;
+                }
+            };
+            self.store
+                .set_content_hash(file.id, &hash)
+                .map_err(Error::from)?;
+            if let Some(twin) = self.store.twin_for(&hash, file.id).map_err(Error::from)? {
+                let seconds = started.elapsed().as_secs_f64();
+                self.store
+                    .copy_content_twin(twin, file.id)
+                    .map_err(Error::from)?;
+                on_twin(file, twin, seconds);
+                continue;
+            }
+            if !seen.insert(hash) {
+                deferred.push((file.clone(), hash));
+                continue;
+            }
+            kept.push(file.clone());
+        }
+        Ok((kept, deferred))
+    }
+
+    /// B0: the deferred pass — queue-internal duplicates whose first occurrence has now
+    /// committed. A file with a `done` twin copies it; one whose first occurrence failed or
+    /// was itself stopped stays pending (nothing is marked, nothing is lost — the next run
+    /// re-queues it and the duplicate retries with the original).
+    fn resolve_deferred(
+        &mut self,
+        deferred: &[(FileRecord, [u8; 32])],
+        on_twin: &mut dyn FnMut(&FileRecord, i64, f64),
+    ) -> Result<()> {
+        for (file, hash) in deferred {
+            let started = Instant::now();
+            if let Some(twin) = self.store.twin_for(hash, file.id).map_err(Error::from)? {
+                self.store
+                    .copy_content_twin(twin, file.id)
+                    .map_err(Error::from)?;
+                on_twin(file, twin, started.elapsed().as_secs_f64());
+            }
+        }
+        Ok(())
     }
 
     /// The later pass: reads the rest of long PDFs and documents (`partial` after their first
@@ -2209,6 +2325,78 @@ impl Drop for Indexer {
         self.close_worker();
         let _ = std::fs::remove_dir_all(&self.scratch);
     }
+}
+
+// MARK: Content dedup (B0) — hashing + the rehash retrofit
+
+/// The sha256 of a file's bytes, streamed in 4 MiB blocks (the shape the corpus gates
+/// already hash with). The content identity B0 groups on: identical bytes → identical
+/// hash → twin. `sha2` is already a workspace dep — no new dependency.
+fn hash_file(path: &str) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut block = vec![0u8; 4 << 20];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut block)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&block[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&digest);
+    Ok(hash)
+}
+
+/// What a rehash pass did (B0): rows hashed, rows whose bytes could not be read, bytes
+/// read, wall seconds. The engine invents nothing — every number here is counted.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RehashReport {
+    pub hashed: i64,
+    pub skipped: i64,
+    pub bytes: i64,
+    pub seconds: f64,
+}
+
+/// B0's one-time retrofit: fill `content_hash` for every row that still owes one (the
+/// pre-B0 library), reading each file's bytes once — the FULL pass (every NULL row, not
+/// just same-size candidates: unique-size files get hashes too, so a later same-size twin
+/// always groups). It does NOT un-embed existing duplicates (their vectors stay — that is
+/// B1's surgery, the part that moves z); what it unlocks is result dedup on the existing
+/// library (`paths[]` grouping) and twin copies for future re-indexes.
+///
+/// Idempotent and interruptible: NULL rows only, id order — a re-run after a stop resumes
+/// where it stopped. The first write converts a v7 store to v8 (the write-time commit law:
+/// running the rehash IS the point of no return — an older build refuses a v8 store); a v6
+/// store refuses honestly (the portable migration runs first, at an index job).
+pub fn rehash(
+    store: &IndexStore,
+    should_stop: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(i64, i64, &str),
+) -> Result<RehashReport> {
+    store.migrate_content_hash().map_err(Error::from)?;
+    let started = Instant::now();
+    let rows = store.unhashed_rows().map_err(Error::from)?;
+    let total = rows.len() as i64;
+    let mut report = RehashReport::default();
+    for (index, (id, path, size)) in rows.iter().enumerate() {
+        if should_stop() {
+            break;
+        }
+        on_progress(index as i64, total, path);
+        match hash_file(path) {
+            Ok(hash) => {
+                store.set_content_hash(*id, &hash).map_err(Error::from)?;
+                report.hashed += 1;
+                report.bytes += *size;
+            }
+            Err(_) => report.skipped += 1,
+        }
+    }
+    report.seconds = started.elapsed().as_secs_f64();
+    Ok(report)
 }
 
 #[cfg(test)]

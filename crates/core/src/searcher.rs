@@ -273,7 +273,7 @@ use serde_json::Value;
 
 use crate::code_lookup;
 use crate::db::Sql;
-use crate::index_store::{IndexStore, CODE_FILE};
+use crate::index_store::{IndexStore, StoreMode, CODE_FILE};
 use crate::model::{Modality, NameQuery, SegmentKind};
 use crate::options::IndexOptions;
 use crate::scoring::{self, VectorMatrix, OCR_EXACT_BONUS, OCR_NUDGE, WORD_WEIGHT, Z_GATE};
@@ -321,6 +321,12 @@ pub struct SearchHit {
     pub info: HashMap<String, String>,
     /// Code: the line to open at within the stretch (`loc`…`loc_end`); nil: its first line.
     pub focus: Option<f64>,
+    /// B0 (content dedup): the OTHER paths of this hit's content — every in-scope file
+    /// whose bytes hash alike, this hit's own path first, the rest in path order. Empty
+    /// when the content is unique (or the store carries no hashes): the answer field
+    /// rides only when there is more than one, so every pre-B0 consumer sees the exact
+    /// shape it always did.
+    pub paths: Vec<String>,
 }
 
 /// Metadata and full stored text of a single indexed segment (`SegmentDetail`,
@@ -373,6 +379,10 @@ pub struct SearchOptions<'a> {
     /// container's `creation_time`, a date written in the file's name, then its modification time,
     /// and every hit says which one answered (`info.taken_from`). An empty window answers no hits.
     pub taken_between: Option<crate::dates::TakenWindow>,
+    /// B0 (content dedup): answer one row per path — skip the content grouping that
+    /// collapses exact duplicates to their representative. The opt-out the fork's surface
+    /// settled on; absent/false groups (the default), true restores the pre-B0 shape.
+    pub show_duplicates: bool,
 }
 
 impl Default for SearchOptions<'_> {
@@ -386,6 +396,7 @@ impl Default for SearchOptions<'_> {
             under: None,
             person_files: None,
             taken_between: None,
+            show_duplicates: false,
         }
     }
 }
@@ -443,6 +454,10 @@ impl<'a> Searcher<'a> {
     /// segment's scale flags. `VectorStorage(rows:)` answers nil for zero rows — the
     /// "nothing to load" branch with `vectorsLoaded` set.
     pub fn reload(&mut self) -> Result<(), crate::db::Error> {
+        // B0: the store may have been converted by an index job in another process since
+        // this daemon opened it (v7 → v8, the write-time commit) — pick the new layout up
+        // before reading, so the content grouping activates without a restart.
+        self.store.refresh_mode()?;
         self.release_vectors();
         self.reload_files()?;
         let mut rows = 0i64;
@@ -1234,6 +1249,33 @@ impl<'a> Searcher<'a> {
             rank_a.cmp(&rank_b).then_with(|| a.0.cmp(&b.0))
         });
 
+        // B0 (content dedup): collapse exact duplicates — files whose bytes hash alike —
+        // to their top-scoring representative. Grouping is POST-ranking and POST-z: the
+        // score list it dedups is already computed, so no score, z, or cosine moves, and
+        // the z-gate pool (computed over every vector, twin copies included) is untouched.
+        // The dropped copies ride their representative's `paths[]` instead of stacking in
+        // the answer; `show_duplicates` restores one row per path. A store without the
+        // column (v7 or older, or hashes not filled yet) answers exactly as before: every
+        // file is its own content.
+        let mut content_hashes: HashMap<i64, [u8; 32]> = HashMap::new();
+        let scored: Vec<(i64, f64)> = if self.store.mode() == StoreMode::V8 && !opts.show_duplicates
+        {
+            content_hashes = self.content_hashes_of(scored.iter().map(|(file, _)| *file))?;
+            let mut seen: HashSet<[u8; 32]> = HashSet::new();
+            let mut grouped = Vec::with_capacity(scored.len());
+            for (file, score) in scored {
+                match content_hashes.get(&file) {
+                    // A copy of content already represented above in this list: dropped
+                    // (its path rides the representative's `paths[]`, answered below).
+                    Some(hash) if !seen.insert(*hash) => {}
+                    _ => grouped.push((file, score)),
+                }
+            }
+            grouped
+        } else {
+            scored
+        };
+
         let mut hits: Vec<SearchHit> = Vec::new();
         let mut hit_files: Vec<i64> = Vec::new();
         for (file, score) in scored.into_iter().take(opts.limit) {
@@ -1348,6 +1390,14 @@ impl<'a> Searcher<'a> {
                     }
                 }
             }
+            // B0: the representative's other paths — every in-scope file whose bytes hash
+            // alike, this hit's own path first, the rest in path order. Empty for unique
+            // content (or a store without hashes): the answer field rides only when there
+            // is more than one, so pre-B0 consumers never see it.
+            let mut paths: Vec<String> = Vec::new();
+            if let Some(hash) = content_hashes.get(&file) {
+                paths = self.content_paths(hash, file, &allowed)?;
+            }
             hits.push(SearchHit {
                 path,
                 kind,
@@ -1364,6 +1414,7 @@ impl<'a> Searcher<'a> {
                 size,
                 info,
                 focus,
+                paths,
             });
             hit_files.push(file);
         }
@@ -1465,6 +1516,97 @@ impl<'a> Searcher<'a> {
             hits.truncate(opts.limit);
         }
         Ok(hits)
+    }
+
+    /// B0: the content hashes of the given files, batched — one `IN` query per 500 ids.
+    /// Files without a hash (NULL — a pre-rehash row) are simply absent: they never group.
+    /// A store that is not v8 answers empty (the column is not there to read).
+    fn content_hashes_of(
+        &self,
+        files: impl Iterator<Item = i64>,
+    ) -> Result<HashMap<i64, [u8; 32]>, crate::db::Error> {
+        let mut hashes = HashMap::new();
+        if self.store.mode() != StoreMode::V8 {
+            return Ok(hashes);
+        }
+        let mut ids: Vec<i64> = Vec::new();
+        for file in files {
+            ids.push(file);
+            if ids.len() == 500 {
+                Self::hash_chunk(self.store, &ids, &mut hashes)?;
+                ids.clear();
+            }
+        }
+        if !ids.is_empty() {
+            Self::hash_chunk(self.store, &ids, &mut hashes)?;
+        }
+        Ok(hashes)
+    }
+
+    /// One chunk of the B0 hash batch: the `IN` list varies per call, so the statement
+    /// cache misses by design (PA-04) — a PK-range scan is what a candidate set costs.
+    fn hash_chunk(
+        store: &IndexStore,
+        ids: &[i64],
+        hashes: &mut HashMap<i64, [u8; 32]>,
+    ) -> Result<(), crate::db::Error> {
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let sql = format!("SELECT id, content_hash FROM files WHERE id IN ({placeholders})");
+        let params: Vec<Sql> = ids.iter().map(|id| Sql::Int(*id)).collect();
+        store.db.query(&sql, params, |row| {
+            let id = row.int(0);
+            if let Some(bytes) = row.blob(1) {
+                if bytes.len() == 32 {
+                    let mut hash = [0u8; 32];
+                    hash.copy_from_slice(&bytes);
+                    hashes.insert(id, hash);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The B0 paths list: every file whose content hash matches, restricted to the same
+    /// pool the search answers (`allowed` — the scope law: a hit never answers a path the
+    /// pool excludes), the representative's own path first, the rest in path order. Only
+    /// called for a file that carries a hash; a unique content answers just the
+    /// representative, and the caller leaves the field out below two paths.
+    fn content_paths(
+        &self,
+        hash: &[u8; 32],
+        rep: i64,
+        allowed: &dyn Fn(i64) -> bool,
+    ) -> Result<Vec<String>, crate::db::Error> {
+        let sql = format!(
+            "SELECT f.id, {} FROM files f{} WHERE f.content_hash = ?",
+            self.store.abs_path_sql(),
+            self.store.anchors_join()
+        );
+        let mut kept: Vec<(i64, String)> = Vec::new();
+        self.store
+            .db
+            .query(&sql, [Sql::Blob(hash.to_vec())], |row| {
+                let id = row.int(0);
+                if allowed(id) {
+                    kept.push((id, row.text(1).unwrap_or_default()));
+                }
+                Ok(())
+            })?;
+        let mut rest: Vec<String> = kept
+            .iter()
+            .filter(|(id, _)| *id != rep)
+            .map(|(_, path)| path.clone())
+            .collect();
+        rest.sort();
+        match kept.iter().find(|(id, _)| *id == rep) {
+            Some((_, path)) => {
+                let mut paths = Vec::with_capacity(rest.len() + 1);
+                paths.push(path.clone());
+                paths.extend(rest);
+                Ok(paths)
+            }
+            None => Ok(rest),
+        }
     }
 }
 

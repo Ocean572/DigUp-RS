@@ -16,11 +16,13 @@ use crate::search_text::{has_words, normalized, PageTextProblem};
 use crate::vectors;
 
 /// The layout version this build writes (IndexStore.swift:25 was 6; v7 is the portable layout,
-/// #195). A v6 store opens and READS verbatim — `mode()` says `V6` and every reader answers the
-/// stored absolute paths. The v7 conversion is the WRITE-time migration (`migrate_portable`,
-/// S2): reads never migrate, and the first WRITE verb on a v6 store runs it (the writer entry
-/// `write_guard`), so a store serving an index verb lands on v7 with its rows re-keyed.
-pub const SCHEMA_VERSION: i64 = 7;
+/// #195; v8 adds the additive `content_hash` column, B0). A v6 store opens and READS verbatim —
+/// `mode()` says `V6` and every reader answers the stored absolute paths; a v7 store opens and
+/// READS verbatim too (`mode()` says `V7`, no column). Both conversions are WRITE-time: reads
+/// never migrate, and the first WRITE verb runs them (the writer entry `write_guard` — a v6
+/// store lands v7 then v8, a v7 store lands v8), so a store serving an index verb is always on
+/// the layout this build writes.
+pub const SCHEMA_VERSION: i64 = 8;
 const MAX_PAGES: i64 = 5_000; // IndexOptions.maxPages
 const MAX_CHUNKS: i64 = 5_000; // IndexOptions.maxChunks
 
@@ -29,12 +31,13 @@ pub const MAIN_FILE: &str = "index.sqlite";
 /// The code index, a file of its own beside it (IndexStore.swift:181).
 pub const CODE_FILE: &str = "code.sqlite";
 
-/// Which layout this store's file speaks (v7 = anchors + relative paths, #195; v6 = the
-/// Swift-era absolute-path layout, read-only for this build).
+/// Which layout this store's file speaks (v8 = v7 + the `content_hash` column, B0; v7 = anchors
+/// + relative paths, #195; v6 = the Swift-era absolute-path layout, read-only for this build).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreMode {
     V6,
     V7,
+    V8,
 }
 
 /// One crawl root of a v7 store: `abs` in the engine's ONE form, `real` when symlinks resolve
@@ -109,12 +112,16 @@ impl IndexStore {
         self.mode.get()
     }
 
-    fn is_v7(&self) -> bool {
-        self.mode.get() == StoreMode::V7
+    /// The portable layout: anchors + relative paths (v7, #195) — v8 keeps it (v8 = v7 + the
+    /// additive `content_hash` column). Every path-assembly and v7-shaped writer reads this.
+    fn is_portable(&self) -> bool {
+        matches!(self.mode.get(), StoreMode::V7 | StoreMode::V8)
     }
 
-    /// The write guard (#195): a v6 store reads verbatim; its first WRITE verb runs the
-    /// migration (`migrate_portable`) and lands v7. All writers enter here.
+    /// The write guard (#195, B0): a v6 store reads verbatim; its first WRITE verb runs the
+    /// migration (`migrate_portable`) and lands v7; then the v7 → v8 content-hash conversion
+    /// (`migrate_content_hash`) lands the store on the layout this build writes. All writers
+    /// enter here. Reads never come here (the read-compat laws are untouched).
     fn write_guard(&self) -> Result<()> {
         if self.mode.get() == StoreMode::V6 {
             // S2 (#195): the first write verb migrates the store — "the portable migration
@@ -122,6 +129,12 @@ impl IndexStore {
             // here (the v6 read-compat law is untouched); the migration itself writes
             // through unguarded phases, so this is one entry, one migration, then v7.
             self.migrate_portable()?;
+        }
+        if self.db.user_version()? < SCHEMA_VERSION {
+            // B0: a v7 store converts its additive column at the first write verb — the
+            // write-time commit law: read-only search after upgrading keeps the store v7
+            // (an older build still opens it); the point of no return is the write itself.
+            self.migrate_content_hash()?;
         }
         Ok(())
     }
@@ -156,7 +169,9 @@ impl IndexStore {
     /// after the self-heal rolls the transaction back — the store stays a verbatim v6, the
     /// marker stands, the next write verb resumes.
     pub fn migrate_portable(&self) -> Result<MigrationReport> {
-        if self.mode.get() == StoreMode::V7 {
+        if matches!(self.mode.get(), StoreMode::V7 | StoreMode::V8) {
+            // v8 keeps the v7 layout (v8 = v7 + the additive content_hash column): a v8
+            // store is already portable — nothing to migrate.
             return Ok(MigrationReport::default());
         }
         let roots: Vec<String> = self.scope.borrow().clone().unwrap_or_default();
@@ -596,6 +611,15 @@ impl IndexStore {
             )));
         }
         if version == SCHEMA_VERSION {
+            self.mode.set(StoreMode::V8);
+            self.stamp_capture_dates_quietly();
+            return Ok(());
+        }
+        if version == 7 {
+            // v7 read compatibility (the compat law, extended): opening a v7 store is a verbatim
+            // v7 read — no column, no rehash, no stamp. The v7 → v8 conversion is the WRITE-time
+            // migration (`migrate_content_hash`, run by `write_guard`), so a v7 store that only
+            // serves reads stays a v7 store an older build can still open.
             self.mode.set(StoreMode::V7);
             self.stamp_capture_dates_quietly();
             return Ok(());
@@ -636,12 +660,15 @@ impl IndexStore {
                 // `migrate_counters`. A store with rows converts through the migration verb
                 // (`migrate_portable`, S2), which the writer entry runs.
                 self.migrate_portable_shape()?;
+                // …and born with the content-hash column (B0): a fresh store carries no rows
+                // an older build must read, so it starts on the layout this build writes.
+                self.migrate_content_hash()?;
             }
             Ok(())
         });
         self.db.set_busy_timeout_ms(crate::db::BUSY_TIMEOUT_MS)?;
         if self.db.user_version()? == SCHEMA_VERSION {
-            self.mode.set(StoreMode::V7);
+            self.mode.set(StoreMode::V8);
             self.stamp_capture_dates_quietly();
         }
         result
@@ -664,6 +691,53 @@ impl IndexStore {
     /// (`migrate_portable`), not this schema shape.
     fn migrate_portable_shape(&self) -> Result<()> {
         self.db.execute(&portable_sql())
+    }
+
+    /// The migration verb for the content-hash column (B0): a v7 store gains the additive
+    /// `content_hash` column + its partial index and lands v8. The first WRITE verb runs it
+    /// (`write_guard`) — reads never migrate, so a v7 store that only serves reads stays v7
+    /// and an older build still opens it; the point of no return is the write itself. The
+    /// ALTER, the index, and the stamp ride ONE transaction (`content_hash_migration_sql`):
+    /// a crash mid-migration re-runs cleanly, and the version check above makes the re-run
+    /// a no-op. Fresh stores are born v8 (the open-time chain runs this on the empty tables);
+    /// a store below v7 refuses — the portable migration comes first.
+    pub fn migrate_content_hash(&self) -> Result<()> {
+        let version = self.db.user_version()?;
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        if version < 7 {
+            return Err(crate::db::Error::Failure(
+                "the content-hash migration needs a v7 store — run an index job first".to_string(),
+            ));
+        }
+        // The app and its helper can open the index at the same moment: one migrates while
+        // the other waits (the migration busy timeout, as every migration rides).
+        self.db
+            .set_busy_timeout_ms(crate::db::MIGRATION_BUSY_TIMEOUT_MS)?;
+        let result = self
+            .db
+            .transaction(|| self.db.execute(&content_hash_migration_sql()));
+        self.db.set_busy_timeout_ms(crate::db::BUSY_TIMEOUT_MS)?;
+        result?;
+        self.mode.set(StoreMode::V8);
+        Ok(())
+    }
+
+    /// Move the mode cell to the on-disk version (B0): a long-lived searcher daemon holds
+    /// its own `IndexStore` — when an index job in another process converts the store to v8,
+    /// the next `reload` picks the new layout up without a restart. A version this build does
+    /// not know leaves the mode untouched (the refusal happens at open, not here).
+    pub fn refresh_mode(&self) -> Result<()> {
+        let version = self.db.user_version()?;
+        if version == SCHEMA_VERSION {
+            self.mode.set(StoreMode::V8);
+        } else if version == 7 {
+            self.mode.set(StoreMode::V7);
+        } else if version == 6 {
+            self.mode.set(StoreMode::V6);
+        }
+        Ok(())
     }
 
     /// Schema 1 → 2: whole Bengali/Arabic words over normalized text. Words are rebuilt from what's
@@ -852,7 +926,7 @@ PRAGMA user_version = 5;"
     /// The store's crawl roots, in id order. The list is small (roots, not files) and cached
     /// per connection; `ensure_anchor` invalidates the cache.
     pub fn anchors(&self) -> Result<Vec<Anchor>> {
-        if !self.is_v7() {
+        if !self.is_portable() {
             return Ok(Vec::new());
         }
         if self.anchors_loaded.get() {
@@ -915,7 +989,7 @@ PRAGMA user_version = 5;"
     /// fold onto the (anchor, rel) rows through `split_anchor`, so a snapshot recorded
     /// under the realpath spelling of a symlinked root answers the registered spelling too.
     pub fn dir_snapshots(&self) -> Result<HashMap<String, (f64, i64)>> {
-        if !self.is_v7() {
+        if !self.is_portable() {
             return Ok(HashMap::new());
         }
         let mut out = HashMap::new();
@@ -947,7 +1021,7 @@ PRAGMA user_version = 5;"
     /// folder's row stays true.
     pub fn record_dirs(&self, snaps: &[DirSnap]) -> Result<()> {
         self.write_guard()?;
-        if !self.is_v7() {
+        if !self.is_portable() {
             return Ok(());
         }
         self.db.transaction(|| {
@@ -995,7 +1069,7 @@ PRAGMA user_version = 5;"
     /// Drop the whole snapshot (rules change → the next sync is full and refills).
     pub fn clear_dirs(&self) -> Result<()> {
         self.write_guard()?;
-        if !self.is_v7() {
+        if !self.is_portable() {
             return Ok(());
         }
         self.db.execute("DELETE FROM dirs")
@@ -1070,7 +1144,7 @@ PRAGMA user_version = 5;"
 
     /// The FROM clause carrying (files, anchors) for v7 reads; v6 reads the plain table.
     pub fn files_from(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             "files f JOIN anchors a ON a.id = f.anchor"
         } else {
             "files"
@@ -1080,7 +1154,7 @@ PRAGMA user_version = 5;"
     /// The anchors JOIN for readers whose FROM spells the files table itself (the searcher's
     /// `files f` / `JOIN files f` shapes).
     pub fn anchors_join(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             " JOIN anchors a ON a.id = f.anchor"
         } else {
             ""
@@ -1090,7 +1164,7 @@ PRAGMA user_version = 5;"
     /// The SELECT-list expression for an absolute answer path: v6's stored path column, v7's
     /// assembly at the row edge (see `abs_path_sql`). Readers spell the files table as `f`.
     pub fn abs_path_sql(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             crate::index_store::abs_path_sql()
         } else {
             "f.path"
@@ -1100,7 +1174,7 @@ PRAGMA user_version = 5;"
     /// The SELECT list for `FileRecord`, per mode: v6's stored absolute path, v7's assembly at
     /// the row edge (every client answer keeps the byte-identical absolute shape).
     fn select_cols(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             "f.id, CASE WHEN substr(a.abs, -1, 1) = '/' THEN a.abs || f.path ELSE a.abs || '/' || f.path END, f.kind, f.size, f.mtime, f.inode, f.device, f.state, f.detail"
         } else {
             Self::FILE_COLUMNS
@@ -1110,7 +1184,7 @@ PRAGMA user_version = 5;"
     /// The assembled-path SELECT for id+path scans (`files_under`'s v7 form, `prune`): v6 reads
     /// the stored path, v7 assembles.
     fn select_abs(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             "f.id, CASE WHEN substr(a.abs, -1, 1) = '/' THEN a.abs || f.path ELSE a.abs || '/' || f.path END"
         } else {
             "id, path"
@@ -1139,7 +1213,7 @@ PRAGMA user_version = 5;"
             .into_iter()
             .map(|folder| crate::paths::standardize(&crate::paths::to_slashes(&folder)))
             .collect();
-        if self.is_v7() {
+        if self.is_portable() {
             for folder in &folders {
                 self.ensure_anchor(folder)?;
             }
@@ -1291,7 +1365,7 @@ PRAGMA user_version = 5;"
     /// the folder path as FTS tokens — tokens are spelling-of-the-root, not relative).
     pub fn insert(&self, file: &Candidate) -> Result<i64> {
         self.write_guard()?;
-        if !self.is_v7() {
+        if !self.is_portable() {
             return self.insert_v6(file);
         }
         let path = crate::paths::standardize(&crate::paths::to_slashes(&file.path));
@@ -1354,7 +1428,7 @@ PRAGMA user_version = 5;"
         let roots: &[String] = &normalized;
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        if self.is_v7() {
+        if self.is_portable() {
             for root in roots {
                 if roots
                     .iter()
@@ -1524,7 +1598,7 @@ PRAGMA user_version = 5;"
     /// which a path UPDATE never touches (the FK is delete-only).
     pub fn move_file(&self, id: i64, to: &str) -> Result<()> {
         self.write_guard()?;
-        if !self.is_v7() {
+        if !self.is_portable() {
             return self.move_file_v6(id, to);
         }
         let to = crate::paths::standardize(&crate::paths::to_slashes(to));
@@ -1599,7 +1673,7 @@ PRAGMA user_version = 5;"
     /// The mode-qualified `id` column for filters in `files_from()`'s FROM: v7's join makes a
     /// bare `id` ambiguous (`files.id` vs `anchors.id`) — the `only:` filter must qualify.
     fn qualified_id(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             "f.id"
         } else {
             "id"
@@ -1609,7 +1683,7 @@ PRAGMA user_version = 5;"
     /// A mode-qualified column name for filters in `files_from()`'s FROM: v7's join spells
     /// the files table as `f`; v6's FROM is the aliasless table.
     fn qualified(&self, col: &str) -> String {
-        if self.is_v7() {
+        if self.is_portable() {
             format!("f.{col}")
         } else {
             col.to_string()
@@ -1732,7 +1806,7 @@ PRAGMA user_version = 5;"
     /// The files table's id as the outer query spells it (PA-20's ridden subquery): v7's
     /// FROM aliases it `f`, v6's is the plain table.
     fn files_id_ref(&self) -> &'static str {
-        if self.is_v7() {
+        if self.is_portable() {
             "f.id"
         } else {
             "files.id"
@@ -1868,7 +1942,7 @@ PRAGMA user_version = 5;"
     /// `taken_at_epoch` is the stamp: a store that has it pays nothing at open. New files carry the
     /// keys from `finish`; this fills only what a pre-Calculator index stored.
     pub fn stamp_capture_dates(&self) -> Result<()> {
-        if !self.is_v7() || self.meta("taken_at_epoch")?.is_some() {
+        if !self.is_portable() || self.meta("taken_at_epoch")?.is_some() {
             return Ok(()); // a v6 store is a verbatim read: no writes here (the compat law)
         }
         let mut rows: Vec<(i64, Option<String>, i64, Option<String>)> = Vec::new();
@@ -1956,7 +2030,7 @@ PRAGMA user_version = 5;"
         from: Option<i64>,
         to: Option<i64>,
     ) -> Result<Vec<i64>> {
-        if !self.is_v7() || self.meta("taken_at_epoch")?.is_none() {
+        if !self.is_portable() || self.meta("taken_at_epoch")?.is_none() {
             return Err(crate::db::Error::Failure(
                 "this index has no capture dates: re-index it with this DigUp to search by date"
                     .into(),
@@ -2068,6 +2142,142 @@ PRAGMA user_version = 5;"
                 Sql::Text(normalized(&folder_text(path))),
             ],
         )
+    }
+
+    // MARK: Content dedup (B0)
+
+    /// Store a file's content hash (the sha256 of its bytes). Write-guarded: the first such
+    /// write on a v7 store converts it to v8 (the write-time commit law). The column is
+    /// additive — the write fires none of the counter triggers (they watch `kind, state,
+    /// info` / `path, bucket`), and a v6 store is never reached here (the write guard
+    /// migrates it first).
+    pub fn set_content_hash(&self, id: i64, hash: &[u8; 32]) -> Result<()> {
+        self.write_guard()?;
+        self.db.run(
+            "UPDATE files SET content_hash = ? WHERE id = ?",
+            vec![Sql::Blob(hash.to_vec()), Sql::Int(id)],
+        )
+    }
+
+    /// The done twin of a content hash — a file already indexed with the same bytes — or
+    /// None. Only `done` rows are twin sources (a `pending`/`partial`/`skipped`/`failed` row
+    /// has no complete segment set to copy); ties break on the lowest id, deterministically.
+    /// A store that is not v8 answers None: the hash machinery is v8-only until the store
+    /// converts (the column simply is not there to match).
+    pub fn twin_for(&self, hash: &[u8; 32], id: i64) -> Result<Option<i64>> {
+        if self.mode.get() != StoreMode::V8 {
+            return Ok(None);
+        }
+        let mut twin = None;
+        self.db.query(
+            "SELECT id FROM files WHERE content_hash = ? AND state = 'done' AND id != ? \
+             ORDER BY id LIMIT 1",
+            vec![Sql::Blob(hash.to_vec()), Sql::Int(id)],
+            |row| {
+                twin = Some(row.int(0));
+                Ok(())
+            },
+        )?;
+        Ok(twin)
+    }
+
+    /// Copy every CONTENT segment (`kind != 'name'`) from one file to another — byte-identical
+    /// (the engine is deterministic: same bytes → same f16 blobs, so copying is lossless, not
+    /// an approximation) — and remap each segment's FTS row to the new segment id, so the twin
+    /// is keyword-findable exactly as if it had been embedded. The name segment is NOT copied:
+    /// it is path-derived and belongs to the new file's own path (`add_name_row`). The
+    /// `seg_ai` trigger counts each inserted segment, so the counters stay consistent for
+    /// free. Then finish the new file `done` with the twin's info (`info_of`, the store's own
+    /// parse law): capture dates the twin derived from its OWN name/mtime are stripped —
+    /// `finish` re-derives them for the new file from its own path/mtime, the Calendar law is
+    /// per row — while EXIF/GPS/container dates stand (content facts: same bytes, same EXIF),
+    /// and the progress markers (`read_to`/`read_end`) drop (the copy is complete from the
+    /// start). Returns the number of content segments copied.
+    pub fn copy_content_twin(&self, from: i64, to: i64) -> Result<i64> {
+        self.write_guard()?;
+        self.db.transaction(|| {
+            // Row by row (the `migrate_keyword_search` shape): each new segment id is known
+            // the moment its row lands, which is what the FTS remap keys on — an
+            // INSERT…SELECT would leave the new ids unknowable.
+            let mut copied = 0i64;
+            self.db.query(
+                "SELECT id, kind, modality, loc, loc_end, excerpt, vec FROM segments \
+                 WHERE file = ? AND kind != 'name' ORDER BY id",
+                vec![Sql::Int(from)],
+                |row| {
+                    let old_id = row.int(0);
+                    let loc = if row.is_null(3) {
+                        Sql::Null
+                    } else {
+                        Sql::Double(row.double(3))
+                    };
+                    let loc_end = if row.is_null(4) {
+                        Sql::Null
+                    } else {
+                        Sql::Double(row.double(4))
+                    };
+                    self.db.run(
+                        "INSERT INTO segments(file, kind, modality, loc, loc_end, excerpt, vec) \
+                         VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        vec![
+                            Sql::Int(to),
+                            Sql::Text(row.text(1).unwrap_or_default()),
+                            Sql::Text(row.text(2).unwrap_or_default()),
+                            loc,
+                            loc_end,
+                            Sql::opt_text(row.text(5).as_deref()),
+                            match row.blob(6) {
+                                Some(bytes) => Sql::Blob(bytes.to_vec()),
+                                None => Sql::Null,
+                            },
+                        ],
+                    )?;
+                    let new_id = self.db.last_insert_rowid();
+                    self.db.run(
+                        "INSERT INTO fts(rowid, name, body, original) \
+                         SELECT ?, name, body, original FROM fts WHERE rowid = ?",
+                        vec![Sql::Int(new_id), Sql::Int(old_id)],
+                    )?;
+                    copied += 1;
+                    Ok(())
+                },
+            )?;
+            let mut info = self.info_of(from)?;
+            // The per-file derivations: name/file capture dates belong to the TWIN's path and
+            // mtime — `finish` re-derives them for the new file from its own; progress markers
+            // describe a read that this copy did not need.
+            if matches!(
+                info.get("taken_from").map(String::as_str),
+                Some("name") | Some("file")
+            ) {
+                info.remove("taken_at");
+                info.remove("taken_from");
+            }
+            info.remove("read_to");
+            info.remove("read_end");
+            self.finish(to, "done", None, info)?;
+            Ok(copied)
+        })
+    }
+
+    /// A row the rehash pass still owes a hash (B0): `(id, answer-path, size)`, id order.
+    /// The path is assembled at the row edge (the v7 law — every client keeps seeing the
+    /// absolute shape). A store that is not v8 answers empty: there is no column to fill.
+    pub fn unhashed_rows(&self) -> Result<Vec<(i64, String, i64)>> {
+        if self.mode.get() != StoreMode::V8 {
+            return Ok(Vec::new());
+        }
+        let mut rows = Vec::new();
+        let sql = format!(
+            "SELECT f.id, {}, f.size FROM files f{} WHERE f.content_hash IS NULL ORDER BY f.id",
+            self.abs_path_sql(),
+            self.anchors_join()
+        );
+        self.db.query(&sql, [], |row| {
+            rows.push((row.int(0), row.text(1).unwrap_or_default(), row.int(2)));
+            Ok(())
+        })?;
+        Ok(rows)
     }
 
     // MARK: Stats (counters reads; #193)
@@ -2255,7 +2465,7 @@ PRAGMA user_version = 5;"
     pub fn mark_stopped(&self, path: &str, why: &str) -> Result<bool> {
         self.write_guard()?;
         let mut found: Option<(i64, String)> = None;
-        if self.is_v7() {
+        if self.is_portable() {
             // The stopped-file note carries an absolute path; the row lookup rides the
             // (anchor, rel) key. A path under no root names no row — the honest false.
             let path = crate::paths::standardize(&crate::paths::to_slashes(path));

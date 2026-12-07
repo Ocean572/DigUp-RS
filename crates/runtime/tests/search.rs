@@ -365,6 +365,8 @@ fn search_answer(
         // The scenarios pin the field-less verb: the Calendar window pools the search, and no
         // scenario here names one (`METADATA.md` §3).
         taken_between: None,
+        // B0: the scenarios pin the field-less verb too — no duplicate collapsing opt-in.
+        show_duplicates: false,
         prefix_last: sc
             .get("prefixLast")
             .and_then(Value::as_bool)

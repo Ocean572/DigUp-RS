@@ -294,3 +294,24 @@ PRAGMA user_version = 7;",
         triggers = counter_triggers_sql()
     )
 }
+
+// MARK: Schema v8 — content dedup (B0)
+
+/// v8 (B0, `docs/implementation/dedup-A-B0-design-2026-12.md`): the additive
+/// `content_hash` column + its PARTIAL index. One `ALTER` — no row moves, no counter
+/// re-key: the eight triggers never reference the column (they fire on `kind, state,
+/// info` / `path, bucket`), so a plain `content_hash` write fires none of them, and old
+/// rows read `content_hash = NULL` until the rehash pass fills them. The index is
+/// partial (`WHERE content_hash IS NOT NULL`): before the rehash almost every row is
+/// NULL and a full index would carry ~173k NULL entries for nothing; twin lookups scan
+/// only real hashes. The stamp rides in the SAME transaction as the ALTER (atomic — a
+/// crash mid-migration re-runs cleanly), and the conversion is WRITE-time: a v7 store
+/// opens as a verbatim v7 read (the v6→v7 compat law, extended); the first write verb
+/// (`write_guard`) converts it, exactly as the v6→v7 verb converts a v6 store. A
+/// not-yet-migrated store simply has no column — every reader checks the store mode.
+pub fn content_hash_migration_sql() -> String {
+    "ALTER TABLE files ADD COLUMN content_hash BLOB;
+CREATE INDEX IF NOT EXISTS files_content_hash ON files(content_hash) WHERE content_hash IS NOT NULL;
+PRAGMA user_version = 8;"
+        .to_string()
+}

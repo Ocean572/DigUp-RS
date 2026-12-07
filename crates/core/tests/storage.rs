@@ -27,11 +27,11 @@ fn open_conn(store: &IndexStore) -> Connection {
 }
 
 #[test]
-fn fresh_open_is_v7_and_matches_the_portable_schema() {
+fn fresh_open_is_v8_and_matches_the_portable_schema() {
     let tmp = tempfile::tempdir().unwrap();
     let store = open(tmp.path(), digup_core::MAIN_FILE);
     assert_eq!(store.db.user_version().unwrap(), digup_core::SCHEMA_VERSION);
-    assert_eq!(store.mode(), digup_core::StoreMode::V7);
+    assert_eq!(store.mode(), digup_core::StoreMode::V8);
 
     let conn = open_conn(&store);
     let names: Vec<(String, String)> = conn
@@ -69,15 +69,53 @@ fn fresh_open_is_v7_and_matches_the_portable_schema() {
     );
     assert!(fts_sql.contains("porter unicode61 remove_diacritics 2"));
 
-    // Indexes: two on files, one on segments, the counters covering index.
+    // Indexes: three on files (inode, state, the v8 partial content hash — B0), one on
+    // segments, the counters covering index.
     for i in [
         "files_inode",
         "files_state",
+        "files_content_hash",
         "segments_file",
         "counters_state",
     ] {
         assert!(has("index", i), "missing index {i}");
     }
+    // v8 (B0): the additive content-hash column exists on a fresh store — a BLOB, nullable,
+    // no default (the pre-rehash rows read NULL until the rehash pass fills them).
+    // `PRAGMA table_info`: (cid, name, type, notnull, dflt_value, pk).
+    let hash_col: Option<(String, String, i64)> = conn
+        .prepare("PRAGMA table_info('files')")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|(name, _, _)| name == "content_hash");
+    let (name, ty, notnull) = hash_col.expect("a fresh v8 store carries the content_hash column");
+    assert_eq!(ty, "BLOB", "content_hash is a BLOB (the sha256 bytes)");
+    assert_eq!(
+        notnull, 0,
+        "content_hash is nullable — NULL until the rehash fills it"
+    );
+    // The partial index rides only real hashes (`WHERE content_hash IS NOT NULL`): a
+    // pre-rehash store answers no index entries for its NULL rows.
+    let partial_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'files_content_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        partial_sql.contains("WHERE content_hash IS NOT NULL"),
+        "the content-hash index must be partial: {partial_sql}"
+    );
+    assert_eq!(name, "content_hash");
     // v7: the UNIQUE is (anchor, path) — the same relative name stands under two roots, and
     // every anchor-prefixed range scan rides this index. Auto-indexes carry a NULL `sql`, so
     // the pins ride the pragmas: `index_list` origin 'u' (a UNIQUE constraint) whose columns

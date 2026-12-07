@@ -475,6 +475,14 @@ fn hit_fields_strong_text(hit: &SearchHit, strong: Option<bool>, text: Option<&s
     if let Some(excerpt) = &hit.excerpt {
         row.insert("excerpt".into(), Value::String(excerpt.clone()));
     }
+    // B0 (content dedup): the representative's other paths — additive, and only when the
+    // content has more than one: every pre-B0 consumer sees the exact shape it always did.
+    if hit.paths.len() > 1 {
+        row.insert(
+            "paths".into(),
+            Value::Array(hit.paths.iter().map(|p| Value::String(p.clone())).collect()),
+        );
+    }
     if let Some(strong) = strong {
         row.insert("strong".into(), Value::Bool(strong));
     }
@@ -876,6 +884,13 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 }
             }
             let embedded = Instant::now();
+            // B0 (content dedup): `show_duplicates` restores one row per path — the opt-out
+            // the fork's surface settled on. Absent/false: exact duplicates collapse to
+            // their representative, which carries the additive `paths[]` field.
+            let show_duplicates = request
+                .get("show_duplicates")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let opts = SearchOptions {
                 kinds: kinds.as_ref(),
                 limit,
@@ -885,6 +900,7 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 under: (!under.is_empty()).then_some(under.as_slice()),
                 person_files: person_pool.as_ref(),
                 taken_between: taken,
+                show_duplicates,
             };
             let hits: Vec<SearchHit> = if code {
                 let Some(code_searcher) = state.code_searcher.as_mut() else {
@@ -1069,6 +1085,9 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 // on any front (the shell and web panels document the same law).
                 person_files: None,
                 taken_between: taken,
+                // B0: the similar-scan groups too (exact duplicates collapse to their
+                // representative); the opt-out is the text search's act, not this one's.
+                show_duplicates: false,
             };
             let reference = path.to_string();
             let (roots, skipped, types) = (

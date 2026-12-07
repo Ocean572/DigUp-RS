@@ -155,8 +155,13 @@ fn search_under_scopes_to_folder_and_worktree_main_repo() {
         .search(
             "retryWithBackoff",
             None,
+            // The fixture's two repos carry the SAME function body — byte-identical
+            // files, which B0 collapses to one row by default (the copies ride the
+            // representative's `paths`). This test is the scope law, not the dedup law
+            // (that one rides `crates/core/tests/content_dedup.rs`): one row per file.
             &SearchOptions {
                 limit: 20,
+                show_duplicates: true,
                 ..SearchOptions::default()
             },
         )
