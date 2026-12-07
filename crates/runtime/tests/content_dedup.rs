@@ -1,9 +1,11 @@
 //! B0 (content dedup, `docs/implementation/dedup-A-B0-design-2026-12.md`) — the
 //! indexer-side laws: the rehash retrofit fills every NULL row (skipping unreadable
 //! files, resuming after a stop, idempotent), and `run` intercepts twins BEFORE the
-//! embedding — the first occurrence embeds, queue-internal copies defer to a resolve
-//! pass and copy the committed twin. No model anywhere: the fake embedder counts what
-//! it was asked to embed, and the twin's law is that it is never asked.
+//! embedding — against the STORE only (a committed `done` twin is copied; the seam is
+//! parity-safe by construction: a fresh index has no committed twin, so the first run
+//! of an index is the pipeline's, event for event). No model anywhere: the fake
+//! embedder counts what it was asked to embed, and the twin's law is that it is never
+//! asked.
 //!
 //! Unix-only (the suite's temp folders, as `cli_scope.rs` is).
 
@@ -218,19 +220,21 @@ fn rehash_fills_null_rows_skips_unreadable_and_is_idempotent() {
 
 // MARK: The twin interception in `run`
 
-/// The interception law (design §B0.2): `run` hashes the queue first — a file whose
-/// bytes match an already-done twin copies it (the worker never sees it); a file whose
-/// bytes match an EARLIER queued file defers to a resolve pass after the pipeline (the
-/// first occurrence must commit before the copy has a source). The embed counter is the
-/// pin: two distinct contents embed, the third file copies.
+/// The interception law (design §B0.2, corrected 2026-12-07 at the v0.9.5 release
+/// gate): `run` hashes the queue first — a file whose bytes match an already-COMMITTED
+/// `done` twin copies it (the worker never sees it). Queue-internal duplicates are the
+/// pipeline's own: the event contract is one event per file with the pipeline's state
+/// and note (the ⑩ suite pins the stream byte-for-byte), so a fresh index's first run
+/// is the pipeline's exactly — and the twin arrives in a LATER run, where the committed
+/// source is there to copy. The embed counter is the pin: run 1 embeds the two distinct
+/// contents; run 2's copy is never asked.
 #[test]
-fn index_run_embeds_the_first_and_copies_the_twin_without_embedding() {
+fn index_run_copies_a_committed_twin_without_embedding() {
     let folder = temp_folder("twins");
     let root = folder.join("media");
     std::fs::create_dir_all(&root).unwrap();
     let text = "a kite flies over a green field on a windy afternoon";
     write(&root, "one.txt", text);
-    write(&root, "two.txt", text); // the byte-identical twin
     write(
         &root,
         "three.txt",
@@ -258,26 +262,50 @@ fn index_run_embeds_the_first_and_copies_the_twin_without_embedding() {
             events.push((event.path.clone(), event.state.clone(), event.note.clone()))
         })
         .expect("run");
-    indexer.finish();
 
-    // Every file settled done.
-    assert_eq!(events.len(), 3, "all three files answer: {events:?}");
+    // Run 1: the two distinct contents answer and embed — a fresh index has no
+    // committed twin, so nothing is intercepted (the queue-internal law is the
+    // pipeline's: both files settle with their own events).
+    assert_eq!(events.len(), 2, "both files answer: {events:?}");
     for (path, state, _) in &events {
         assert_eq!(state, "done", "{path} settled {state}");
     }
-    // The embed law: two distinct contents embedded — the twin was NEVER asked.
+    assert_eq!(
+        texts.load(Ordering::SeqCst),
+        2,
+        "run 1 embeds the two distinct contents"
+    );
+
+    // The copy arrives in a LATER run — the cross-run seam, the shape the re-index
+    // cost actually lives in.
+    write(&root, "two.txt", text); // the byte-identical twin of one.txt
+    indexer
+        .sync(std::slice::from_ref(&root), &mut |_| {})
+        .expect("sync");
+    let mut second: Vec<(String, String, Option<String>)> = Vec::new();
+    indexer
+        .run(None, None, &|| false, &mut |event| {
+            second.push((event.path.clone(), event.state.clone(), event.note.clone()))
+        })
+        .expect("the second run");
+
+    assert_eq!(second.len(), 1, "only the copy answers: {second:?}");
+    let (path, state, note) = &second[0];
+    assert!(
+        path.ends_with("two.txt"),
+        "the copy answers, not the source: {path}"
+    );
+    assert_eq!(state, "done", "the copy settles done: {state}");
+    // One event says the twin's note: it copied, it did not embed.
+    assert!(
+        note.as_deref()
+            .is_some_and(|note| note.starts_with("content twin of #")),
+        "the twin's event names its source: {note:?}"
+    );
     assert_eq!(
         texts.load(Ordering::SeqCst),
         2,
         "the twin copy never reached the embedder"
-    );
-    // One event says the twin's note: it copied, it did not embed.
-    assert!(
-        events.iter().any(|(_, _, note)| note
-            .as_deref()
-            .is_some_and(|note| note.starts_with("content twin of #"))),
-        "the twin's event names its source: {:?}",
-        events.iter().map(|(_, _, note)| note).collect::<Vec<_>>()
     );
 
     // The store's law: the twin's segments are the source's, byte for byte (the engine's
@@ -355,15 +383,83 @@ fn index_run_embeds_the_first_and_copies_the_twin_without_embedding() {
         "the copied segments keep the counters honest"
     );
 
-    // The resume law: a second run has nothing pending — nothing embeds, nothing copies.
+    // The resume law: a third run has nothing pending — nothing embeds, nothing copies.
+    let mut third = 0usize;
+    indexer
+        .run(None, None, &|| false, &mut |_event| third += 1)
+        .expect("the third run");
+    assert_eq!(third, 0, "a settled index answers no events");
+    assert_eq!(
+        texts.load(Ordering::SeqCst),
+        2,
+        "the third run embeds nothing"
+    );
+    indexer.finish();
+}
+
+/// The measured defect's regression pin (2026-12-07, the v0.9.5 release gate's ⑩
+/// failure): a duplicate of a file the pipeline FAILS gets its own honest event and the
+/// index settles. The queue-internal deferral this replaced deferred the copy behind the
+/// failed first occurrence, found no `done` twin to copy, and left it pending SILENTLY —
+/// no event, the run's `done` counter never reaching `total`, and the row re-queued
+/// (re-hashed) every run forever. The fake embedder refuses every media file, so two
+/// byte-identical images both fail: both must answer, and a second run must answer
+/// nothing (a failed row is terminal — the #171/#182 law).
+#[test]
+fn a_duplicate_of_a_failed_file_fails_with_its_own_event_and_the_index_settles() {
+    let folder = temp_folder("failed-twin");
+    let root = folder.join("media");
+    std::fs::create_dir_all(&root).unwrap();
+    let bytes = vec![7u8; 64];
+    std::fs::write(root.join("one.jpg"), &bytes).unwrap();
+    std::fs::write(root.join("two.jpg"), &bytes).unwrap(); // the byte-identical twin
+
+    let index = folder.join("index");
+    let store = IndexStore::open(&index, digup_core::MAIN_FILE).unwrap();
+    let texts = Arc::new(AtomicUsize::new(0));
+    let make = {
+        let texts = texts.clone();
+        move || -> digup_runtime::Result<Box<dyn Embedder>> {
+            Ok(Box::new(CountingEmbedder::new(texts.clone())))
+        }
+    };
+    let mut indexer = Indexer::new(store, IndexOptions::default(), Box::new(make)).unwrap();
+    indexer
+        .sync(std::slice::from_ref(&root), &mut |_| {})
+        .expect("sync");
+    let mut events: Vec<(String, String)> = Vec::new();
+    indexer
+        .run(None, None, &|| false, &mut |event| {
+            events.push((event.path.clone(), event.state.clone()))
+        })
+        .expect("run");
+
+    assert_eq!(
+        events.len(),
+        2,
+        "both duplicates answer with their own event: {events:?}"
+    );
+    for (path, state) in &events {
+        assert_eq!(
+            state, "failed",
+            "the fake embedder refuses both, each with its own event: {path} {state}"
+        );
+    }
+    assert_eq!(
+        texts.load(Ordering::SeqCst),
+        0,
+        "the media never reaches a text embedder"
+    );
+
+    // The settle law: a failed row is terminal (#171/#182) — the second run answers
+    // nothing. Under the deferral the copy stayed pending here, re-queued every run.
     let mut second = 0usize;
     indexer
         .run(None, None, &|| false, &mut |_event| second += 1)
         .expect("the second run");
-    assert_eq!(second, 0, "a settled index answers no events");
     assert_eq!(
-        texts.load(Ordering::SeqCst),
-        2,
-        "the second run embeds nothing"
+        second, 0,
+        "nothing stays pending: the second run answered {second} events"
     );
+    indexer.finish();
 }
