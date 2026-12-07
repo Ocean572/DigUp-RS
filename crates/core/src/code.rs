@@ -127,17 +127,58 @@ pub fn check(text: &str, source: bool) -> Result<(), ExtractError> {
         }
     }
     // Minified: few lines, and long ones (a bundle can be one line of 100,000 characters).
-    let lines = line_count(text).max(1);
-    let characters = text.graphemes(true).count() as i64;
-    let over_3000 = split_newline_chars(text)
-        .iter()
-        .any(|line| graphemes(line) > 3000);
+    let (characters, lines, over_3000) = minified_shape(text);
+    let lines = lines.max(1);
     if characters / lines > 300 && over_3000 {
         return Err(ExtractError::LeftOut {
             why: format!("minified ({} characters a line)", characters / lines),
         });
     }
     Ok(())
+}
+
+/// The minified test's three numbers in ONE grapheme walk (PA-08): the total cluster count,
+/// `line_count`'s line count, and whether any line holds more than 3,000 clusters. The old
+/// shape asked the same three questions in three passes — a byte scan (`line_count`), a full
+/// cluster count, and `split_newline_chars`, which built EVERY line of the file as a `String`
+/// just to answer "does any line cross 3,000?" (a question that only matters for minified
+/// files) — a whole-file `Vec<String>` per source file read. The walk answers identically:
+///
+/// - `characters`: every cluster, as `graphemes(true).count()` counted them.
+/// - `lines`: `line_count`'s law — the 0x0A byte count (exactly the "\n" and "\r\n" clusters,
+///   one each; UAX #29 joins CR×LF into one cluster and breaks before/after every other
+///   control), plus one when the text does not end on a "\n" cluster (a CRLF file's last
+///   Character is "\r\n", so it counts one line more).
+/// - `over_3000`: `split_newline_chars`'s law — pieces are the runs between "\n" clusters (a
+///   CRLF stays INSIDE its piece, a lone "\r" is ordinary text), and a piece is "over" when it
+///   holds more than 3,000 clusters. Empty pieces can't be over, so dropping them is moot.
+fn minified_shape(text: &str) -> (i64, i64, bool) {
+    let mut characters = 0i64;
+    let mut newlines = 0i64;
+    let mut line_clusters = 0i64;
+    let mut over_3000 = false;
+    let mut last: Option<&str> = None;
+    for cluster in text.graphemes(true) {
+        characters += 1;
+        if cluster == "\n" || cluster == "\r\n" {
+            newlines += 1;
+        }
+        if cluster == "\n" {
+            line_clusters = 0;
+        } else {
+            line_clusters += 1;
+            if line_clusters > 3000 {
+                over_3000 = true;
+            }
+        }
+        last = Some(cluster);
+    }
+    let lines = if text.is_empty() || last == Some("\n") {
+        newlines
+    } else {
+        newlines + 1
+    };
+    (characters, lines, over_3000)
 }
 
 /// `CodeExtractor.lineCount`: newlines, counting the last line when the text has no final one.
@@ -191,26 +232,6 @@ fn split_lines(text: &str, drop_trailing_empty: bool) -> Vec<String> {
 
 fn graphemes(text: &str) -> usize {
     text.graphemes(true).count()
-}
-
-/// Swift's `split(separator: "\n")` over CHARACTERS: CR-LF is a single Character and is not the
-/// separator, so a CRLF file stays one long line. Empty pieces drop, as Swift's `split` drops them.
-fn split_newline_chars(text: &str) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for cluster in text.graphemes(true) {
-        if cluster == "\n" {
-            if !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push_str(cluster);
-        }
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts
 }
 
 fn grapheme_prefix(text: &str, count: usize) -> String {
@@ -721,7 +742,115 @@ pub fn known_language(extension: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use super::{line_count, minified_shape, place};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    /// The OLD three-pass shape, kept as the differential oracle for PA-08's `minified_shape`:
+    /// the cluster count, `line_count`'s byte scan, and the over-3,000 test over every line
+    /// built as a `String` (`split_newline_chars`' law: pieces are the runs between "\n"
+    /// clusters — CRLF stays inside its piece, empty pieces drop). Test-only; the product code
+    /// answers all three in one walk.
+    fn minified_shape_staged(text: &str) -> (i64, i64, bool) {
+        let characters = text.graphemes(true).count() as i64;
+        let lines = line_count(text);
+        let mut over_3000 = false;
+        let mut current = String::new();
+        for cluster in text.graphemes(true) {
+            if cluster == "\n" {
+                if !current.is_empty() && super::graphemes(&current) > 3000 {
+                    over_3000 = true;
+                }
+                current.clear();
+            } else {
+                current.push_str(cluster);
+            }
+        }
+        if !current.is_empty() && super::graphemes(&current) > 3000 {
+            over_3000 = true;
+        }
+        (characters, lines, over_3000)
+    }
+
+    #[test]
+    fn the_minified_shape_matches_the_three_pass_old_shape() {
+        // Shapes around every law the walk folds: the 3,000-cluster boundary per line, CRLF
+        // (one cluster, stays inside its piece, counts one 0x0A), the lone CR (ordinary text,
+        // no 0x0A), the trailing-newline rule, empty text, multi-byte clusters.
+        let long = "a".repeat(3000);
+        let longer = "a".repeat(3001);
+        let accents = "é".repeat(3001);
+        let accents_lines = "é\né".repeat(2);
+        let emoji = "👍🏽\n👍🏽x".repeat(3); // skin-tone clusters count as ONE
+        let mixed = format!("{long}\n{longer}");
+        let mixed_swapped = format!("{longer}\n{long}");
+        let mixed_crlf = format!("{long}\r\n{longer}\r\n");
+        let shapes = [
+            "",
+            "a",
+            "\n",
+            "\r\n",
+            "\r",
+            "a\r\r\nb\n", // the doc example: lines ["a\r", "b"]
+            "\na",
+            "a\n",
+            "a\n\nb",
+            "a\r\nb",
+            "a\r\n",
+            long.as_str(),
+            longer.as_str(),
+            mixed.as_str(),
+            mixed_swapped.as_str(),
+            mixed_crlf.as_str(),
+            accents.as_str(),
+            accents_lines.as_str(),
+            emoji.as_str(),
+            "e\u{301}\n",
+            "a\n\r\nb\r\n",
+        ];
+        for shape in shapes {
+            assert_eq!(
+                minified_shape_staged(shape),
+                minified_shape(shape),
+                "shape diverged: {shape:?}"
+            );
+        }
+        // Deterministic fuzz over the line-relevant alphabet, plus structured rounds that put
+        // lines EXACTLY at the 3,000-cluster boundary (the walk's tracking edge).
+        let alphabet = [
+            'a', '\n', '\r', 'é', '\u{301}', '👍', '\u{200d}', ' ', '\t', 'b',
+        ];
+        let mut state = 0x5EED_1234_u64;
+        for round in 0..20_000 {
+            let len = 1 + ((state >> 32) as usize) % 64;
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                s.push(alphabet[((state >> 33) as usize) % alphabet.len()]);
+            }
+            assert_eq!(
+                minified_shape_staged(&s),
+                minified_shape(&s),
+                "fuzz round {round} diverged: {s:?}"
+            );
+        }
+        for line_len in [2999usize, 3000, 3001] {
+            for separators in ["\n", "\r\n", "\n\r\n", "\r"] {
+                let s = format!(
+                    "{}{separators}{}{separators}{}",
+                    "a".repeat(line_len),
+                    "b".repeat(3001 - line_len.min(3001)),
+                    "c".repeat(line_len)
+                );
+                assert_eq!(
+                    minified_shape_staged(&s),
+                    minified_shape(&s),
+                    "boundary shape diverged: {s:?}"
+                );
+            }
+        }
+    }
 
     /// The code title is `path.dropFirst(parent.count + 1)` (CodeExtractor.swift:214): Swift
     /// drops the parent's CHARACTERS (grapheme clusters) and the one slash after it, so the
