@@ -6026,3 +6026,79 @@ Packages macOS job landed the moment it was the only queued macOS job, and the p
 needed seven serialized queue deaths before its own runner.
 **Homebrew is inert on this fork, stated as measured:** the chain's `cask` job skipped and
 `ocean572/homebrew-tap/main/Formula/digup.rb` answers 404 — no formula claim is made.
+
+# 2026-12-07 — v0.9.5 released: content dedup (B0), and the two parity violations the release gate caught
+
+**What ships.** B0 (content dedup, `docs/implementation/dedup-A-B0-design-2026-12.md`, PR #40
+→ `1eed54d`): schema v8 adds `files.content_hash` (sha256, additive, forward-only — a v7
+store reads verbatim, the first write verb converts); the indexer intercepts byte-identical
+twins BEFORE embedding (a file whose bytes match a committed `done` twin copies its segments —
+keyword-remapped, byte-identical vectors — and never reaches the model); search answers one
+representative row per content, the other in-scope copies riding an additive `paths` field
+(every existing field preserved; unique hits carry no `paths` at all); `strong`/`limit` are
+collapse-then-truncate; `show_duplicates: true` (CLI `--show-duplicates`, MCP, REST) restores
+the pre-B0 one-row-per-path shape; `digup rehash` is the one-time retrofit for existing
+indexes (full pass, idempotent, unreadable rows skip honestly). Measured before the round:
+18.6% of top-20 hits in a real-library audit were exact dups of another hit in the same
+result. Also in this release: perf wave 2 (`47fcd20`) — NOT in v0.9.4; v0.9.5 is its first
+ship alongside B0.
+
+**The release gate caught two violations — both measured, both fixed before the tag shipped.**
+
+First chain (v0.9.5 @ `d4406b9`, run `47776949950`) FAILED at Gates: `cross_engine_index_build`
+(the ⑩ suite's event stream, ffmpeg 4.4.2 + models — the only place it runs) answered 48 event
+lines against the vendored Swift record's 50. Mechanism: the corpus carries two duplicate
+groups (three zero-byte `empty.*` files, two identical `retry.py`); B0's first implementation
+deferred queue-internal duplicates to a post-pipeline resolve pass, and a copy whose first
+occurrence FAILED has no honest event — it stayed pending silently (no event; the run's `done`
+never reaching `total`; the row re-queued and re-hashed every run forever). `compare_events`
+is positional and byte-exact on state/note/counters, so no event-preserving variant of
+queue-internal interception exists. The seam is now the STORE only, as design §B0.2 always
+said: a fresh index has no committed twin, so the first run of an index is the pipeline's
+exactly (parity-safe by construction); cross-run twins — the re-index cost — are the win.
+Regression pin: `a_duplicate_of_a_failed_file_fails_with_its_own_event_and_the_index_settles`.
+
+Moving past that gate let ⑩c (`search_answers_match_the_engine`) run for the first time since
+PR #40 merged — and it caught a second, LATENT violation: 4 of 45 pinned answers differed
+(s340/s344/s347/s353 — the scenarios whose hit sets include the corpus's `retry.py` pair). The
+harness searched with `show_duplicates: false`, which ACTIVATES the grouping: one representative
+row where the Swift-recorded bytes carry both copies. Latent because the run that merged #40
+died at the ⑨ gate BEFORE ⑩c ran (cargo stops at the first failing target; ⑩c is last in the
+runtime crate's order), and PR CI carries no models (⑩c self-skips there). The harness now
+measures the ranking with `show_duplicates: true` — the pre-B0 shape the record exists in (the
+eval doc's sanctioned dedup-off switch); the grouped default's shape stays pinned where the
+feature lives: the contract suite's REST/MCP pins (green in every run), the core suite's
+`search_collapses_identical_content_and_the_numbers_never_move`, and the `content_dedup` pins.
+Scores/z/counters never moved in any of this (grouping is post-ranking).
+
+**Gates on this box (ai-ubuntu-computer; real models; ffmpeg 8.0.1 seam).** Red reproduced at
+`d4406b9`: the ⑨ event-count failure exactly (left 50 / right 48, 441.07 s — the count failure
+is version-independent). Fix verified at `d037b51`: `events main: 50 lines, 0 differing` +
+`events code: 17 lines, 0 differing` (306.49 s); dumps within tolerance (633/638 + 575/579
+identical, vector drift min-cosine 1.0 = the ulp floor). `content_dedup` 3/3. ⑩c at `70e8c8a`:
+**45/45 scenarios, 0 answers differ** (321.56 s; the derived bar absorbs the build's drift —
+cosine widest 0.002 at bar 0.002, score 0.030 at 0.1, z 0.038 at 0.1). `cargo fmt --check`
+rc=0; `clippy --all-targets -- -D warnings` clean. PR #41 checks: engine + server + shell pass.
+
+**Chain (recut, user-approved).** The failed release had NO assets (nothing was ever
+downloadable): release + tag deleted, PR #41 squash-merged at `0237bd7` (above the website
+rebrand `7e11ecc`), fresh annotated tag v0.9.5 (peel == tip), release republished. Branch
+dispatches proved both fixes on the runner: `47833474725` (`d037b51`: ⑨ green, ⑩c's latent
+violation surfaced) and `47855607500` (`70e8c8a`: full green). **Rust release `47882855954`**:
+gates success (⑨ + ⑩c on 4.4.2 + models), contract suite success, all four payload tiles,
+publish attached them — `digup-0.9.5-linux-x86_64.tar.gz` 49,426,236 ·
+`digup-0.9.5-linux-aarch64.tar.gz` 42,782,726 · `digup-0.9.5-macos-universal.tar.gz`
+71,108,705 · `digup-0.9.5-win-x64.zip` 67,596,956 (the Windows tile is a .zip). **Packages**
+dispatched via the REST shape (`ref` AND `inputs.ref` = `v0.9.5`) → `47901157317`: fully green
+(linux, windows, macos, the three linux-check distros, Update feeds). Attached from that run:
+`DigUp_0.9.5_x64-setup.exe` 32,767,062 + `.sig`, `DigUp_0.9.5_amd64.AppImage` 134,257,144 +
+`.sig`, `DigUp_0.9.5_universal.app.tar.gz` 148,411,987 + `.sig`. **Feeds verified:**
+`update feeds: v0.9.5` = `d9dadfb` on main; all six `updates/*.json` answer 200 with
+`version 0.9.5`, and every download URL they name answers 200. Release total: **10 assets**.
+**Homebrew is inert on this fork, stated as measured:** the publish log answers `no
+HOMEBREW_TAP_TOKEN secret — the formula step is inert`, exit 0 — the tap's formula did not
+move; the release's asset list is the evidence.
+
+**Live index: stays v7, not migrated.** The desktop index rolled back byte-exact to v7 after
+the conversion incident (verified healthy). The rehash verb is the user's own point of no
+return; migration happens only on the user's explicit word.
