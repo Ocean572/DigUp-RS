@@ -206,24 +206,30 @@ pub fn line_count(text: &str) -> i64 {
 /// `\r\n` cluster when it splits. This is Swift's behaviour on every platform (the grapheme model
 /// is stdlib, not Foundation), so the split does not split by OS. `summary("a\r\r\nb\n")` is
 /// `"a\r"`: lines `["a\r", "b"]`, CR kept by `.whitespaces`, the code pick is the first line.
-fn split_lines(text: &str, drop_trailing_empty: bool) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let bytes: Vec<char> = text.chars().collect();
+///
+/// Byte-index slicing (PA-09): `\r` and `\n` are ASCII and UTF-8 continuation bytes are >= 0x80,
+/// so a newline byte can never land inside a multi-byte sequence — every boundary the walk finds
+/// IS a char boundary. The lines come back as slices of `text`: no whole-file `Vec<char>` staging
+/// (4 bytes per char) and no per-char pushes; each line is one memcpy'd slice.
+fn split_lines(text: &str, drop_trailing_empty: bool) -> Vec<&str> {
+    let mut lines: Vec<&str> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
     let mut index = 0usize;
     while index < bytes.len() {
-        if bytes[index] == '\r' && index + 1 < bytes.len() && bytes[index + 1] == '\n' {
-            lines.push(std::mem::take(&mut current));
+        if bytes[index] == b'\r' && index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
+            lines.push(&text[start..index]);
+            start = index + 2;
             index += 2;
-        } else if bytes[index] == '\n' {
-            lines.push(std::mem::take(&mut current));
+        } else if bytes[index] == b'\n' {
+            lines.push(&text[start..index]);
+            start = index + 1;
             index += 1;
         } else {
-            current.push(bytes[index]);
             index += 1;
         }
     }
-    lines.push(current);
+    lines.push(&text[start..]);
     if drop_trailing_empty && lines.last().map(|line| line.is_empty()) == Some(true) {
         lines.pop(); // the final newline
     }
@@ -257,7 +263,7 @@ pub fn lines(text: &str, size: i64) -> Vec<Piece> {
     }
     let blank = |index: usize| lines[index].chars().all(char::is_whitespace);
     let starts_block = |index: usize| -> bool {
-        let line = lines[index].as_str();
+        let line = lines[index];
         let first = match grapheme_first(line) {
             None => return false,
             Some(ch) => ch,
@@ -769,6 +775,99 @@ mod tests {
             over_3000 = true;
         }
         (characters, lines, over_3000)
+    }
+
+    /// The OLD whole-file `Vec<char>` walk, kept as the differential oracle for PA-09's
+    /// byte-index slicing: every shape and fuzz round below must answer the same lines,
+    /// under both trailing-empty flags. Test-only — the product code no longer stages the file.
+    fn split_lines_staged(text: &str, drop_trailing_empty: bool) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut index = 0usize;
+        while index < chars.len() {
+            if chars[index] == '\r' && index + 1 < chars.len() && chars[index + 1] == '\n' {
+                lines.push(std::mem::take(&mut current));
+                index += 2;
+            } else if chars[index] == '\n' {
+                lines.push(std::mem::take(&mut current));
+                index += 1;
+            } else {
+                current.push(chars[index]);
+                index += 1;
+            }
+        }
+        lines.push(current);
+        if drop_trailing_empty && lines.last().map(|line| line.is_empty()) == Some(true) {
+            lines.pop();
+        }
+        lines
+    }
+
+    #[test]
+    fn the_byte_walk_matches_the_char_walk() {
+        // Shapes around every separator law: CRLF as ONE separator, the lone CR as ordinary
+        // text, the trailing-newline drop rule, empty lines, multi-byte chars, CR at the very
+        // end, and the doc example ("a\r\r\nb\n" -> ["a\r", "b"]).
+        let shapes = [
+            "",
+            "\n",
+            "\r\n",
+            "\r",
+            "\n\n\n",
+            "a",
+            "a\n",
+            "a\r\n",
+            "a\r",
+            "a\rb",
+            "a\r\r\nb\n",
+            "\na",
+            "a\n\r\n",
+            "a\n\r",
+            "\r\n\r\n",
+            "é\r\nñ\n",
+            "e\u{301}\n",
+            "a\r\n\r\nb\r\n\r\n",
+            "x\r\ny",
+            "trailing\r",
+        ];
+        for drop in [true, false] {
+            for shape in shapes {
+                let got: Vec<String> = super::split_lines(shape, drop)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                assert_eq!(
+                    got,
+                    split_lines_staged(shape, drop),
+                    "shape diverged (drop={drop}): {shape:?}"
+                );
+            }
+        }
+        // Deterministic fuzz over the separator-relevant alphabet, both flags per round.
+        let alphabet = ['a', '\n', '\r', 'é', '\u{301}', '\t', ' ', 'b'];
+        let mut state = 0xC0FF_EE00_u64;
+        for round in 0..20_000 {
+            let len = 1 + ((state >> 32) as usize) % 48;
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                s.push(alphabet[((state >> 33) as usize) % alphabet.len()]);
+            }
+            for drop in [true, false] {
+                let got: Vec<String> = super::split_lines(&s, drop)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                assert_eq!(
+                    got,
+                    split_lines_staged(&s, drop),
+                    "fuzz round {round} diverged (drop={drop}): {s:?}"
+                );
+            }
+        }
     }
 
     #[test]
