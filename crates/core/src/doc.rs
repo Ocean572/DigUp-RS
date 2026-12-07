@@ -232,17 +232,23 @@ static AROUND_NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*
 /// pass ORDER is untouched — it is the engine's, and one entity's replacement can create text
 /// the next entity matches ("&amp;lt;").
 pub fn plain_text_from_html(html: &str) -> String {
-    let mut text = html.to_string();
+    // The first passes work on the borrowed input (PA-05 follow-up): a document without a
+    // script/style/comment/head pays ZERO copies until the first matching pass — the old
+    // shape copied the whole text up front (`html.to_string()`) before the first replace
+    // could reuse it. `as_html` keeps the same shape for the same reason.
+    let mut text: Option<String> = None;
     for (pattern, replacement) in [
         (&*SCRIPT, " ".to_string()),
         (&*STYLE, " ".to_string()),
         (&*COMMENT, " ".to_string()),
         (&*HEAD, " ".to_string()),
     ] {
-        if pattern.is_match(&text) {
-            text = pattern.replace_all(&text, replacement).into_owned();
+        let source = text.as_deref().unwrap_or(html);
+        if pattern.is_match(source) {
+            text = Some(pattern.replace_all(source, replacement).into_owned());
         }
     }
+    let mut text = text.unwrap_or_else(|| html.to_string());
     if BLOCK_END.is_match(&text) {
         text = BLOCK_END.replace_all(&text, "\n").into_owned();
     }
