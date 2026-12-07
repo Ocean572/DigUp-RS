@@ -7,6 +7,7 @@
 //! counts the same clusters (`unicode-segmentation`), so a file of accents and emoji cuts in the
 //! same places.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -530,16 +531,8 @@ pub fn notebook_pieces(cells: &[String], size: i64) -> Vec<Piece> {
 /// the repo's name first. Outside any: its folder's name and its own.
 pub fn place(path: &str) -> (Option<String>, String) {
     let home = home_folder();
-    let mut folder = parent_of(path);
-    let mut repo: Option<String> = None;
-    // `folder.count > 1` (CodeExtractor.swift:205): Swift counts grapheme clusters.
-    while crate::xmlscan::grapheme_len(&folder) > 1 && folder != home {
-        if Path::new(&folder).join(".git").exists() || rules::is_project_root(&folder) {
-            repo = Some(folder.clone());
-            break;
-        }
-        folder = parent_of(&folder);
-    }
+    let folder = parent_of(path);
+    let repo = repo_of_folder(&folder, &home);
     if let Some(repo) = repo {
         let parent = parent_of(&repo);
         // Swift: `path.dropFirst(parent.count + 1)` (CodeExtractor.swift:214) drops
@@ -562,6 +555,75 @@ pub fn place(path: &str) -> (Option<String>, String) {
         &components[..]
     };
     (None, tail.join("/"))
+}
+
+/// The repo walk's answer for one folder, memoized (PA-17): the engine re-walks the ancestors
+/// per FILE — a `.git` stat AND a full `read_dir` (`rules::is_project_root`) per ancestor — and
+/// a code index run walks the same deep chains millions of times. Each folder's answer is
+/// looked up from the cache after the first walk, and the walk stops at a memoized ancestor.
+///
+/// Every folder the walk visits gets the answer its OWN walk would give: the walk from any
+/// visited folder follows the same chain and stops at the same first repo-ish folder. With a
+/// match, nothing between the start and the match is repo-ish (the walk order proves it). With
+/// a memoized ancestor, the chain below it was just stat-ed fresh and holds none, so the
+/// ancestor's own answer IS this walk's. With no match, the whole chain to the same terminus
+/// (home, or a folder of one cluster) holds none.
+///
+/// BEHAVIOR EDGE (flagged in issue #36's PA-17 note): the engine re-walks per file, so it sees
+/// a repo created — or a `.git` removed — MID-RUN; the memo answers from the cache until the
+/// process ends. The window is a filesystem change during one indexing run: a repo cloned
+/// mid-run is picked up at the next run, not this one. The cache is bounded by the distinct
+/// folders a process walks (the indexed trees); an entry is one path pair.
+static REPO_MEMO: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn repo_of_folder(folder: &str, home: &str) -> Option<String> {
+    if let Some(answer) = memo_get(folder) {
+        return answer;
+    }
+    let mut visited: Vec<String> = Vec::new();
+    let mut walk = folder.to_string();
+    let mut found: Option<String> = None;
+    // `folder.count > 1` (CodeExtractor.swift:205): Swift counts grapheme clusters.
+    while crate::xmlscan::grapheme_len(&walk) > 1 && walk != home {
+        // A memoized ancestor ends the walk: its answer IS this walk's answer (the chain
+        // below it was just stat-ed fresh and holds no repo-ish folder, so the first
+        // repo-ish folder at-or-above it is the one its own walk stopped at).
+        if let Some(answer) = memo_get(&walk) {
+            found = answer;
+            break;
+        }
+        visited.push(walk.clone());
+        if Path::new(&walk).join(".git").exists() || rules::is_project_root(&walk) {
+            found = Some(walk.clone());
+            break;
+        }
+        walk = parent_of(&walk);
+    }
+    let mut memo = REPO_MEMO
+        .lock()
+        .expect("the repo memo holds no panic path, so it is never poisoned");
+    for walked in &visited {
+        memo.insert(walked.clone(), found.clone());
+    }
+    found
+}
+
+fn memo_get(folder: &str) -> Option<Option<String>> {
+    REPO_MEMO
+        .lock()
+        .expect("the repo memo holds no panic path, so it is never poisoned")
+        .get(folder)
+        .cloned()
+}
+
+/// Test-only: drop the memo so a differential run starts cold (the unit tests below).
+#[cfg(test)]
+fn clear_repo_memo() {
+    REPO_MEMO
+        .lock()
+        .expect("the repo memo holds no panic path, so it is never poisoned")
+        .clear();
 }
 
 /// `FileManager.default.homeDirectoryForCurrentUser.path`. Foundation reads it from the password
@@ -628,7 +690,7 @@ fn languages() -> std::collections::BTreeMap<&'static str, &'static str> {
     LANGUAGES.clone()
 }
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 static LANGUAGES: LazyLock<std::collections::BTreeMap<&'static str, &'static str>> =
     LazyLock::new(|| {
@@ -748,7 +810,7 @@ pub fn known_language(extension: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_count, minified_shape, place};
+    use super::{clear_repo_memo, line_count, minified_shape, place};
     use unicode_segmentation::UnicodeSegmentation;
 
     /// The OLD three-pass shape, kept as the differential oracle for PA-08's `minified_shape`:
@@ -964,7 +1026,79 @@ mod tests {
     /// (The audit-base's unit-CONSISTENT scalar skip landed on the same boundary too — this
     /// pin keeps the rule honest so a future "tidy" cannot mix units on the way.)
     #[test]
+    fn the_repo_memo_answers_cold_and_warm_alike() {
+        // A fixture tree with the shapes the walk resolves: a repo at depth 2 with files at
+        // several depths, a NESTED repo (the innermost .git wins), a no-repo branch, and a
+        // file directly at the root.
+        let root = std::env::temp_dir().join(format!("digup-place-memo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("dev").join("proj");
+        std::fs::create_dir_all(repo.join("src").join("deep")).expect("tree");
+        std::fs::create_dir_all(repo.join(".git")).expect("git");
+        let nested = repo.join("vendor").join("lib");
+        std::fs::create_dir_all(nested.join(".git")).expect("nested git");
+        let plain = root.join("scratch");
+        std::fs::create_dir_all(&plain).expect("plain");
+        let files = [
+            repo.join("main.rs"),
+            repo.join("src").join("a.rs"),
+            repo.join("src").join("deep").join("b.rs"),
+            nested.join("c.rs"),
+            plain.join("d.rs"),
+            root.join("e.rs"),
+        ];
+        for file in &files {
+            std::fs::write(file, "x").expect("file");
+        }
+
+        // Cold: the first walk for each file's folder, memo cleared.
+        clear_repo_memo();
+        let cold: Vec<_> = files
+            .iter()
+            .map(|file| place(&file.to_string_lossy()))
+            .collect();
+        // The fixture's meaning, pinned: the repo file finds the repo, the nested file finds
+        // the INNER repo, and the no-repo branch finds none.
+        assert_eq!(cold[0].0.as_deref(), Some(repo.to_string_lossy().as_ref()));
+        assert_eq!(
+            cold[3].0.as_deref(),
+            Some(nested.to_string_lossy().as_ref())
+        );
+        assert_eq!(cold[4].0, None);
+        // Warm: the same answers out of the cache (the memo never changed one).
+        let warm: Vec<_> = files
+            .iter()
+            .map(|file| place(&file.to_string_lossy()))
+            .collect();
+        assert_eq!(cold, warm, "the memo changed an answer");
+
+        // A file in a folder the cold walk never visited: cold first, then warm reached
+        // through a PRE-FILLED chain (a sibling file's walk memoized the shared ancestors) —
+        // the intermediate fill-in must land the same answer.
+        let fresh = repo.join("src").join("deep").join("fresh");
+        std::fs::create_dir_all(&fresh).expect("fresh");
+        let fresh_file = fresh.join("g.rs");
+        std::fs::write(&fresh_file, "x").expect("file");
+        clear_repo_memo();
+        let fresh_cold = place(&fresh_file.to_string_lossy());
+        assert_eq!(
+            fresh_cold.0.as_deref(),
+            Some(repo.to_string_lossy().as_ref())
+        );
+        clear_repo_memo();
+        let _ = place(&repo.join("main.rs").to_string_lossy()); // fills repo -> repo only
+        let fresh_warm = place(&fresh_file.to_string_lossy());
+        assert_eq!(
+            fresh_cold, fresh_warm,
+            "the intermediate fill-in changed an answer"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        clear_repo_memo();
+    }
+
+    #[test]
     fn the_repo_title_starts_where_the_parent_ends() {
+        clear_repo_memo();
         let root = std::env::temp_dir().join(format!("digup-place-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // parent: "dev" + o+acute + "work" — 8 graphemes, 9 scalars inside the name.
@@ -999,6 +1133,7 @@ mod tests {
     /// counting units, whichever those end up being.
     #[test]
     fn a_one_cluster_folder_stops_the_repo_walk_as_swift_does() {
+        clear_repo_memo();
         let root = std::env::temp_dir().join(format!("digup-place1-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("\u{6f}\u{301}"); // ONE cluster, TWO scalars
