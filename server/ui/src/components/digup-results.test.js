@@ -133,4 +133,21 @@ describe("digup-results", () => {
     expect(says).toContain("2 hits · 1 strong");
     expect(says).toContain("only strong matches shown");
   });
+
+  // The copies surface (B0 UI round, 2026-12-07): a hit whose content has more than
+  // one copy rides the engine's `paths`; the row badges the extra copies so the user
+  // knows the preview lists them all.
+  it("a grouped hit's row badges +N copies; an ungrouped hit's row carries no badge", async () => {
+    const dup = { ...a, media_id: "d1", paths: ["/x/a.jpg", "/y/dup-a.jpg"] };
+    const triple = { ...b, media_id: "t1", paths: ["/x/b.jpg", "/y/1.jpg", "/z/2.jpg", "/w/3.jpg"] };
+    el = await mount(fixture({
+      groups: [{ title: "Images", rows: [dup, triple] }],
+      hitsById: new Map([[dup.media_id, dup], [triple.media_id, triple]]),
+    }));
+    const rows = [...el.shadowRoot.querySelectorAll("li.row")];
+    expect(rows[0].querySelector(".badge.copies").textContent).toBe("+1 copy");
+    expect(rows[1].querySelector(".badge.copies").textContent).toBe("+3 copies");
+    el = await mount();
+    expect(el.shadowRoot.querySelector(".badge.copies")).toBeNull();
+  });
 });

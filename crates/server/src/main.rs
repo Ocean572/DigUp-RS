@@ -1775,11 +1775,56 @@ async fn search(
                 // the search loop: an os.urandom failure is an uncaught
                 // OSError — the plain 500 (the id mint is NOT a default
                 // path, F-11).
-                let media_id = app.hit_cache.put(fields).map_err(|_| ApiError::Internal)?;
+                let media_id = app
+                    .hit_cache
+                    .put(fields.clone())
+                    .map_err(|_| ApiError::Internal)?;
                 // Python splats the hit itself ({**hit, "media_id": ...}):
                 // every engine field rides, nothing is defaulted.
                 let mut row = hit.as_object().ok_or(ApiError::Internal)?.clone();
                 row.insert("media_id".into(), json!(media_id));
+                // B0 UI round (2026-12-07): `path_ids` — the copies surface.
+                // When the hit carries `paths` (more than one copy of its
+                // content), EVERY path gets a handle, parallel to `paths[]`:
+                // index 0 is the representative's own `media_id` (the engine
+                // answers the own path first — verified against a mismatch so
+                // a future engine reordering cannot desync the arrays), the
+                // rest are minted from the copy's path with the
+                // representative's kind/segment/loc (the copies are
+                // byte-identical, so the same content facts serve them).
+                // Additive: the field rides only with `paths`, so every
+                // pre-B0 consumer sees the exact shape it always did, and
+                // `show_duplicates: true` (no `paths`) never carries it. The
+                // client never sends a path — the engine produced these, the
+                // server mints from its own reply (the REST law). Capacity
+                // note: a hit with N copies costs N handles of the 1024 LRU;
+                // at the limit caps the suite pins, that stays bounded — an
+                // evicted copy handle answers the media routes' 404, the
+                // same honesty as an evicted hit.
+                if let Some(paths) = row.get("paths").and_then(Value::as_array) {
+                    if paths.len() > 1 {
+                        let mut path_ids = Vec::with_capacity(paths.len());
+                        for (index, path) in paths.iter().enumerate() {
+                            let path = path.as_str().ok_or(ApiError::Internal)?;
+                            if index == 0 && path == fields.path {
+                                path_ids.push(json!(media_id));
+                                continue;
+                            }
+                            let id = app
+                                .hit_cache
+                                .put(HitEntry {
+                                    path: path.to_string(),
+                                    kind: fields.kind.clone(),
+                                    segment_id: fields.segment_id,
+                                    loc: fields.loc,
+                                    code: fields.code,
+                                })
+                                .map_err(|_| ApiError::Internal)?;
+                            path_ids.push(json!(id));
+                        }
+                        row.insert("path_ids".into(), Value::Array(path_ids));
+                    }
+                }
                 Ok(Value::Object(row))
             })
             .collect::<Result<Vec<Value>, ApiError>>()?;

@@ -489,6 +489,13 @@ function cell(hit) {
   }
   const place = placeOf(hit);
   if (place) picture.append(element("span", "place on-image", place));
+  // The copies surface (B0 UI round, 2026-12-07): the cell says the content has
+  // more than one copy; the panel's preview lists every path.
+  if (hit.paths && hit.paths.length > 1) {
+    const extra = hit.paths.length - 1;
+    picture.append(element("span", "place on-image copies",
+      `+${extra} ${extra === 1 ? "copy" : "copies"}`));
+  }
   item.append(picture, element("div", "name", "‎" + nameOf(hit.path)), folderLine(folderOf(hit)));
   wire(item, hit);
   return item;

@@ -306,6 +306,11 @@ fires, and two secondary numbers push the same way:
    bounded (~10% fewer unique vectors ≈ ~75 MiB of the 713 MiB blob share + a
    proportional scan speedup), and its cost is the z-pool re-pin + parity-gate
    divergence — measured-law surgery that must be its own round.
+   **Update (2026-12-07): B1 is REJECTED, not deferred** — user decision: the
+   z-pool surgery is a bad idea and the item is off the table permanently. B0
+   (shipped, v0.9.5 `1eed54d`) covers the measured win; A (deferred to a future
+   round) covers the near-dup population. See `dedup-A-B0-design-2026-12.md`
+   status + PART R.
 4. **The optional one-time rehash pass** (both forks lack it; theirs is
    forward-only) becomes a small standalone verb if B0 lands: hash every row
    once, consolidate, done.

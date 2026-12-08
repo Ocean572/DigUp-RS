@@ -135,6 +135,24 @@ function selectedHit() {
   return [...state.strong, ...state.weaker].find((hit) => rowKey(hit) === state.selection) ?? null;
 }
 
+// The copies surface (B0 UI round, 2026-12-07): a hit whose content has more than one
+// copy (exact duplicates — the engine's `paths`, own path first) lists every path in
+// the preview, and the CURRENT copy is what the picture, the facts, Open and Show in
+// Finder/Explorer act on — the open button belongs to the image on screen. The pick is
+// DERIVED per render: a selection whose rowKey doesn't match always shows the
+// representative (index 0), so no stale state survives a selection change.
+let copyPick = { key: null, index: 0 };
+
+function groupedCopies(hit) {
+  return hit && hit.paths && hit.paths.length > 1 ? hit : null;
+}
+
+function currentHit(hit) {
+  const copies = groupedCopies(hit);
+  if (!copies || copyPick.key !== rowKey(hit) || copyPick.index === 0) return hit;
+  return { ...hit, path: hit.paths[copyPick.index] };
+}
+
 function move(step) {
   const ids = rowIDs();
   if (!ids.length) return;
@@ -152,12 +170,15 @@ function toggleWeaker() {
 
 function openSelected() {
   const hit = selectedHit();
-  if (hit) openResult(hit).catch(failed);
+  // The open button belongs to the image on screen: with a copy picked in the
+  // preview, that copy is what opens (the copies are byte-identical — the paths
+  // are the substance).
+  if (hit) openResult(currentHit(hit)).catch(failed);
 }
 
 function revealSelected() {
   const hit = selectedHit();
-  if (hit) invoke("reveal", { path: hit.path }).catch(failed);
+  if (hit) invoke("reveal", { path: currentHit(hit).path }).catch(failed);
 }
 
 /// The same search in the window, for a bigger look (only one kind, if given).
@@ -237,6 +258,12 @@ function row(hit) {
   title.append(element("span", "name", nameOf(hit.path)));
   const place = placeOf(hit);
   if (place) title.append(element("span", "badge", place));
+  // The copies surface (B0): the row says the content has more than one copy, so
+  // the user knows the preview lists them all.
+  if (hit.paths && hit.paths.length > 1) {
+    const extra = hit.paths.length - 1;
+    title.append(element("span", "badge copies", `+${extra} ${extra === 1 ? "copy" : "copies"}`));
+  }
   const sub = element("div", "row-sub");
   // The words found, where keyword search found them; else where the file is.
   if (hit.excerpt && hit.excerpt.includes("«")) sub.innerHTML = marked(hit.excerpt);
@@ -298,7 +325,45 @@ function renderPreview() {
   }
   const hit = selectedHit();
   if (!hit) return;
-  $preview.append(picture(hit), facts(hit));
+  const view = currentHit(hit);
+  $preview.append(picture(view), facts(view));
+  const copies = groupedCopies(hit);
+  if (copies) $preview.append(copiesList(copies));
+}
+
+/// The grouped hit's copies (B0): every path the same bytes live at, the engine's
+/// representative badged "Best" (its top-scoring copy — exact duplicates are
+/// byte-identical, so any copy is the same picture; the paths are the substance).
+/// Picking a copy makes it current: the picture and the facts above follow it, and
+/// Open/Show in the file manager act on it. Each row also carries its own Open.
+function copiesList(hit) {
+  const count = hit.paths.length - 1;
+  const box = element("div", "copies");
+  box.append(element("div", "copies-title",
+    `${count} ${count === 1 ? "copy" : "copies"} — the same bytes live at these paths`));
+  const list = element("div", "copies-list");
+  const current = currentHit(hit);
+  hit.paths.forEach((path, index) => {
+    const row = element("div", "copy-row" + (current.path === path ? " current" : ""));
+    const pick = element("button", "copy-pick");
+    pick.type = "button";
+    pick.setAttribute("aria-pressed", String(current.path === path));
+    pick.title = index === 0
+      ? "Best — the engine's top-scoring copy (exact duplicates are byte-identical, so any copy is the same picture)"
+      : "Show this copy";
+    if (index === 0) pick.append(element("span", "badge best", "Best"));
+    pick.append(element("span", "copy-path", path));
+    pick.onclick = () => { copyPick = { key: rowKey(hit), index }; render(); };
+    const open = element("button", "copy-open", "Open");
+    open.title = `Open ${nameOf(path)}`;
+    open.onclick = () => openResult({ ...hit, path }).catch(failed);
+    row.append(pick, open);
+    list.append(row);
+  });
+  box.append(list);
+  box.append(element("div", "copies-note",
+    "Open acts on the copy selected above — the picture and the details follow it."));
+  return box;
 }
 
 /// The big picture: the photo or screenshot, the frame at the moment (it plays from there), the page, what's heard
