@@ -1139,6 +1139,20 @@ fn index(args: &Arguments) -> Result<(), String> {
 /// a v8 store), which is what the usage text spells out. The v6 store refuses honestly
 /// (the portable migration rides an index job first).
 fn rehash(args: &Arguments) -> Result<(), String> {
+    // Safety guard (measured twice, 2026-12-07 & 2026-12-09): rehash's FIRST act is
+    // converting the store (v7->v8) and rewriting hashes — running it IS the point of
+    // no return. With no `--index` it silently targets the DEFAULT (live) index folder,
+    // so a bare probe — `digup rehash`, even `digup rehash --help` (an unrecognized flag
+    // that falls through to the same default) — starts migrating the real index before
+    // the caller knows what happened. Require an explicit target; the error says how.
+    if args.value("--index").is_none() {
+        return Err(
+            "rehash requires an explicit --index <folder> — refusing to default to the \
+             live index folder. Name the index you mean to rehash, e.g. \
+             --index /path/to/scratch-index."
+                .to_string(),
+        );
+    }
     use digup_core::IndexStore;
     let store =
         IndexStore::open(&args.index_folder(), args.store_file()).map_err(|e| e.to_string())?;
@@ -3496,6 +3510,7 @@ mod tests {
     use super::byte_count;
     use super::extensions_allow;
     use super::parse;
+    use super::rehash;
     use super::search_kinds;
 
     /// `Arguments.store()` (main.swift:101-103): `--code` names `code.sqlite` — the store a
@@ -3527,6 +3542,28 @@ mod tests {
         assert_eq!(
             store_of(&["status", "--index", "/tmp/idx"]),
             Ok(digup_core::MAIN_FILE)
+        );
+    }
+
+    /// rehash target guard (measured 2026-12-07 & 2026-12-09): a bare `rehash` — no
+    /// `--index` — refuses instead of defaulting to the live index folder and converting
+    /// it (v7->v8). The footgun bit twice: a bare probe and `rehash --help` (an
+    /// unrecognized flag that falls through to the same default). The guard fires BEFORE
+    /// `IndexStore::open`, so this test never touches a store. An explicit `--index`
+    /// stands the guard down.
+    #[test]
+    fn rehash_refuses_a_bare_invocation() {
+        let err = rehash(&parse(&["rehash"].map(String::from)).unwrap()).unwrap_err();
+        assert!(
+            err.contains("explicit --index"),
+            "the bare refusal must name --index, got: {err}"
+        );
+        // With --index present the guard's condition is met (the full verb needs a real
+        // store, so assert the condition the guard reads, not the run).
+        let named = parse(&["rehash", "--index", "/tmp/scratch"].map(String::from)).unwrap();
+        assert!(
+            named.value("--index").is_some(),
+            "an explicit --index stands the guard down"
         );
     }
 
