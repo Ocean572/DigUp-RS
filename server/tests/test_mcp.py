@@ -170,8 +170,8 @@ def test_the_read_key_sees_the_read_tools_the_admin_sees_the_mutating_pair(mcp_s
     # bearer gate, so a read key may call it — the consent wall then answers 400
     # through the relay, pinned below); `scan` inside it rides the REST admin gate.
     # `find_like` (#162/#121) is a read verb on the searcher — the read key sees it.
-    assert tool_names(mcp_scoped, READ) == ["search", "status", "show", "find_like", "people"]
-    assert tool_names(mcp_scoped, ADMIN) == ["search", "status", "show", "find_like", "people", "estimate", "index"]
+    assert tool_names(mcp_scoped, READ) == ["search", "status", "show", "read", "find_like", "people"]
+    assert tool_names(mcp_scoped, ADMIN) == ["search", "status", "show", "read", "find_like", "people", "estimate", "index"]
 
 
 def test_the_inert_gate_advertises_the_full_tool_set_key_free(mcp_open):
@@ -179,7 +179,7 @@ def test_the_inert_gate_advertises_the_full_tool_set_key_free(mcp_open):
     # (test_security pins that). The MCP tools ride the SAME openness: an inert box is
     # the user's own localhost, and hiding tools the same key-free HTTP answers plainly
     # would invent a gate the deployment does not have.
-    assert tool_names(mcp_open, None) == ["search", "status", "show", "find_like", "people", "estimate", "index"]
+    assert tool_names(mcp_open, None) == ["search", "status", "show", "read", "find_like", "people", "estimate", "index"]
 
 
 def test_a_read_key_calling_the_mutating_tools_lands_on_the_rest_gate_words(mcp_scoped):
@@ -217,7 +217,7 @@ def test_an_admin_only_deployment_keeps_the_mutating_tools_behind_the_key(mcp_ad
     # answers that path's anonymous caller `none` — the mutating pair stays
     # behind the key, the read tools stay visible (the shape's open reads).
     assert tool_names(mcp_admin_only, None) == \
-        ["search", "status", "show", "find_like", "people"]
+        ["search", "status", "show", "read", "find_like", "people"]
     for tool in ("estimate", "index"):
         result = call(mcp_admin_only, None, tool)
         assert result["isError"] is True, tool

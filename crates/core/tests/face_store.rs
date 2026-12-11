@@ -357,7 +357,7 @@ fn unload_unnamed_drops_the_unnamed_group_and_requeues_their_faces() {
         })
         .expect("a person carries the named faces")
         .id;
-    s.name_person(named_id, "Dean", 2.0).unwrap();
+    s.name_person(named_id, "Alex", 2.0).unwrap();
 
     let (persons_dropped, faces_queued) = s.unload_unnamed().unwrap();
     assert_eq!((persons_dropped, faces_queued), (1, 2));

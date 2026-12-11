@@ -528,6 +528,69 @@ pub fn segment_fields(detail: &digup_core::searcher::SegmentDetail) -> Value {
     Value::Object(row)
 }
 
+/// The `read` verb's body (the agent's whole/partial file read, the escalation
+/// path beside `text`'s one segment): every content segment of one indexed file,
+/// in location order, each as a `segment_fields` row — the same rows
+/// `digup show <file>` answers (`Searcher::segments_of_file`). Indexed text only
+/// (the fts table): a path never reaches disk here, and a path outside the index
+/// answers empty, never another file's words. `from_loc`/`to_loc` slice by
+/// location (a segment with no loc cannot be placed, so a range drops it; no
+/// range keeps all); `max_chars` caps the returned text at whole segments — the
+/// first that would overflow is included truncated to the remaining budget — and
+/// the read reports `truncated` so the agent knows there is more.
+fn read_file_segments(
+    searcher: &Searcher<'_>,
+    path: &str,
+    from_loc: Option<f64>,
+    to_loc: Option<f64>,
+    max_chars: Option<i64>,
+) -> Result<(Vec<Value>, bool), String> {
+    let segs = searcher.segments_of_file(path).map_err(|e| e.to_string())?;
+    let segs: Vec<_> = segs
+        .into_iter()
+        .filter(|detail| match (from_loc, to_loc) {
+            (Some(from), Some(to)) => detail.loc.is_some_and(|loc| loc >= from && loc <= to),
+            (Some(from), None) => detail.loc.is_some_and(|loc| loc >= from),
+            (None, Some(to)) => detail.loc.is_some_and(|loc| loc <= to),
+            (None, None) => true,
+        })
+        .collect();
+    let mut rows: Vec<Value> = Vec::new();
+    let mut total = 0i64;
+    let mut truncated = false;
+    for detail in &segs {
+        if let Some(max) = max_chars {
+            if total >= max {
+                truncated = true;
+                break;
+            }
+        }
+        let len = detail
+            .text
+            .as_deref()
+            .map(|text| text.chars().count())
+            .unwrap_or(0) as i64;
+        let mut row = segment_fields(detail);
+        if let Some(max) = max_chars {
+            let remaining = max - total;
+            if len > remaining {
+                if let Some(text) = detail.text.as_deref() {
+                    let cut: String = text.chars().take(remaining.max(0) as usize).collect();
+                    if let Some(obj) = row.as_object_mut() {
+                        obj.insert("text".into(), Value::String(cut));
+                    }
+                }
+                truncated = true;
+                rows.push(row);
+                break;
+            }
+        }
+        total += len;
+        rows.push(row);
+    }
+    Ok((rows, truncated))
+}
+
 /// `openCode()`: the code index is open while there are code folders; without
 /// any, a shell can delete it (Windows won't delete an open file). The store
 /// outlives every searcher the daemon makes from it (the class shape's
@@ -1180,6 +1243,38 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
             .flatten();
             Ok(serde_json::json!({"text": text}))
         }
+        "read" => {
+            // The agent's whole/partial file read: every content segment of one
+            // indexed file (loc-ordered), the escalation path beside `text`'s one
+            // segment. Relayed verbatim — the rows are `segment_fields`, the same
+            // shape `digup show <file> --json` answers. Additive: the search verb
+            // and every existing reply are untouched.
+            let Some(path) = request.get("path").and_then(Value::as_str) else {
+                return Err("read needs path".to_string());
+            };
+            let code = request
+                .get("code")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let from_loc = request.get("from_loc").and_then(Value::as_f64);
+            let to_loc = request.get("to_loc").and_then(Value::as_f64);
+            let max_chars = request.get("max_chars").and_then(Value::as_i64);
+            let (segments, truncated) = if code {
+                match state.code_searcher.as_ref() {
+                    Some(searcher) => {
+                        read_file_segments(searcher, path, from_loc, to_loc, max_chars)?
+                    }
+                    None => (Vec::new(), false),
+                }
+            } else {
+                read_file_segments(&state.searcher, path, from_loc, to_loc, max_chars)?
+            };
+            Ok(serde_json::json!({
+                "path": path,
+                "segments": segments,
+                "truncated": truncated,
+            }))
+        }
         "reload" => {
             // Issue #33: reload IN PLACE. `Searcher::new` builds the new vector
             // matrix before this assignment drops the old searcher, so a warm
@@ -1614,6 +1709,158 @@ mod tests {
         let allow: HashSet<String> = ["mp4", "pdf"].iter().map(|s| s.to_string()).collect();
         assert!(super::keeps_extension("mp4", &allow));
         assert!(!super::keeps_extension("jpg", &allow));
+    }
+
+    /// The `read` verb (the agent's whole/partial file read, the escalation path
+    /// beside `text`'s one segment): every content segment of one indexed file, in
+    /// location order, with its stored text. Pinned at the seam the MCP tools hit:
+    /// the whole file, a location range (the neighbor read around a hit), the char
+    /// cap (`truncated`), and the empty answer for a path outside the index —
+    /// indexed text only, never disk.
+    #[test]
+    fn the_read_verb_answers_a_files_segments_a_range_and_the_cap() {
+        use super::{handle, Searcher, State};
+        use digup_core::{Candidate, FileKind, Modality, SegmentKind};
+        use serde_json::{json, Map};
+        use std::collections::{HashMap, HashSet};
+        use std::time::Instant;
+
+        let tmp = tempfile::tempdir().expect("a temp folder");
+        let index = tmp.path().join("index");
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&index).expect("the index folder");
+        std::fs::create_dir_all(&media).expect("the media folder");
+        let doc = media.join("report.pdf");
+        std::fs::write(&doc, b"a document").expect("the file is on disk");
+        let doc_path = doc.to_string_lossy().into_owned();
+
+        let store: &'static IndexStore = Box::leak(Box::new(
+            IndexStore::open(&index, digup_core::MAIN_FILE).expect("an index"),
+        ));
+        let file = store
+            .insert(&Candidate {
+                path: doc_path.clone(),
+                kind: FileKind::Doc,
+                size: 11,
+                mtime: 1.0,
+                inode: 11,
+                device: 3,
+            })
+            .expect("a file row");
+        store
+            .finish(file, "done", None, HashMap::new())
+            .expect("the row is done");
+        // Three content segments, one page each — `segments_of_file` excludes the
+        // synthetic 'name' segment, so only these three answer a read.
+        for (loc, text) in [
+            (1.0, "the first page talks about taxes"),
+            (2.0, "the second page names the signer"),
+            (3.0, "the third page totals the amount due"),
+        ] {
+            store
+                .add_segment(
+                    file,
+                    SegmentKind::Ocr,
+                    Modality::Text,
+                    Some(loc),
+                    None,
+                    Some(text),
+                    Some(text),
+                    None,
+                )
+                .expect("the segment rides");
+        }
+
+        let mut state = State {
+            directory: index.clone(),
+            store,
+            searcher: Searcher::new(store, false).expect("the searcher opens"),
+            code_store: None,
+            code_searcher: None,
+            roots: vec![media.to_string_lossy().into_owned()],
+            skipped: vec![],
+            types: HashSet::new(),
+            code_roots: vec![],
+            code_skipped: vec![],
+            encoder: None,
+            encoder_state: "stopped".to_string(),
+            media_encoder: None,
+            media_encoder_state: "stopped".to_string(),
+            vector_cache: HashMap::new(),
+            last_query: Instant::now(),
+            warned_about_source: false,
+            log: index.join("worker.log"),
+            faces_dir: None,
+            faces_consent: None,
+            face_reader: None,
+        };
+        let req = |extra: Vec<(&str, serde_json::Value)>| -> Map<String, serde_json::Value> {
+            let mut fields = Map::new();
+            fields.insert("path".into(), json!(doc_path));
+            for (key, value) in extra {
+                fields.insert(key.into(), value);
+            }
+            fields
+        };
+        let seg_texts = |reply: &serde_json::Value| -> Vec<String> {
+            reply["segments"]
+                .as_array()
+                .expect("segments")
+                .iter()
+                .map(|seg| seg["text"].as_str().unwrap_or("").to_string())
+                .collect()
+        };
+
+        // The whole file: every content segment, in loc order, not truncated.
+        let whole = handle(&mut state, "read", &req(vec![])).expect("the whole read");
+        assert_eq!(whole["truncated"], json!(false), "{whole}");
+        assert_eq!(
+            seg_texts(&whole),
+            vec![
+                "the first page talks about taxes",
+                "the second page names the signer",
+                "the third page totals the amount due"
+            ],
+            "{whole}"
+        );
+
+        // A neighbor read pinned to one page (the agent's escalation shape):
+        // from_loc = to_loc = the hit's loc keeps only that segment.
+        let around = handle(
+            &mut state,
+            "read",
+            &req(vec![("from_loc", json!(2.0)), ("to_loc", json!(2.0))]),
+        )
+        .expect("the ranged read");
+        assert_eq!(
+            seg_texts(&around),
+            vec!["the second page names the signer"],
+            "{around}"
+        );
+
+        // An open-ended range: from the second page to the end.
+        let from = handle(&mut state, "read", &req(vec![("from_loc", json!(2.0))]))
+            .expect("the open-ended read");
+        assert_eq!(seg_texts(&from).len(), 2, "{from}");
+
+        // The char cap: a small cap truncates and says so, holding the bound.
+        let capped = handle(&mut state, "read", &req(vec![("max_chars", json!(20))]))
+            .expect("the capped read");
+        assert_eq!(capped["truncated"], json!(true), "{capped}");
+        let chars: usize = seg_texts(&capped).iter().map(|t| t.chars().count()).sum();
+        assert!(chars <= 20, "the cap holds: {chars}");
+
+        // A path outside the index answers empty — indexed text only, never disk.
+        let outside = handle(
+            &mut state,
+            "read",
+            &req(vec![(
+                "path",
+                json!(media.join("not-indexed.txt").to_string_lossy().into_owned()),
+            )]),
+        )
+        .expect("the outside read");
+        assert!(seg_texts(&outside).is_empty(), "{outside}");
     }
 
     #[test]

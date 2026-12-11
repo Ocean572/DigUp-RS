@@ -302,6 +302,35 @@ impl SearchService {
         self.call(&fields, None, true)
     }
 
+    /// `read` (the agent's whole/partial file read): every content segment of one
+    /// indexed file, sliced by `from_loc`/`to_loc` and capped at `max_chars`. The
+    /// path is a daemon-side argument (the `render`/`find_similar` law): it only
+    /// ever names a file already in this target's index — the verb reads the stored
+    /// indexed text, never disk — so a path outside the index answers empty rather
+    /// than another file's words.
+    pub fn read_file(
+        &self,
+        path: &str,
+        from_loc: Option<f64>,
+        to_loc: Option<f64>,
+        max_chars: Option<i64>,
+        code: bool,
+    ) -> Result<Value, CallError> {
+        let mut fields = op_fields("read");
+        fields.insert("path".into(), Value::String(path.to_string()));
+        if let Some(from) = from_loc {
+            fields.insert("from_loc".into(), Value::from(from));
+        }
+        if let Some(to) = to_loc {
+            fields.insert("to_loc".into(), Value::from(to));
+        }
+        if let Some(max) = max_chars {
+            fields.insert("max_chars".into(), Value::from(max));
+        }
+        fields.insert("code".into(), Value::Bool(code));
+        self.call(&fields, None, true)
+    }
+
     pub fn render(
         &self,
         path: &str,

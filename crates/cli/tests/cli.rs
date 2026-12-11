@@ -213,7 +213,7 @@ fn mcp_stdio_answers_initialize_tools_and_verb_calls() {
         .collect::<Vec<_>>();
     // The stdio surface: the read tools + find_like (a read verb on the daemon);
     // `index` has no job runner to reach, `estimate` waits for --allow-admin.
-    assert_eq!(tools, vec!["search", "status", "show", "find_like"]);
+    assert_eq!(tools, vec!["search", "status", "show", "read", "find_like"]);
 
     let search = &replies[&3];
     assert_eq!(search["result"]["isError"], json!(false), "{search}");

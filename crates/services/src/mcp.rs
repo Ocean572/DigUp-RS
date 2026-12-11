@@ -132,6 +132,20 @@ pub fn tool_defs(surface: Surface, allow_admin: bool) -> Vec<Value> {
             ),
         ),
         tool(
+            "read",
+            "Read a whole indexed file, or a slice of it — the agent's escalation path when a search row names the right file but the answer is not in the returned segment. Gives every content segment of the file (path, kind, segment, loc, segment_id, stored text) in location order, relayed verbatim (the same rows `digup show <file>` answers). No range = the whole file; `from_loc`/`to_loc` slice by location (a neighbor read around a hit: from_loc = hit.loc - 1, to_loc = hit.loc + 1); `max_chars` caps the text and the reply says `truncated` when there is more. Reads the stored INDEXED text only — a path outside the index answers empty, never another file's words.",
+            object(
+                vec![
+                    ("path", serde_json::json!({"type": "string", "description": "the file's path, as a search row names it"})),
+                    ("from_loc", serde_json::json!({"type": "number", "description": "first segment location to include (page/segment position); omit = from the start"})),
+                    ("to_loc", serde_json::json!({"type": "number", "description": "last segment location to include (inclusive); omit = to the end"})),
+                    ("max_chars", serde_json::json!({"type": "integer", "minimum": 1, "description": "cap the returned text (protects the context window on big files); the reply says `truncated` when there is more"})),
+                    ("code", serde_json::json!({"type": "boolean", "default": false, "description": "the file lives in the code index"})),
+                ],
+                &["path"],
+            ),
+        ),
+        tool(
             "find_like",
             "Find like this photo (#162/#121): the reference picture is embedded with the full \
              media encoder at the budget its stored twin used (photo 140 / screenshot 280) and the \
@@ -352,6 +366,30 @@ fn summary(name: &str, outcome: &CallOutcome) -> String {
             Some(Value::String(text)) => format!("{} chars", text.chars().count()),
             _ => "no stored text".to_string(),
         },
+        "read" => {
+            let segments = value.get("segments").and_then(Value::as_array);
+            let chars: usize = segments
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row.get("text").and_then(Value::as_str))
+                        .map(|text| text.chars().count())
+                        .sum()
+                })
+                .unwrap_or(0);
+            let count = segments.map(|rows| rows.len()).unwrap_or(0);
+            let more = value
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            format!(
+                "{count} segments, {chars} chars{}",
+                if more {
+                    " (truncated — more in the file)"
+                } else {
+                    ""
+                }
+            )
+        }
         "estimate" => {
             let folders = value.get("folders").and_then(Value::as_array);
             format!("{} folders", folders.map(Vec::len).unwrap_or(0))
@@ -530,7 +568,7 @@ mod tests {
             .collect();
         assert_eq!(
             read,
-            vec!["search", "status", "show", "find_like", "people"]
+            vec!["search", "status", "show", "read", "find_like", "people"]
         );
         let admin = tool_defs(Surface::Api, true);
         let admin: Vec<&str> = admin
@@ -543,6 +581,7 @@ mod tests {
                 "search",
                 "status",
                 "show",
+                "read",
                 "find_like",
                 "people",
                 "estimate",
@@ -557,7 +596,7 @@ mod tests {
             .iter()
             .map(|def| def["name"].as_str().expect("a name"))
             .collect();
-        assert_eq!(stdio, vec!["search", "status", "show", "find_like"]);
+        assert_eq!(stdio, vec!["search", "status", "show", "read", "find_like"]);
         let stdio_admin_defs = tool_defs(Surface::Stdio, true);
         let stdio_admin: Vec<&str> = stdio_admin_defs
             .iter()
@@ -565,7 +604,7 @@ mod tests {
             .collect();
         assert_eq!(
             stdio_admin,
-            vec!["search", "status", "show", "find_like", "estimate"]
+            vec!["search", "status", "show", "read", "find_like", "estimate"]
         );
     }
 

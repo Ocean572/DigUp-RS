@@ -164,12 +164,12 @@ UI work is evaluated on the **desktop app** (the Tauri shell), not on the contai
 
 ## MCP: Search From an AI Agent
 
-DigUp is a Model Context Protocol (MCP) server: any MCP-capable agent — Claude Desktop, Cursor, Claude Code, opencode, and others — can connect and search your indexed folders. Every answer is the engine's own rows, scores, and counts, relayed verbatim; your files stay on your computer.
+DigUp is a Model Context Protocol (MCP) server: any MCP-capable agent — Claude Desktop, Cursor, Claude Code, opencode, pi, and others — can connect and search your indexed folders. Every answer is the engine's own rows, scores, and counts, relayed verbatim; your files stay on your computer.
 
-- **stdio (local agents):** `digup mcp [FOLDER]… [--index DIR]` — one JSON-RPC message per line on stdin, one on stdout. Tools: `search`, `status`, `show`. The desktop app ships a one-click toggle that registers it with Claude Desktop.
-- **HTTP (remote and LAN agents):** a server deployment also answers `POST /api/v1/mcp` behind the same bearer gate as the REST API: a read key answers `search`, `status`, `show`, and `people`; an admin key adds `estimate` and `index`.
+- **stdio (local agents):** `digup mcp [FOLDER]… [--index DIR]` — one JSON-RPC message per line on stdin, one on stdout. Tools: `search`, `status`, `show`, `read`, `find_like`. The desktop app ships a one-click toggle that registers it with Claude Desktop.
+- **HTTP (remote and LAN agents):** a server deployment also answers `POST /api/v1/mcp` behind the same bearer gate as the REST API: a read key answers `search`, `status`, `show`, `read`, `find_like`, and `people`; an admin key adds `estimate` and `index`.
 
-The full contract, tool by tool, is in [`server/docs/API.md`](server/docs/API.md).
+Harness-by-harness setup (Claude Desktop, Claude Code, opencode, pi, and hand-rolled clients) is in [`docs/MCP.md`](docs/MCP.md); the full contract, tool by tool, is in [`server/docs/API.md`](server/docs/API.md).
 
 ---
 
