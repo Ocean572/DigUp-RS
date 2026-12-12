@@ -6102,3 +6102,64 @@ move; the release's asset list is the evidence.
 **Live index: stays v7, not migrated.** The desktop index rolled back byte-exact to v7 after
 the conversion incident (verified healthy). The rehash verb is the user's own point of no
 return; migration happens only on the user's explicit word.
+
+# 2026-12-12 — v0.9.6 released: the MCP-only product direction, and two Windows-runner measurements
+
+**v0.9.6 is the MCP-only product round** (PR #49, squash-merged at `6d771b7`): DigUp ships the
+MCP surface and stays a thin search tool — the AI layer belongs to the user's own harness. The
+`read` MCP tool lands on both surfaces (stdio + HTTP): a whole indexed file or a `from_loc`/`to_loc`
+slice, `max_chars` caps with a `truncated` answer field, stored indexed text only, never disk; a
+path outside the index answers empty. `docs/MCP.md` is new: harness-by-harness setup (Claude
+Desktop, Claude Code, opencode, pi, hand-rolled clients), keys + principals, measured behaviour,
+plus the **portable retrieval discipline** — the measured agent rules (search-first / ground-cite /
+escalate-to-read / iterate / honest not-found / fallback ladder / relay tool laws) as a paste-able
+snippet with per-harness placement. The built-in AI-toggle half is parked on the local branch
+`ai-toggle-harness-local` (`95df9ff`, unpushed by design) and is NOT in this release.
+
+**The tag moved three times, each position carrying one measured fix** — the release chain runs
+the workflow from the triggering commit, so a workflow fix forces a re-cut (the v0.9.5 precedent):
+`6195352` (version stamps) → `0d1ff49` (PR #50) → `772ebf9` (PR #51). The two Windows failures
+were measured, not guessed: the GitHub-hosted Windows runner image **stopped carrying `unzip` on
+the base PATH** (exit 127 in the smoke step after the payload build had passed; the workflow was
+byte-identical to the v0.9.5 round whose windows leg was green), and then the deeper root cause —
+the job's `shell: bash` steps are **Git bash**, whose PATH never includes the MSYS2 installation's
+`/usr/bin` where pacman puts msys tools (the install ran, the log proved `installing unzip...`,
+and the step still died). Cure: the smoke step splits — linux/macos legs keep `shell: bash`, the
+windows leg rides `shell: msys2 {0}` (the action's documented environment; the ffmpeg step in the
+same job already rode it and passed both runs).
+
+**Chain 48959357547 at tag tip `772ebf9`: all seven jobs green** — gates (Ubuntu 22.04 container),
+contract suite (Rust payload) **210 passed / 0 failed / 2 deselected in 888.60 s**, all four
+payload tiles, publish. The release carries the four tiles:
+`digup-0.9.6-linux-aarch64.tar.gz` 42,783,378, `digup-0.9.6-linux-x86_64.tar.gz` 49,415,838,
+`digup-0.9.6-macos-universal.tar.gz` 71,130,700, `digup-0.9.6-win-x64.zip` 67,645,448.
+
+**Packages run 48969253468 green** (REST dispatch with BOTH `ref` fields = `v0.9.6`): windows,
+macos, linux, the three linux-check distros (ubuntu:22.04, ubuntu:24.04, debian:12), and
+`Update feeds (tag)` — no macOS acquisition failure this round. The tag build is verified from the
+job logs, not the run object (which exposes no inputs key): linux `HEAD is now at 772ebf9` +
+`Compiling digup-cli v0.9.6` + `Bundling DigUp_0.9.6_amd64.AppImage`; windows
+`DigUp_0.9.6_x64-setup.exe`; macos both slices bundled. Attached raw updater artifacts:
+`DigUp_0.9.6_x64-setup.exe` 32,782,887 + `.sig`, `DigUp_0.9.6_amd64.AppImage` 134,310,392 +
+`.sig`, `DigUp_0.9.6_universal.app.tar.gz` 148,467,935 + `.sig`. **Feeds verified:**
+`update feeds: v0.9.6` = `32755eb` on main; all six `updates/*.json` answer 200 with
+`version 0.9.6` (`windows-x86_64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`,
+`macos-universal`, `latest`), and every download URL they name serves (the universal mac tarball
+feeds both slice keys — the design in update-feed.py). Release total: **10 assets**.
+
+**Homebrew is inert on this fork, stated as measured:** the publish log answers `no
+HOMEBREW_TAP_TOKEN secret — the formula step is inert`, exit 0 — the tap's formula did not move
+to 0.9.6; the release's asset list is the evidence.
+
+**Local box: the 0.9.6 GPU AppImage is built, measured, and deployed.** Built with
+`scripts/package-linux.sh` as root against the staged CUDA trees (`DIGUP_LLAMA_LIB` +
+`DIGUP_CUDA_LIBS`), helper = digup-cli v0.9.6 with faces+ocr, `ldd` 0 not-found. Shipped-helper
+measurement: `device=gpu`, agreement **0.9997703053244544** (byte-identical to the 0.9.4
+measurement), doubtful=false, settled=true, picture 0.142 s vs 1.195 s on CPU. Extracted to
+`~/.local/share/digup-app/squashfs-root` (0.9.5 kept alongside for rollback); autostart now
+points at the version-agnostic wrapper `~/.local/bin/digup-shell --at-login` (CUDA pin pair),
+replacing the old entry that pointed at a reboot-wiped `/tmp` path. Launch awaits the user's
+desktop login — the deployment below the window is complete and proven.
+
+**Schema: stays v7 — no migration in this release.** The MCP surface adds no storage; the
+engine's schema, counters, and vector layout are untouched.
