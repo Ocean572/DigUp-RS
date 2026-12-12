@@ -383,6 +383,39 @@ async fn execute(
                 value: reply,
             })
         }
+        "read" => {
+            // The whole/partial file read — the daemon's `read` verb through the
+            // target's window (the in_scope rule the `show` verb rides: the searcher
+            // read is blocking work, never on a tokio worker). The path is a
+            // daemon-side argument and only ever names a file in this target's index
+            // (the verb reads stored indexed text, never disk), so target scoping and
+            // the engine's own empty-answer law keep the read inside the target.
+            let Some(path) = args.get("path").and_then(Value::as_str) else {
+                return Err((mcp::INVALID_PARAMS, "read needs path".to_string()));
+            };
+            let path = path.to_string();
+            let from_loc = args.get("from_loc").and_then(Value::as_f64);
+            let to_loc = args.get("to_loc").and_then(Value::as_f64);
+            let max_chars = args.get("max_chars").and_then(Value::as_i64);
+            let code = args.get("code").and_then(Value::as_bool).unwrap_or(false);
+            let target = request_target(ctx);
+            let reply = in_scope(app, target, move |scope: &std::sync::Arc<crate::Scope>| {
+                scope
+                    .service
+                    .read_file(&path, from_loc, to_loc, max_chars, code)
+                    .map_err(ApiError::from)
+            })
+            .await
+            .map_err(|e| (mcp::INTERNAL_ERROR, api_error_text(&e)))?;
+            let mut reply = reply;
+            if let Some(row) = reply.as_object_mut() {
+                row.remove("id");
+            }
+            Ok(CallOutcome {
+                is_error: false,
+                value: reply,
+            })
+        }
         other => Err((mcp::INVALID_PARAMS, format!("no such tool: {other}"))),
     }
 }

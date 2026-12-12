@@ -817,16 +817,17 @@ the row's states and the Copy route; `mcp.rs`'s tests pin the entry, the merges 
 (one JSON-RPC 2.0 message per POST, one JSON answer per POST, an `mcp-session-id` header
 echoed on every answer). A notification answers `202` with an empty body; a malformed
 body answers `400` with the JSON-RPC parse error. Send the bearer key like every other
-guarded endpoint — the **read** key answers `search`, `status`, `show` and `people`; the
-**admin** key adds `estimate` and `index` (a read key calling one lands on the gate's own
-words, quoted). An inert (tokenless) deployment answers the full tool set key-free, matching
-what its REST admin routes answer key-free.
+guarded endpoint — the **read** key answers `search`, `status`, `show`, `read`, `find_like`
+and `people`; the **admin** key adds `estimate` and `index` (a read key calling one lands on
+the gate's own words, quoted). An inert (tokenless) deployment answers the full tool set
+key-free, matching what its REST admin routes answer key-free.
 
 | tool | scope | what it relays |
 |---|---|---|
 | `search` | read | the `POST /api/v1/search` answer: `hits` (path, kind, segment, score, z, loc, excerpt…), `strong`, `meaning`. `limit` defaults to **10** (max 100 — the engine's own cap) to keep agent context small; `kinds`, `code`, `name_only`, `under`, `ext`, `show_duplicates` ride the REST model; the API surface adds `person` (the People filter) and `after`/`before` (the Calendar window — a POOL, so the answer's z's are the window's and it carries `taken_from`) |
 | `status` | read | the `GET /api/v1/status` counts, verbatim |
 | `show` | read | one segment's stored full text by its `segment_id` (from a hit row) — the search daemon's `text` verb |
+| `read` | read | a whole indexed file, or a slice — every content segment in location order, relayed verbatim (`from_loc`/`to_loc` slice by location, `max_chars` caps the text and the answer says `truncated`, `code` reads the code index). The escalation path beside `show`'s one segment: stored indexed text only — a path outside the index answers empty, never another file's words, and the path never reaches disk |
 | `find_like` | read | **#162/#121**: the `POST /api/v1/find-like` answer relayed. The API surface names the reference by the clicked hit's `media_id` (REST: paths never cross the API); the stdio surface is local and names it by `path`. Same gate, same rows, `found_from` relayed (stdio: with its path, local only) |
 | `people` | read (HTTP only) | the faces surface (FACES.md): `action` = `status` (the default) / `persons` / `pending` / `person` (needs `person`) / `scan`. The reads relay the `GET /api/v1/faces/…` answers verbatim; `scan` rides the REST admin wall (a read key lands on 403 words) and runs synchronously on the engine's clock, busy answers the `409` text; every action answers the consent wall's `400` words until the deployment records the acceptance. Stdio has no faces seam (the consent record lives in the server's config), so the tool is invisible there |
 | `estimate` | admin | the engine's crawl forecast, `{"folders": […]}` |

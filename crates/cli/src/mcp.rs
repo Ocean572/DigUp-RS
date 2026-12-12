@@ -284,6 +284,35 @@ fn execute(
                 value: reply,
             })
         }
+        "read" => {
+            // The whole/partial file read rides the daemon's `read` verb verbatim —
+            // path + optional loc range + char cap. stdio is local, so the path is
+            // the daemon's own argument (the `find_like` law); the verb answers the
+            // file's indexed segments, relayed whole.
+            let Some(path) = call.get("path").and_then(Value::as_str) else {
+                return Err((mcp::INVALID_PARAMS, "read needs path".to_string()));
+            };
+            let mut fields = Map::new();
+            fields.insert("op".into(), json!("read"));
+            fields.insert("path".into(), json!(path));
+            if let Some(from) = call.get("from_loc").and_then(Value::as_f64) {
+                fields.insert("from_loc".into(), json!(from));
+            }
+            if let Some(to) = call.get("to_loc").and_then(Value::as_f64) {
+                fields.insert("to_loc".into(), json!(to));
+            }
+            if let Some(max) = call.get("max_chars").and_then(Value::as_i64) {
+                fields.insert("max_chars".into(), json!(max));
+            }
+            if let Some(code) = call.get("code").and_then(Value::as_bool) {
+                fields.insert("code".into(), json!(code));
+            }
+            let reply = daemon.send(fields).map_err(|e| (mcp::INTERNAL_ERROR, e))?;
+            Ok(CallOutcome {
+                is_error: refused(&reply),
+                value: reply,
+            })
+        }
         "estimate" => {
             let exe = std::env::current_exe().map_err(|e| (mcp::INTERNAL_ERROR, e.to_string()))?;
             let output = Command::new(exe)
