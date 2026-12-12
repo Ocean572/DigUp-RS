@@ -353,6 +353,24 @@ function selectedHit() {
   return shown.find((hit) => rowKey(hit) === state.selection) ?? shown[0] ?? null;
 }
 
+// The copies surface in the preview pane (the panel's B0 surface, ported 2026-12-12 — the
+// user's ask: the window showed the "+N copies" badge but no paths): a hit whose content has
+// more than one copy lists every path under the facts, and the CURRENT copy is what the
+// picture, the facts and the actions act on. The pick is DERIVED per render (a selection
+// whose rowKey doesn't match always shows the representative), so no stale state survives a
+// selection change.
+let sideCopyPick = { key: null, index: 0 };
+
+function groupedCopies(hit) {
+  return hit && hit.paths && hit.paths.length > 1 ? hit : null;
+}
+
+function sideHit(hit) {
+  const copies = groupedCopies(hit);
+  if (!copies || sideCopyPick.key !== rowKey(hit) || sideCopyPick.index === 0) return hit;
+  return { ...hit, path: hit.paths[sideCopyPick.index] };
+}
+
 // MARK: Drawing
 
 function render() {
@@ -895,7 +913,48 @@ function renderSide() {
   $side.hidden = !state.showsPreview || !hit;
   $side.replaceChildren();
   if (!hit) return;
-  $side.append(previewPicture(hit), facts(hit), why(hit), actions(hit));
+  // The picked copy (if any) is what the picture, the facts and the actions act on.
+  const view = sideHit(hit);
+  const kids = [previewPicture(view), facts(view)];
+  const copies = groupedCopies(hit);
+  if (copies) kids.push(copiesBox(copies));
+  kids.push(why(view), actions(view));
+  $side.append(...kids);
+}
+
+/// The grouped hit's copies (the panel's copiesList, ported): every path the same bytes live
+/// at, the representative badged "Best" (the engine's top-scoring copy — exact duplicates are
+/// byte-identical, so any copy is the same picture; the paths are the substance). Picking a
+/// copy makes it current: the picture and the facts above follow it, and Open/Show in the file
+/// manager act on it. Each row also carries its own Open.
+function copiesBox(hit) {
+  const count = hit.paths.length - 1;
+  const box = element("div", "copies");
+  box.append(element("div", "copies-title",
+    `${count} ${count === 1 ? "copy" : "copies"} — the same bytes live at these paths`));
+  const list = element("div", "copies-list");
+  const current = sideHit(hit);
+  hit.paths.forEach((path, index) => {
+    const row = element("div", "copy-row" + (current.path === path ? " current" : ""));
+    const pick = element("button", "copy-pick");
+    pick.type = "button";
+    pick.setAttribute("aria-pressed", String(current.path === path));
+    pick.title = index === 0
+      ? "Best — the engine's top-scoring copy (exact duplicates are byte-identical, so any copy is the same picture)"
+      : "Show this copy";
+    if (index === 0) pick.append(element("span", "badge best", "Best"));
+    pick.append(element("span", "copy-path", path));
+    pick.onclick = () => { sideCopyPick = { key: rowKey(hit), index }; renderSide(); };
+    const openBtn = element("button", "copy-open", "Open");
+    openBtn.title = `Open ${nameOf(path)}`;
+    openBtn.onclick = () => open({ ...hit, path });   // open() reports its own failures
+    row.append(pick, openBtn);
+    list.append(row);
+  });
+  box.append(list);
+  box.append(element("div", "copies-note",
+    "Open acts on the copy selected above — the picture and the details follow it."));
+  return box;
 }
 
 /// The big picture: the photo or screenshot, the frame at the moment (it plays from there), the page, the moment in a

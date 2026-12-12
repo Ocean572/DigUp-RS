@@ -13,6 +13,7 @@
   --selected: rgba(10, 132, 255, 0.2);
   --chip: rgba(0, 0, 0, 0.06);
   --mark: rgba(242, 162, 42, 0.28);
+  --accent: #0a84ff;
   /* The same named overlays as window.css: on-image chrome, scrims, drops. */
   --on-accent: #ffffff;
   --on-image: rgba(0, 0, 0, 0.45);
@@ -92,6 +93,35 @@ html, body {
   flex: none;
   padding: 0 18px;
 }
+
+/* The kind-chip bar under the field — the window's bar, ported (the user's ask, 2026-12-12):
+   the kind chips filter what's on screen; People and Calendar hand the search to the
+   window, where their dropdowns live (the panel has no anchored-menu machinery). */
+.kinds { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; padding: 0 18px 10px; }
+
+.kinds .chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--chip);
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.kinds .chip:hover { background: var(--line); }
+.kinds .chip svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.9;
+  stroke-linecap: round; stroke-linejoin: round; }
+.kinds .chip .number { opacity: 0.6; font-variant-numeric: tabular-nums; }
+.kinds .chip.selected { background: var(--accent); color: var(--on-accent); }
+.kinds .chip:disabled { opacity: 0.45; cursor: default; }
+.kinds .divider { width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
 
 .glass {
   width: 24px;
@@ -215,10 +245,13 @@ html, body {
 
 .badge {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
   font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 99px;
   background: var(--chip);
   color: var(--secondary);
@@ -271,6 +304,10 @@ html, body {
   border-radius: 8px;
   box-shadow: var(--shadow-picture);
 }
+/* object-fit: contain keeps the video's own aspect (the user's squished-video report,
+   2026-12-12): WebKitGTK can stretch a max-constrained <video> inside a flex box —
+   contain forces the content's aspect whatever box it lands in. */
+.picture video { object-fit: contain; }
 
 .moment {
   position: relative;
@@ -431,7 +468,7 @@ html, body {
 .big .head .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .big .head .place { flex: none; font-size: 12px; opacity: 0.7; }
 .big .view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 10px; overflow: auto; }
-.big .view > video { max-width: 100%; max-height: 100%; }
+.big .view > video { max-width: 100%; max-height: 100%; object-fit: contain; }
 .big .view > * { max-width: 100%; max-height: 100%; }
 .big .view img { max-width: 100%; max-height: 100%; object-fit: contain; }
 /* Issue #99: the matched sentence under the big preview — the query's words marked like the

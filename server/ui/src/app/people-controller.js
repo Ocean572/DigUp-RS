@@ -43,20 +43,34 @@ export function createPeopleController({ api, store, confirm = (m) => window.con
   }
 
   /* The two lists + the counts, re-read after any verb: every mutation ends with the
-     engine's own answer, never an optimistic client-side edit. */
+     engine's own answer, never an optimistic client-side edit. Staged paint (2026-12-12,
+     parity with the shell's faces.js): the verb pays its cover query per person (34 s
+     for 8,868 people measured on the live store), so the first screenful comes from a
+     small read and the rest fills in behind it — both reads are the engine's own rows. */
+  const FIRST_PAINT = 60;
+
   async function loadRows() {
     try {
       const [p, q, st] = await Promise.all([
-        // `?limit=300` = the grid cap below: the verb pays its one cover query per
-        // person (34 s for 8,868 people measured on the live store), and the panel
-        // paints at most GRID_CAP cards — ask for exactly the window, count-desc.
-        api("/api/v1/faces/persons?limit=300"), api("/api/v1/faces/pending"), api("/api/v1/faces/status"),
+        api(`/api/v1/faces/persons?limit=${FIRST_PAINT}`),
+        api("/api/v1/faces/pending"), api("/api/v1/faces/status"),
       ]);
       patch({ persons: p.persons, pending: q.pending, counts: st.counts,
               consented: st.consented });
+      if ((p.persons || []).length >= FIRST_PAINT) loadRest();
     } catch (error) {
       patch({ error: `faces: ${error.message}` });
     }
+  }
+
+  /// The people behind the first screenful: the grid re-renders with them when they land;
+  /// a failed read keeps the first paint (the store keeps everyone). `?limit=300` = the
+  /// panel's GRID_CAP: ask for exactly the window, count-desc.
+  async function loadRest() {
+    try {
+      const p = await api("/api/v1/faces/persons?limit=300");
+      patch({ persons: p.persons });
+    } catch { /* the first paint stays */ }
   }
 
   async function open() {

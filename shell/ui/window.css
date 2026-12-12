@@ -600,7 +600,8 @@ svg { display: block; }
   box-shadow: var(--shadow-frame);
 }
 .preview-picture .frame img { max-width: 292px; max-height: 230px; display: block; }
-.preview-picture video { max-width: 100%; max-height: 100%; border-radius: 8px; background: black; }
+/* object-fit: contain — the squished-video cure (2026-12-12), the panel's same law. */
+.preview-picture video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; background: black; }
 .preview-picture .placeholder {
   width: 100%;
   height: 100%;
@@ -734,6 +735,29 @@ svg { display: block; }
 .facts .folder { font-size: 11px; border: 0; padding: 0; background: none; cursor: pointer; }
 .facts .folder:hover { color: var(--text); }
 .facts .details { font-size: 11px; color: var(--secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The copies surface in the preview (the panel's B0 rule, ported 2026-12-12): the grouped
+   hit's paths, each with its own Open; the list scrolls inside its own share so the picture
+   keeps the rest. Ember marks "Best", --accent the current copy. */
+.copies { flex: none; display: flex; flex-direction: column; min-height: 0;
+  max-height: 45%; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.copies-title { flex: none; font-size: 12px; font-weight: 600; color: var(--text); }
+.copies-list { margin-top: 6px; min-height: 0; overflow-y: auto; display: flex;
+  flex-direction: column; gap: 4px; }
+.copy-row { flex: none; display: flex; gap: 6px; align-items: center; }
+.copy-pick { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center;
+  text-align: left; font: inherit; font-size: 12px; color: var(--text);
+  background: var(--chip); border: 1px solid transparent; border-radius: 7px;
+  padding: 5px 8px; cursor: pointer; }
+.copy-row.current .copy-pick { border-color: var(--accent); }
+.copy-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.copy-open { flex: none; font: inherit; font-size: 12px; color: var(--text);
+  background: var(--chip); border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+.copy-open:active { filter: brightness(0.92); }
+.copies-note { flex: none; margin-top: 6px; font-size: 11px; color: var(--secondary); }
+.copies .badge { flex: none; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 99px;
+  background: var(--fill); color: var(--secondary); }
+.copies .badge.best { color: var(--ember); }
 
 .why { margin-top: 12px; }
 .why .reason { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }

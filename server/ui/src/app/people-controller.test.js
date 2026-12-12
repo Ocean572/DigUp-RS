@@ -33,6 +33,10 @@ function routes(over = {}) {
     "/api/v1/faces/status": mockReply(200, { ok: true, consented: true,
       record: { consented: true, accepted_at: 5.0, det_model: "scrfd_10g_bnkps.onnx", emb_model: "w600k_mbf.onnx" },
       models: MODELS, counts: COUNTS }),
+    // Staged paint (2026-12-12): the first screenful (limit=60) answers the fast read,
+    // the grid window (limit=300) the background one. PERSONS is one row — below the
+    // stage, so the background read never fires in these fixtures.
+    "/api/v1/faces/persons?limit=60": mockReply(200, { ok: true, persons: PERSONS }),
     "/api/v1/faces/persons?limit=300": mockReply(200, { ok: true, persons: PERSONS }),
     "/api/v1/faces/pending": mockReply(200, { ok: true, pending: PENDING, count: 1 }),
     "POST /api/v1/faces/consent": (p, o) => mockReply(200, { ok: true, consented: true,
@@ -86,19 +90,33 @@ describe("people-controller", () => {
     expect(p.consented).toBe(false);
     expect(p.counts.faces).toBe(0);
     expect(p.persons).toEqual([]);
-    expect(calls.map((c) => c.path)).not.toContain("/api/v1/faces/persons?limit=300");
+    expect(calls.map((c) => c.path)).not.toContain("/api/v1/faces/persons?limit=60");
   });
 
   it("open() on a consented deployment reads status + persons + pending", async () => {
     const { store, calls, ctl } = mount();
     expect(await ctl.open()).toBe(true);
     const paths = calls.map((c) => c.path);
-    expect(paths).toContain("/api/v1/faces/persons?limit=300");
+    expect(paths).toContain("/api/v1/faces/persons?limit=60");
     expect(paths).toContain("/api/v1/faces/pending");
     const p = store.get().people;
     expect(p.persons).toEqual(PERSONS);
     expect(p.pending).toEqual(PENDING);
     expect(p.counts).toEqual(COUNTS);
+  });
+
+  it("the staged paint: a full first screenful triggers the background grid-window read", async () => {
+    const first = Array.from({ length: 60 }, (_, i) => ({ ...PERSONS[0], id: 1000 + i }));
+    const rest = Array.from({ length: 300 }, (_, i) => ({ ...PERSONS[0], id: 2000 + i }));
+    const { store, calls, ctl } = mount({
+      "/api/v1/faces/persons?limit=60": mockReply(200, { ok: true, persons: first }),
+      "/api/v1/faces/persons?limit=300": mockReply(200, { ok: true, persons: rest }),
+    });
+    await ctl.open();
+    expect(store.get().people.persons).toEqual(first);     // the fast paint lands first
+    await new Promise((r) => setTimeout(r, 0));            // the background read resolves
+    expect(store.get().people.persons).toEqual(rest);      // …and replaces it with the window
+    expect(calls.map((c) => c.path)).toContain("/api/v1/faces/persons?limit=300");
   });
 
   it("accept() sends the affirmative act, naming the tier only when the UI names one", async () => {
@@ -125,7 +143,7 @@ describe("people-controller", () => {
     expect(p.scan).toEqual({ spinning: false,
                              result: { files: 12, faces: 3, skipped: 0, fresh: 0, assigned: 3 },
                              error: null });
-    expect(calls.filter((c) => c.path === "/api/v1/faces/persons?limit=300").length).toBe(1);
+    expect(calls.filter((c) => c.path === "/api/v1/faces/persons?limit=60").length).toBe(1);
   });
 
   it("the scan token: a late first answer writes nothing when a newer scan started, and close invalidates the in-flight one", async () => {

@@ -10,16 +10,29 @@ const ROWS_PER_GROUP = 6;
 const FIELD_HEIGHT = 56;
 const PANEL_HEIGHT = 480;
 const BIG_HEIGHT = 640;   // the panel at its tallest, for the big preview
+const KINDS_HEIGHT = 36;  // the kind-chip bar under the field, while it shows (the user's ask, 2026-12-12)
 const WEAKER = "\u0000weaker";     // the selectable row that folds and unfolds the weaker matches
 // Wayland: the window fills the screen and this page places the panel (the shell's wayland.rs).
 const fillsScreen = new URLSearchParams(location.search).has("fills");
 // A group's name in the window's kind filters.
 const FILTER_OF = { Screenshots: "screenshots", Images: "images", Documents: "documents", Video: "video",
                     Audio: "audio" };
+// The window's kind filters (window.js), for the panel's chip bar: a chip filters what's on
+// screen by kind. People and Calendar are not filters here — their dropdown/date flows live
+// in the window, so their chips hand the search over (openInWindow).
+const FILTERS = [
+  { key: "screenshots", title: "Screenshots", icon: "screenshot" },
+  { key: "images", title: "Images", icon: "image" },
+  { key: "documents", title: "Documents", icon: "doc" },
+  { key: "video", title: "Video", icon: "video" },
+  { key: "audio", title: "Audio", icon: "audio" },
+];
+const FILTER_OF_KIND = { screenshot: "screenshots", image: "images", pdf: "documents", doc: "documents",
+                         video: "video", audio: "audio" };
 
 const $ = (id) => document.getElementById(id);
 const $panel = $("panel"), $query = $("query"), $body = $("body"), $list = $("list"), $preview = $("preview");
-const $footer = $("footer"), $summary = $("summary"), $keys = $("keys"), $activity = $("activity");
+const $footer = $("footer"), $summary = $("summary"), $keys = $("keys"), $activity = $("activity"), $kinds = $("kinds");
 
 const state = {
   generation: 0,
@@ -35,6 +48,7 @@ const state = {
   weaker: [],
   groups: [],
   showWeaker: false,
+  filter: null,          // a FILTERS key the chip bar narrows to, null = everything
   selection: null,       // a result row's key (rowKey below), or WEAKER
   navigated: false,      // the arrow keys moved the selection since the last edit
   encoder: "stopped",
@@ -116,10 +130,19 @@ function failed(error) {
 
 function rowIDs() {
   return [
-    ...state.groups.flatMap((group) => group.rows.map(rowKey)),
-    ...(state.weaker.length ? [WEAKER] : []),
-    ...(state.showWeaker ? state.weaker.map(rowKey) : []),
+    ...visibleGroups().flatMap((group) => group.rows.map(rowKey)),
+    ...(visibleWeaker().length ? [WEAKER] : []),
+    ...(state.showWeaker ? visibleWeaker().map(rowKey) : []),
   ];
+}
+
+/// The chip bar's narrowing: the groups and the weaker matches of the chosen kind.
+function visibleGroups() {
+  return state.filter ? state.groups.filter((group) => FILTER_OF[group.title] === state.filter) : state.groups;
+}
+
+function visibleWeaker() {
+  return state.filter ? state.weaker.filter((hit) => FILTER_OF_KIND[hit.kind] === state.filter) : state.weaker;
 }
 
 /// A result row's identity: the file, plus the segment and moment it points at when the
@@ -208,11 +231,17 @@ if (fillsScreen) {
 
 function render() {
   const empty = state.phase === "empty";
-  const height = empty ? FIELD_HEIGHT : $big.hidden ? PANEL_HEIGHT : BIG_HEIGHT;
+  // The bar shows with results (not while typing an empty query, not for code: — its one
+  // group is the whole answer). Its height joins the panel's while it shows.
+  const bar = !empty && !state.isCode && (state.strong.length > 0 || state.weaker.length > 0);
+  let height = empty ? FIELD_HEIGHT : $big.hidden ? PANEL_HEIGHT : BIG_HEIGHT;
+  if (bar) height += KINDS_HEIGHT;
   if (height !== state.height) {
     state.height = height;
     fit();
   }
+  $kinds.hidden = !bar;
+  if (bar) renderKinds();
   $body.hidden = empty;
   $footer.hidden = empty;
   if (empty) return;
@@ -221,12 +250,68 @@ function render() {
   renderFooter();
 }
 
+/// The kind-chip bar: All + the five kind chips with their counts, then the handoffs.
+function renderKinds() {
+  $kinds.replaceChildren();
+  $kinds.append(kindsChip("All", null, null, state.filter === null, () => setFilter(null)));
+  const counts = {};
+  for (const hit of state.strong) {
+    const key = FILTER_OF_KIND[hit.kind];
+    if (key) counts[key] = (counts[key] || 0) + 1;
+  }
+  for (const filter of FILTERS) {
+    const selected = state.filter === filter.key;
+    const count = counts[filter.key] || 0;
+    const chip = kindsChip(filter.title, filter.icon, count, selected, () => setFilter(selected ? null : filter.key));
+    if (!count && !selected) chip.disabled = true;   // nothing of that kind in the answer
+    $kinds.append(chip);
+  }
+  $kinds.append(element("span", "divider"));
+  const people = kindsChip("People", null, null, false, () => openInWindow());
+  people.title = "Search this person's photos — pick the person in the DigUp window";
+  $kinds.append(people);
+  const calendar = kindsChip("Calendar", null, null, false, () => openInWindow());
+  calendar.title = "Search files taken between days — set the days in the DigUp window";
+  $kinds.append(calendar);
+}
+
+function kindsChip(title, icon, count, selected, onclick) {
+  const chip = element("button", "chip" + (selected ? " selected" : ""));
+  chip.type = "button";
+  if (icon && ICONS[icon]) {
+    const holder = element("span", "chip-icon");
+    holder.innerHTML = ICONS[icon];
+    chip.append(holder);
+  }
+  chip.append(element("span", "", title));
+  if (count != null && count > 0) chip.append(element("span", "number", String(count)));
+  chip.onclick = onclick;
+  return chip;
+}
+
+function setFilter(key) {
+  state.filter = key;
+  const ids = rowIDs();
+  if (!ids.includes(state.selection)) state.selection = ids[0] ?? null;
+  render();
+}
+
 function renderList() {
   $list.replaceChildren();
-  const nothing = !state.strong.length && !state.weaker.length;
-  $list.hidden = nothing;
-  if (nothing) return;
-  for (const group of state.groups) {
+  if (!state.strong.length && !state.weaker.length) {
+    $list.hidden = true;
+    return;
+  }
+  $list.hidden = false;
+  const groups = visibleGroups();
+  const weaker = visibleWeaker();
+  if (!groups.length && !weaker.length) {
+    // The chip's kind narrowed the answer to nothing (a newer query emptied it): say so,
+    // keep the bar so the chip can be put back.
+    $list.append(element("div", "group-title", "Nothing of this kind in these results"));
+    return;
+  }
+  for (const group of groups) {
     $list.append(element("div", "group-title", group.title));
     for (const hit of group.rows) $list.append(row(hit));
     // More of this kind than the panel has room for: all of them in the window.
@@ -237,14 +322,14 @@ function renderList() {
       $list.append(more);
     }
   }
-  if (state.weaker.length) {
+  if (weaker.length) {
     const fold = element("div", "weaker" + (state.showWeaker ? " open" : "") + (state.selection === WEAKER ? " selected" : ""));
     fold.innerHTML = ICONS.chevron;
-    const count = state.weaker.length;
+    const count = weaker.length;
     fold.append(state.showWeaker ? "Weaker matches" : `${count} weaker ${count === 1 ? "match" : "matches"}`);
     fold.onclick = toggleWeaker;
     $list.append(fold);
-    if (state.showWeaker) for (const hit of state.weaker) $list.append(row(hit));
+    if (state.showWeaker) for (const hit of weaker) $list.append(row(hit));
   }
   $list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
 }

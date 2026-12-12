@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8">
   <title>DigUp Settings</title>
+  <!-- The surface colour, inline: it paints while the HTML parses, before the external
+       stylesheets load — the window would otherwise flash white for that moment. -->
+  <style>html, body { background: #fbfbfb; } @media (prefers-color-scheme: dark) { html, body { background: #1f1f21; } }</style>
   <link rel="stylesheet" href="setup.css">
   <link rel="stylesheet" href="settings.css">
 </head>
@@ -54,13 +57,14 @@
         </span>
       </label>
 
-      <label class="option" id="datasets-option">
-        <input type="checkbox" id="datasets">
+      <label class="option hours-option">
+        <input type="checkbox" id="hours">
         <span class="text">
-          <span class="name">Index dataset folders</span>
-          <span class="info">Folders of 300+ machine-named photos, videos, or songs (numbered wallpaper sequences,
-            extracted frames) read as training data, not as your files, so DigUp leaves them out. Turn this on to
-            index them too: the next sync brings them in, and turning it off takes them out again.</span>
+          <span class="name">Index only at set hours</span>
+          <span class="info">Files are read only between these times, and what changed meanwhile is picked up when
+            they begin. Search works all day.</span>
+          <span class="times" id="times" hidden>From <input type="time" id="hours-start"> to
+            <input type="time" id="hours-end"></span>
         </span>
       </label>
 
@@ -140,14 +144,13 @@
       <p class="note">DigUp reads pictures, PDFs, documents (txt, md, typ, rtf, docx, odt, html), audio and video. Keys,
         certificates and password files are never read, nor are hidden folders.</p>
 
-      <label class="option hours-option">
-        <input type="checkbox" id="hours">
+      <label class="option" id="datasets-option">
+        <input type="checkbox" id="datasets">
         <span class="text">
-          <span class="name">Index only at set hours</span>
-          <span class="info">Files are read only between these times, and what changed meanwhile is picked up when
-            they begin. Search works all day.</span>
-          <span class="times" id="times" hidden>From <input type="time" id="hours-start"> to
-            <input type="time" id="hours-end"></span>
+          <span class="name">Index dataset folders</span>
+          <span class="info">Folders of 300+ machine-named photos, videos, or songs (numbered wallpaper sequences,
+            extracted frames) read as training data, not as your files, so DigUp leaves them out. Turn this on to
+            index them too: the next sync brings them in, and turning it off takes them out again.</span>
         </span>
       </label>
     </section>

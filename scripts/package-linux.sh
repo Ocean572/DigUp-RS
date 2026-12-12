@@ -6,7 +6,8 @@
 # the CPU architecture the packages are for, after scripts/fetch-vendor.sh and
 # scripts/build-llama.sh. Needs Rust (the workspace's floor, 1.89, and libclang for bindgen), Tauri's CLI
 # (`cargo install tauri-cli --version "^2"`, else Node runs it from
-# npm), patchelf, GStreamer's plugins for the AppImage (gstreamer1.0-plugins-base, -plugins-good, -gl and -alsa), and
+# npm), patchelf, GStreamer's plugins for the AppImage (gstreamer1.0-plugins-base, -plugins-good, -plugins-bad's H.264
+# decoder, -gl and -alsa), and
 # what scripts/build-ffmpeg.sh needs (it builds the small ffmpeg the packages carry):
 #   scripts/package-linux.sh       → shell/src-tauri/target/release/bundle/{deb,appimage}/
 set -euo pipefail
@@ -96,14 +97,31 @@ if [[ -f $gst_plugins/libgstvideoconvertscale.so ]]; then
 else
   plugins+=(videoconvert videoscale)
 fi
+# The H.264 decoder (plugins-bad): the commonest video codec. Without it the AppImage's videos
+# demux (isomp4) but never decode — sound played, video did not (the user's 2026-12-12 report).
+# Conditional: a build host without plugins-bad ships as before. openh264 itself is BSD (not the
+# GPL libraries the list above avoids).
+if [[ -f $gst_plugins/libgstopenh264.so ]]; then
+  plugins+=(openh264)
+fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
+# The decoder's library rides beside the plugin — the plugin's RUNPATH ($ORIGIN) finds it there —
+# and the explicit file mapping below is the guarantee it lands in the bundle.
+openh264_lib=
+if [[ -f /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 ]]; then
+  cp /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 "$gstreamer/"
+  openh264_lib=/usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8
+fi
 # Their packages' copyright files go in beside the ones linuxdeploy brings for the libraries.
 docs=
 for package in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl gstreamer1.0-alsa; do
   docs+="${docs:+,}\"/usr/share/doc/$package/copyright\":\"/usr/share/doc/$package/copyright\""
 done
+if [[ -n $openh264_lib ]]; then
+  docs+="${docs:+,}\"$openh264_lib\":\"/usr/lib/gstreamer-1.0/libopenh264.so.8\""
+fi
 # Packages of an earlier build (another version) would be taken for this one's.
 rm -rf shell/src-tauri/target/release/bundle/deb shell/src-tauri/target/release/bundle/appimage
 # The helper folder goes in as the packages' resources here only: Tauri checks resources on every build.
