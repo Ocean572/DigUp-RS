@@ -348,17 +348,29 @@ jobs:
             | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
           echo "newest glibc asked for: $newest"
           [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
-      - name: The packaged CLI answers
+      - name: The packaged CLI answers (linux + macos)
+        if: matrix.name != 'windows-x86_64'
         shell: bash
         run: |
           set -eu
           smoke=$(mktemp -d)
-          if [ "${{ startsWith(matrix.name, 'windows') }}" = "true" ]; then
-            unzip -q dist/*.zip -d "$smoke"
-          else
-            tar -xzf dist/*.tar.gz -C "$smoke"
-          fi
-          exe=$(find "$smoke" \( -name digup -o -name digup.exe \) -type f | head -1)
+          tar -xzf dist/*.tar.gz -C "$smoke"
+          exe=$(find "$smoke" -name digup -type f | head -1)
+          "$exe" --help | sed -n '2p'
+      # The windows leg rides the MSYS2 shell, not the job's `bash`: measured
+      # 2026-12-12 (runs 48919191467 then 48944997210) — the runner image's base
+      # PATH stopped carrying unzip, and a `shell: bash` step is Git bash, which
+      # never sees the MSYS2 installation's /usr/bin where pacman puts it (install
+      # list included). The msys2 shell is the action's documented environment —
+      # the ffmpeg step above already rides it — and its PATH has /usr/bin.
+      - name: The packaged CLI answers (windows)
+        if: matrix.name == 'windows-x86_64'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          smoke=$(mktemp -d)
+          unzip -q dist/*.zip -d "$smoke"
+          exe=$(find "$smoke" -name digup.exe -type f | head -1)
           "$exe" --help | sed -n '2p'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         # The tarball upload is the linux/macos shape; windows builds a zip
