@@ -118,6 +118,12 @@ fi
 if [[ -f $gst_plugins/libgstvideoparsersbad.so ]]; then
   plugins+=(videoparsersbad)
 fi
+# deinterlace: playsink's optional deinterlacer (measured: without it every play logs
+# "Missing element 'deinterlace'" and interlaced sources keep their combing). Its only
+# dep beyond the base set is liborc, already bundled.
+if [[ -f $gst_plugins/libgstdeinterlace.so ]]; then
+  plugins+=(deinterlace)
+fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
