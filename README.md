@@ -51,7 +51,7 @@ DigUp can recognize faces in your indexed photos, group them into people you can
 
 - **Consent first:** face recognition stays fully off until you enable the People tab. The enable screen explains in plain words what the feature does and which model packs it downloads, and your acceptance is recorded as a local file. Withdraw anytime: face processing stops, and your photos are never touched.
 - **How it works:** a detector finds faces in photos, an embedder turns each face into a vector, and the vectors cluster into people. Name the clusters you recognize, merge duplicates, dissolve the rest. Scans are incremental, so new photos are picked up on the next scan.
-- **Face data stays local:** vectors and clusters live in a dedicated `face.sqlite` beside the index on your machine. Photos are never uploaded, and recognition runs fully offline ([why the packs are downloaded](#why-face-model-packs-are-downloaded-not-packaged)).
+- **Face data stays local:** vectors and clusters live in a dedicated `face.sqlite` beside the index on your machine. Photos are never uploaded, and recognition runs fully offline ([the face models are downloaded once, with your consent](#acknowledgments--credits)).
 - **People filter on search:** pick a named person in the search bar and results narrow to the photos carrying that person's face. The engine's ranking is untouched — the filter relays the face store's own membership facts.
 
 ## Privacy by Design
@@ -298,15 +298,16 @@ Powered by open-source technology:
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT)
 - [Tauri](https://tauri.app) (MIT / Apache 2.0)
 - [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD), [FFmpeg](https://ffmpeg.org) (LGPL), [stb](https://github.com/nothings/stb) (Public Domain), and [miniz](https://github.com/richgel999/miniz) (MIT)
+- [SQLite](https://www.sqlite.org/) (Public Domain) — the index, FTS5 keyword search, and the vector store
+- Face recognition models — the [SCRFD-10G](https://huggingface.co/fal/AuraFace-v1) detector and the [buffalo_s](https://huggingface.co/immich-app/buffalo_s) / [buffalo_l](https://huggingface.co/immich-app/buffalo_l) and [AdaFace](https://huggingface.co/yakhyo/uniface-weights) embedders — not packaged, downloaded with your consent (see below); run by [tract](https://github.com/sonos/tract) (MIT / Apache 2.0)
+- OCR: [ocrs](https://github.com/robertknight/ocrs) on [rten](https://github.com/robertknight/rten) (MIT / Apache 2.0) — the model weights are user-supplied and trained exclusively on HierText (CC-BY-SA 4.0)
+- SVG, camera RAW, legacy Word `.doc`, and legacy text encodings: [resvg](https://github.com/linebender/resvg) (Apache 2.0 / MIT), [tiny-skia](https://github.com/Rust-XML/tiny-skia) (BSD-3), [flashraw](https://flashraw.ybouane.com) (MIT / Apache 2.0), [cfb](https://github.com/mdsteele/rust-cfb) (MIT), and [encoding_rs](https://github.com/hsivonen/encoding_rs) (MIT / Apache 2.0 / BSD-3)
+- [Lit](https://lit.dev) (BSD-3-Clause) and [Vite](https://vite.dev) (MIT) for the web UI
+
+The face models are not included in any download. Their licenses cover research and non-commercial use, and require each download to be authorized by the person using them — so enabling People asks for your consent, downloads the tier you chose once from Hugging Face, and recognition then runs fully offline. You can withdraw consent at any time; withdrawal deletes the face data DigUp built and never deletes a photo.
 
 *DigUp is an independent open-source project and is not affiliated with Google, Apple or Microsoft. Gemma is a trademark of Google LLC; Mac and Spotlight are trademarks of Apple Inc.; Windows is a trademark of Microsoft Corporation.*
 
 ## License
 
 [MIT](LICENSE)
-
----
-
-## Why Face Model Packs Are Downloaded, Not Packaged
-
-Face recognition rides on two model packs — a face detector and a face embedder — totaling roughly 30 MB to 280 MB depending on the accuracy tier you choose. They are too large to ship inside every app download, and their licenses call for a download you authorize yourself, so they are not packaged. Enabling the People tab downloads the packs you chose from Hugging Face once — the feature's only network step — and face recognition is fully offline afterward: photos are never uploaded, and face data never leaves your machine. Consent for all of this is explicit, shown in plain words before the download, and revocable at any time; withdrawing deletes face data and never deletes a photo.
