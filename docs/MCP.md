@@ -177,6 +177,88 @@ curl -s -X POST http://localhost:8787/api/v1/mcp -H 'content-type: application/j
 
 A stdio client writes the same messages as lines on the process's stdin.
 
+## Tuning your agent — the retrieval discipline
+
+Connecting a harness is half the job; the other half is the agent's own prompt. The tools
+relay the engine's answers verbatim, but nothing in the MCP layer makes an agent *use* them
+well — an untuned agent answers indexed-file questions from memory, skips the `read`
+escalation, and papers over a not-found. This is the measured discipline (the rules behind
+the ~89% on the 388-probe scale test over a 132k-file index: one-shot answers reach 68%; an
+agent that iterates under these rules reaches ~89%, the residual a hard tail). Paste it into
+whatever persistent-instructions mechanism your harness has:
+
+| harness | where it goes |
+|---|---|
+| opencode | the project `AGENTS.md` (or the global `~/.config/opencode/AGENTS.md`) — loaded at session start |
+| pi | `SYSTEM.md` (appended to the default prompt) or `AGENTS.md`; skills or a prompt template work too |
+| Claude / Claude Code | the project `CLAUDE.md`, or `--append-system-prompt` for a single run |
+| anything else | its rules/instructions file (Cursor rules, Codex `AGENTS.md`, …) |
+
+```markdown
+## Answering questions about indexed files (DigUp discipline)
+
+When a question concerns the user's files — documents, photos, videos, audio, code — the
+files DigUp indexes, answer ONLY from text the DigUp tools return. Never answer these
+questions from memory or outside knowledge.
+
+CORE RULES
+1. Always search before answering. Never answer from memory.
+2. Ground every answer in text you actually retrieved. Cite the source (file + page/segment)
+   for every fact you state.
+3. Iterate before giving up: rephrase, adjust filters, read deeper.
+4. If you truly cannot find it, say so and ask ONE targeted clarifying question. Never guess,
+   never fill gaps, never extrapolate. A confident wrong answer is worse than "I couldn't
+   find it."
+
+WORKFLOW
+1. Classify the question: fact lookup / aggregate / comparison / image / discovery / follow-up.
+2. Pick filters for INTENT (not for recall): file kind (kinds), folder (under), date window
+   (after/before), person (person), name (name_only). Filters clarify what the user means;
+   they do not rescue a miss. Use them when the question implies a type, place, time, or person.
+3. Search. Look at the top hits.
+4. ESCALATE TO READ. If the right FILE surfaced but the answer is not in the returned
+   segment, do not give up — call `read` on that file: the whole file, or a range around the
+   hit (`read(path, from_loc=hit.loc-1, to_loc=hit.loc+1)`) to catch an answer on the
+   adjacent page. Use `show(segment_id)` to re-read one segment in full.
+5. If the right FILE did not surface, iterate: rephrase with synonyms, try narrower or broader
+   terms, drop a filter that may be over-narrowing, add one that may be under-constraining,
+   scope to a folder (under), or search names only (name_only).
+6. VERIFY GROUNDING: before answering, confirm the answer is in text you retrieved. If you
+   are inferring, connecting, or assuming, stop — that is not an answer.
+7. CITE: name the file and the page/segment for each fact.
+8. IF NOT FOUND: tell the user plainly that you could not find it, then ask ONE targeted
+   clarifying question — "Was it in a tax document?", "Do you remember the year or the
+   folder?", "Was it a photo or a document?". Turn the dead end into a conversation.
+
+FALLBACK LADDER (when a search fails, climb in order)
+   rephrase → adjust filters → widen/narrow folder scope → read the whole file
+   → (images) find_like
+
+MULTI-HOP / COMPOSITE QUESTIONS
+   Break a complex question into sub-questions, search each, then synthesize. Answer each
+   part from its own retrieved text; cite each.
+
+HONESTY
+   "Not found" is a valid, honest answer — delivered as a question back to the user, not a
+   shrug. Recognizing what the index cannot answer is part of doing this job well.
+
+TOOL LAWS (the engine's own — relay, never reinterpret)
+- A tool refusal (`ok:false`, an empty answer) is the engine declining to guess: pass it on,
+  never invent hits or scores.
+- The numbers in tool answers (scores, z, counts, timings) are the engine's; quote them as
+  given, never re-rank, recompute, or smooth them.
+- `read` answers stored indexed text only — a path outside the index answers empty by design.
+```
+
+Two honest caveats. **The discipline travels; the model doesn't** — the ~89% was measured
+with the built-in loop's model and loop control; an external harness lands wherever its own
+model plus this discipline land, higher or lower (a stronger model often higher). If you
+want the number proven for a specific harness, the scale test can be re-run against it (pi's
+`pi -p "…" --mode json` or opencode's non-interactive `run` make that straightforward). And
+**where retrieved text goes is the harness's concern** — DigUp's side never uploads anything;
+whether a question's retrieved text leaves the machine depends on the harness's model
+endpoint (a local endpoint keeps it on the box).
+
 ## Keys (HTTP deployments)
 
 - **Server-minted keys:** an admin key `GET /api/v1/tokens` lists/rotates them; they land
