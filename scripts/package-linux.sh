@@ -107,21 +107,17 @@ fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
-# The decoder's library rides beside the plugin — the plugin's RUNPATH ($ORIGIN) finds it there —
-# and the explicit file mapping below is the guarantee it lands in the bundle.
-openh264_lib=
+# The decoder's library rides beside the plugin in the plugins dir — the plugin's RUNPATH
+# ($ORIGIN) finds it there. (The appimage `files` mapping rejected this entry — the bundler
+# reports the destination "does not exist"; the media-framework copy is the mechanism.)
 if [[ -f /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 ]]; then
   cp /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 "$gstreamer/"
-  openh264_lib=/usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8
 fi
 # Their packages' copyright files go in beside the ones linuxdeploy brings for the libraries.
 docs=
 for package in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl gstreamer1.0-alsa; do
   docs+="${docs:+,}\"/usr/share/doc/$package/copyright\":\"/usr/share/doc/$package/copyright\""
 done
-if [[ -n $openh264_lib ]]; then
-  docs+="${docs:+,}\"$openh264_lib\":\"/usr/lib/gstreamer-1.0/libopenh264.so.8\""
-fi
 # Packages of an earlier build (another version) would be taken for this one's.
 rm -rf shell/src-tauri/target/release/bundle/deb shell/src-tauri/target/release/bundle/appimage
 # The helper folder goes in as the packages' resources here only: Tauri checks resources on every build.
