@@ -110,19 +110,31 @@ fi
 if [[ -f $gst_plugins/libgstfaad.so ]]; then
   plugins+=(faad)
 fi
+# The H.264 parser rides with the decoder: qtdemux hands the decoder `avc` caps and
+# openh264dec only accepts `byte-stream` (measured: without a parser decodebin answers
+# "Missing element: H.264 (Main Profile) decoder" — the user's videos still did not play
+# with the decoders alone). videoparsersbad carries h264parse and its siblings
+# (h265parse, mpeg4/mpeg/vp9/av1 parsers) in one file.
+if [[ -f $gst_plugins/libgstvideoparsersbad.so ]]; then
+  plugins+=(videoparsersbad)
+fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
-# The decoders' libraries ride beside the plugins in the plugins dir — the plugins' RUNPATH
-# ($ORIGIN) finds them there. (The appimage `files` mapping rejected these entries — the
-# bundler reports the destination "does not exist"; the media-framework copy is the
-# mechanism.) `cp -L` dereferences the soname symlink: the real file lands even where the
-# bundler's own copy would not.
+# The decoders'/parser's libraries ride beside the plugins in the plugins dir. (The appimage
+# `files` mapping rejected these entries — the bundler reports the destination "does not
+# exist"; the media-framework copy is the mechanism.) The media-framework pass then runs
+# `patchelf --set-rpath '$ORIGIN/..:$ORIGIN'` on every staged ELF (measured: the bundled
+# libgstopenh264.so carries that RUNPATH where the host's has none), so each finds its
+# library in its own dir. `cp -L` dereferences the soname symlink: the real file lands.
 if [[ -f /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 ]]; then
   cp -L /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 "$gstreamer/"
 fi
 if [[ -f /usr/lib/$(uname -m)-linux-gnu/libfaad.so.2 ]]; then
   cp -L /usr/lib/$(uname -m)-linux-gnu/libfaad.so.2 "$gstreamer/"
+fi
+if [[ -f /usr/lib/$(uname -m)-linux-gnu/libgstcodecparsers-1.0.so.0 ]]; then
+  cp -L /usr/lib/$(uname -m)-linux-gnu/libgstcodecparsers-1.0.so.0 "$gstreamer/"
 fi
 # Their packages' copyright files go in beside the ones linuxdeploy brings for the libraries.
 docs=
