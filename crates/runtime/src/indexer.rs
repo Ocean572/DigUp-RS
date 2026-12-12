@@ -503,12 +503,17 @@ impl Indexer {
     /// #110 row-check (the file-level law): stat the stored paths of rows in folders the
     /// gated walk did NOT enumerate. Content-edit-in-place (the Gemini inverse: a file's
     /// content moves, its parent folder's mtime does not) is caught HERE — the dir pair
-    /// cannot see it. The answers ride the sync's own laws: size/mtime moved → requeue
-    /// (the kind rides the row — the path is the same, the classification is the same);
-    /// ENOENT under a live folder → delete (the folder WAS checked, the file is not
-    /// there), EXCEPT when the row's `(device, inode)` rides a path the gated walk
-    /// enumerated — a rename whose old spelling sits in an un-entered folder stands for
-    /// reconcile's by_inode pass (the move law runs before this delete can eat it);
+    /// cannot see it. The answers ride the sync's own laws: size/mtime/identity moved →
+    /// requeue (issue #48: the (device, inode) identity catches a replacement that
+    /// preserves size+mtime; the kind rides the row — the path is the same, the
+    /// classification is the same); ENOENT under a live folder → delete (the folder WAS
+    /// checked, the file is not there), EXCEPT when the row's `(device, inode)` rides a
+    /// path the gated walk enumerated — a rename whose old spelling sits in an un-entered
+    /// folder stands for reconcile's by_inode pass (the move law runs before this delete
+    /// can eat it) — and EXCEPT under issue #46's storage-identity law: the nearest
+    /// existing ancestor folder's current device differs from the row's recorded one
+    /// (an unmounted mountpoint stats as an empty folder on the parent) → the row's
+    /// storage is away, keep;
     /// the gone-root/scan-failure keeps (issue #2) apply; a file that is
     /// unreadable, dataless, or not a regular file → keep (the full crawl's classification
     /// owns those verdicts at the next full sync — the gate does not invent them).
@@ -541,7 +546,14 @@ impl Indexer {
                         summary.unchanged += 1;
                         continue;
                     }
-                    if row.size != info.size || (row.mtime - info.mtime).abs() > 0.001 {
+                    // Issue #48: size+mtime alone miss a replacement that PRESERVES both
+                    // (a timestamp-restoring rsync/restore) — the (device, inode) identity
+                    // is the file's own: a new file at the path is a new file, requeue.
+                    if row.size != info.size
+                        || (row.mtime - info.mtime).abs() > 0.001
+                        || row.inode != info.inode
+                        || row.device != info.device
+                    {
                         let cand = digup_core::model::Candidate {
                             path: row.path.clone(),
                             kind: row.kind,
@@ -574,6 +586,13 @@ impl Indexer {
                         .iter()
                         .any(|prefix| row.path.starts_with(prefix.as_str()))
                     {
+                        keep_rows.insert(row.path.clone());
+                        summary.unchanged += 1;
+                    } else if !storage_identity_holds(row.device, nearest_storage_device(&row.path))
+                    {
+                        // Issue #46: the row's filesystem is no longer at this path (an
+                        // unmounted mountpoint stats as an empty folder on the parent) —
+                        // "not seen" is the storage's absence, not a delete. Keep.
                         keep_rows.insert(row.path.clone());
                         summary.unchanged += 1;
                     } else {
@@ -672,9 +691,14 @@ impl Indexer {
         self.store.db.transaction(|| {
             for file in &crawl.candidates {
                 if let Some(row) = by_path.get(&file.path) {
+                    // Issue #48: the row-check's law, here too — a replacement that keeps
+                    // size+mtime is caught by the (device, inode) identity (the candidate
+                    // carries the file's own).
                     if row.size != file.size
                         || (row.mtime - file.mtime).abs() > 0.001
                         || row.kind != file.kind
+                        || row.inode != file.inode
+                        || row.device != file.device
                     {
                         self.store.requeue_as(row.id, file)?;
                         summary.changed += 1;
@@ -741,8 +765,17 @@ impl Indexer {
             // failures at paths that EXIST keep rows; vanished chosen roots keep theirs at
             // any sync — an ejected drive's files are elsewhere, not deleted. Issue #110:
             // rows the row-check ANSWERED (their folders were checked file-by-file) are
-            // seen-by-law, not by enumeration — the prune law does not touch them.
+            // seen-by-law, not by enumeration — the prune law does not touch them. Issue
+            // #46: a row whose nearest existing ancestor folder's CURRENT device differs
+            // from the row's recorded one is not pruned either — the row's filesystem is
+            // away (an unmounted mountpoint stats as an empty folder on the parent), and
+            // "not seen" is the storage's absence, not a delete.
             let keep_under = Self::keep_prefixes(root_paths, &crawl.scan_failures, full);
+            // Issue #46: the row-check's storage-identity law, here too — the nearest
+            // existing ancestor folder's CURRENT device vs the row's recorded one, walked
+            // once per parent folder (a delete is rare; a mass prune pays the walk once
+            // per folder, the crawl's own order).
+            let mut storage_devices: HashMap<String, Option<u64>> = HashMap::new();
             for row in &existing {
                 if !seen.contains(&row.path)
                     && !moved_from.contains(&row.path)
@@ -751,8 +784,14 @@ impl Indexer {
                         .iter()
                         .any(|prefix| row.path.starts_with(prefix.as_str()))
                 {
-                    self.store.delete(row.id)?;
-                    summary.removed += 1;
+                    let parent = paths::parent(&row.path);
+                    let device = *storage_devices
+                        .entry(parent)
+                        .or_insert_with(|| nearest_storage_device(&row.path));
+                    if storage_identity_holds(row.device, device) {
+                        self.store.delete(row.id)?;
+                        summary.removed += 1;
+                    }
                 }
             }
             Ok(())
@@ -2276,6 +2315,41 @@ fn folder_is_gone(path: &str) -> bool {
     }
 }
 
+/// Issue #46: the storage-identity law, the delete-side sibling of `folder_is_gone`. A row's
+/// recorded `device` names the filesystem it was indexed on; an unmounted mountpoint stats as
+/// an ordinary empty folder on the PARENT filesystem, so `folder_is_gone` (a stat FAILURE) and
+/// the crawl's "not seen" both answer "empty storage" for a drive that is merely away. Before
+/// a delete verdict, the nearest EXISTING ancestor folder is stat'd (`nearest_storage_device`):
+/// its device == the row's → the row's filesystem is still here and the existing laws' verdict
+/// stands (the delete — a folder deleted under a live root, an mtime-masked delete); different →
+/// the row's storage is away, keep — a keep is free and the next sync rechecks. No existing
+/// ancestor at all → the gone-root laws own it; the guard keeps. Pure by design: the decision
+/// takes two device numbers, so the gate pins it without mounts.
+fn storage_identity_holds(row_device: u64, nearest_device: Option<u64>) -> bool {
+    match nearest_device {
+        Some(device) => device == row_device,
+        None => false,
+    }
+}
+
+/// The nearest EXISTING ancestor folder's device: the row's path's parent, then up — the
+/// first folder that stats owns the storage verdict (an unmounted mountpoint's rows walk up
+/// to the parent filesystem; a mounted tree's rows stop at their own folder; a folder deleted
+/// under a live root walks up to the root, whose device still names the row's filesystem).
+fn nearest_storage_device(path: &str) -> Option<u64> {
+    let mut folder = paths::parent(path);
+    loop {
+        if let Some(info) = digup_core::crawler::file_info(&folder) {
+            return Some(info.device);
+        }
+        let parent = paths::parent(&folder);
+        if parent == folder {
+            return None;
+        }
+        folder = parent;
+    }
+}
+
 /// The Swift `defer { reading = nil }` of `prepare`: the reading stamp clears on every exit
 /// path, including panics.
 struct ReadingGuard;
@@ -2385,6 +2459,27 @@ mod tests {
             state: "pending".to_string(),
             detail: None,
         }
+    }
+
+    /// Issue #46 — the storage-identity decision is pure: the row's recorded device vs the
+    /// row's folder's CURRENT device. Same → the crawl's delete verdict stands; different (or
+    /// an inconclusive folder stat) → the row's filesystem is away, the row is kept. No mount
+    /// needed to pin it.
+    #[test]
+    fn storage_identity_keeps_rows_whose_filesystem_is_away() {
+        use super::storage_identity_holds;
+        assert!(
+            storage_identity_holds(55, Some(55)),
+            "same device: the folder rides the row's filesystem, delete stands"
+        );
+        assert!(
+            !storage_identity_holds(55, Some(20)),
+            "the folder rides the parent filesystem: the drive is away, keep"
+        );
+        assert!(
+            !storage_identity_holds(55, None),
+            "an inconclusive folder stat keeps (the keep-is-free law)"
+        );
     }
 
     /// `characters: text.count` (Indexer.swift:446) — Foundation counts grapheme clusters,
