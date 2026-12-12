@@ -508,10 +508,12 @@ function cell(hit) {
   const place = placeOf(hit);
   if (place) picture.append(element("span", "place on-image", place));
   // The copies surface (B0 UI round, 2026-12-07): the cell says the content has
-  // more than one copy; the panel's preview lists every path.
+  // more than one copy; the panel's preview lists every path. The class is
+  // `copies-badge`, NOT `copies`: the preview's `.copies` container rule matches
+  // any `.copies` and polluted this pill (the panel's same collision, 2026-12-12).
   if (hit.paths && hit.paths.length > 1) {
     const extra = hit.paths.length - 1;
-    picture.append(element("span", "place on-image copies",
+    picture.append(element("span", "place on-image copies-badge",
       `+${extra} ${extra === 1 ? "copy" : "copies"}`));
   }
   item.append(picture, element("div", "name", "‎" + nameOf(hit.path)), folderLine(folderOf(hit)));

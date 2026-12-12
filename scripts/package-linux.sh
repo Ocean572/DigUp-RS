@@ -99,19 +99,30 @@ else
 fi
 # The H.264 decoder (plugins-bad): the commonest video codec. Without it the AppImage's videos
 # demux (isomp4) but never decode — sound played, video did not (the user's 2026-12-12 report).
-# Conditional: a build host without plugins-bad ships as before. openh264 itself is BSD (not the
-# GPL libraries the list above avoids).
+# faad rides with it: the same videos' AAC audio tracks (measured: the user's H.264+AAC mp4s
+# fail to preroll without it — "streaming stopped, reason not-linked"), and WebKit's media
+# pipeline prerolls the WHOLE stream, so a missing audio decoder kills the video too. Both are
+# conditional: a build host without plugins-bad ships as before. openh264 is BSD, faad LGPL —
+# the same licence class as GStreamer itself, which the bundle already carries.
 if [[ -f $gst_plugins/libgstopenh264.so ]]; then
   plugins+=(openh264)
+fi
+if [[ -f $gst_plugins/libgstfaad.so ]]; then
+  plugins+=(faad)
 fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
-# The decoder's library rides beside the plugin in the plugins dir — the plugin's RUNPATH
-# ($ORIGIN) finds it there. (The appimage `files` mapping rejected this entry — the bundler
-# reports the destination "does not exist"; the media-framework copy is the mechanism.)
+# The decoders' libraries ride beside the plugins in the plugins dir — the plugins' RUNPATH
+# ($ORIGIN) finds them there. (The appimage `files` mapping rejected these entries — the
+# bundler reports the destination "does not exist"; the media-framework copy is the
+# mechanism.) `cp -L` dereferences the soname symlink: the real file lands even where the
+# bundler's own copy would not.
 if [[ -f /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 ]]; then
-  cp /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 "$gstreamer/"
+  cp -L /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 "$gstreamer/"
+fi
+if [[ -f /usr/lib/$(uname -m)-linux-gnu/libfaad.so.2 ]]; then
+  cp -L /usr/lib/$(uname -m)-linux-gnu/libfaad.so.2 "$gstreamer/"
 fi
 # Their packages' copyright files go in beside the ones linuxdeploy brings for the libraries.
 docs=

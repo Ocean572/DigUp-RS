@@ -344,10 +344,14 @@ function row(hit) {
   const place = placeOf(hit);
   if (place) title.append(element("span", "badge", place));
   // The copies surface (B0): the row says the content has more than one copy, so
-  // the user knows the preview lists them all.
+  // the user knows the preview lists them all. The class is `copies-badge`, NOT
+  // `copies`: the preview's `.copies` container rule (padding-top 10px, border-top,
+  // flex column) matches any `.copies` — on the badge it pushed the text to the
+  // pill's bottom (the user's 2026-12-12 report; measured: padding 10px 6px 2px,
+  // height 23px vs the plain `.badge` 14px).
   if (hit.paths && hit.paths.length > 1) {
     const extra = hit.paths.length - 1;
-    title.append(element("span", "badge copies", `+${extra} ${extra === 1 ? "copy" : "copies"}`));
+    title.append(element("span", "badge copies-badge", `+${extra} ${extra === 1 ? "copy" : "copies"}`));
   }
   const sub = element("div", "row-sub");
   // The words found, where keyword search found them; else where the file is.
