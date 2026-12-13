@@ -6,6 +6,9 @@
 const tauri = window.__TAURI__;
 const invoke = (command, args) => tauri.core.invoke(command, args);
 const ask = (request) => invoke("ask", { request });
+// The <video> src's origin: the loopback media server (media_server.rs) — WebKitGTK's
+// media pipeline cannot load asset:// (measured 2026-12-12: stalls at networkState 2).
+const mediaSrc = (path) => invoke("media_src", { path });
 const fileURL = (path) => tauri.core.convertFileSrc(path);
 
 const isMac = /Mac/.test(navigator.platform);

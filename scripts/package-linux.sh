@@ -6,7 +6,8 @@
 # the CPU architecture the packages are for, after scripts/fetch-vendor.sh and
 # scripts/build-llama.sh. Needs Rust (the workspace's floor, 1.89, and libclang for bindgen), Tauri's CLI
 # (`cargo install tauri-cli --version "^2"`, else Node runs it from
-# npm), patchelf, GStreamer's plugins for the AppImage (gstreamer1.0-plugins-base, -plugins-good, -gl and -alsa), and
+# npm), patchelf, GStreamer's plugins for the AppImage (gstreamer1.0-plugins-base, -plugins-good, -plugins-bad's H.264
+# decoder, -gl and -alsa), and
 # what scripts/build-ffmpeg.sh needs (it builds the small ffmpeg the packages carry):
 #   scripts/package-linux.sh       → shell/src-tauri/target/release/bundle/{deb,appimage}/
 set -euo pipefail
@@ -96,9 +97,51 @@ if [[ -f $gst_plugins/libgstvideoconvertscale.so ]]; then
 else
   plugins+=(videoconvert videoscale)
 fi
+# The H.264 decoder (plugins-bad): the commonest video codec. Without it the AppImage's videos
+# demux (isomp4) but never decode — sound played, video did not (the user's 2026-12-12 report).
+# faad rides with it: the same videos' AAC audio tracks (measured: the user's H.264+AAC mp4s
+# fail to preroll without it — "streaming stopped, reason not-linked"), and WebKit's media
+# pipeline prerolls the WHOLE stream, so a missing audio decoder kills the video too. Both are
+# conditional: a build host without plugins-bad ships as before. openh264 is BSD, faad LGPL —
+# the same licence class as GStreamer itself, which the bundle already carries.
+if [[ -f $gst_plugins/libgstopenh264.so ]]; then
+  plugins+=(openh264)
+fi
+if [[ -f $gst_plugins/libgstfaad.so ]]; then
+  plugins+=(faad)
+fi
+# The H.264 parser rides with the decoder: qtdemux hands the decoder `avc` caps and
+# openh264dec only accepts `byte-stream` (measured: without a parser decodebin answers
+# "Missing element: H.264 (Main Profile) decoder" — the user's videos still did not play
+# with the decoders alone). videoparsersbad carries h264parse and its siblings
+# (h265parse, mpeg4/mpeg/vp9/av1 parsers) in one file.
+if [[ -f $gst_plugins/libgstvideoparsersbad.so ]]; then
+  plugins+=(videoparsersbad)
+fi
+# deinterlace: playsink's optional deinterlacer (measured: without it every play logs
+# "Missing element 'deinterlace'" and interlaced sources keep their combing). Its only
+# dep beyond the base set is liborc, already bundled.
+if [[ -f $gst_plugins/libgstdeinterlace.so ]]; then
+  plugins+=(deinterlace)
+fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
+# The decoders'/parser's libraries ride beside the plugins in the plugins dir. (The appimage
+# `files` mapping rejected these entries — the bundler reports the destination "does not
+# exist"; the media-framework copy is the mechanism.) The media-framework pass then runs
+# `patchelf --set-rpath '$ORIGIN/..:$ORIGIN'` on every staged ELF (measured: the bundled
+# libgstopenh264.so carries that RUNPATH where the host's has none), so each finds its
+# library in its own dir. `cp -L` dereferences the soname symlink: the real file lands.
+if [[ -f /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 ]]; then
+  cp -L /usr/lib/$(uname -m)-linux-gnu/libopenh264.so.8 "$gstreamer/"
+fi
+if [[ -f /usr/lib/$(uname -m)-linux-gnu/libfaad.so.2 ]]; then
+  cp -L /usr/lib/$(uname -m)-linux-gnu/libfaad.so.2 "$gstreamer/"
+fi
+if [[ -f /usr/lib/$(uname -m)-linux-gnu/libgstcodecparsers-1.0.so.0 ]]; then
+  cp -L /usr/lib/$(uname -m)-linux-gnu/libgstcodecparsers-1.0.so.0 "$gstreamer/"
+fi
 # Their packages' copyright files go in beside the ones linuxdeploy brings for the libraries.
 docs=
 for package in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl gstreamer1.0-alsa; do

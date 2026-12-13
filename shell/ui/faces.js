@@ -18,6 +18,9 @@ const DEFAULT_EMBEDDER = "w600k_mbf.onnx";
 // measured on the bench library: a full 37k-card grid is unpaintable — the
 // cap is on PAINT, the store keeps every person; most-photo people first).
 const GRID_CAP = 300;
+// The first screenful of the people grid (item 11, 2026-12-12): the verb pays its cover
+// query per row, so a small read paints fast; peopleRest() fills the rest behind it.
+const PEOPLE_FIRST_PAINT = 60;
 const PAGE = 50;                    // the gallery's page (the user's 2026-11-23 law: ~ten-to-fifty
                                     // photos at a time, newest photo first, scroll loads more)
 const fInvoke = (command, args) => window.__TAURI__.core.invoke(command, args);
@@ -122,14 +125,32 @@ async function peopleRows() {
     // GRID_CAP window (2026-11-23): the verb pays its cover query per returned row —
     // the whole store costs minutes on a big library (34 s measured for 8,868 people,
     // over the 120 s read clock), and the panel paints at most GRID_CAP cards anyway.
-    const [p, q, st] = await Promise.all([fInvoke("faces_persons", { limit: GRID_CAP }), fInvoke("faces_pending"), fInvoke("faces_status")]);
+    // Staged paint (2026-12-12, the user's "reduce this loading time"): the first screenful
+    // comes from a small read (the covers it pays for are few), the rest fills in behind it.
+    // Both reads are the engine's own rows; nothing is invented in between.
+    const [p, q, st] = await Promise.all([
+      fInvoke("faces_persons", { limit: PEOPLE_FIRST_PAINT }),
+      fInvoke("faces_pending"),
+      fInvoke("faces_status"),
+    ]);
     Object.assign(People, { persons: p.persons || [], pending: q.pending || [], counts: st.counts, consented: st.consented });
     peopleRender();
     loadNames(); // the datalist loads behind the grid — the cards never wait for it
+    if ((p.persons || []).length >= PEOPLE_FIRST_PAINT) peopleRest();
   } catch (error) {
     People.error = String(error);
     peopleRender();
   }
+}
+
+/// The people behind the first screenful (item 11's second read): the grid re-renders with
+/// them when they land; a failed read keeps the first paint (the store keeps everyone).
+async function peopleRest() {
+  try {
+    const p = await fInvoke("faces_persons", { limit: GRID_CAP });
+    People.persons = p.persons || [];
+    peopleRender();
+  } catch { /* the first paint stays */ }
 }
 
 async function peopleVerb(command, args, label) {
@@ -539,8 +560,12 @@ function peopleConsentedView() {
       + (r.fresh ? ` · ${r.fresh.toLocaleString()} fresh` : "")
       + (r.skipped ? ` · ${r.skipped.toLocaleString()} unreadable` : "");
   }
+  state.hidden = !state.textContent;
   const progress = element("p", "note", "");
   progress.id = "people-progress";
+  // The empty boxes take no room: an empty note or progress line would leave gray space
+  // above the buttons (the user's ask, 2026-12-12) — they show only with something to say.
+  progress.hidden = !People.progress;
   const line = element("div", "people-line");
   const scanButton = element("button", "primary", "Scan now");
   scanButton.title = "Scan the whole folder for faces — one long run; files already recorded are skipped, so the next press resumes";
