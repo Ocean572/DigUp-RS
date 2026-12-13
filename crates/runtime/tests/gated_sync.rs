@@ -20,6 +20,11 @@
 //! 6. the rules fingerprint: change the excludes → the snapshot is not honest for the
 //!    new rules, the sync runs FULL and refills (the excluded folder's rows prune).
 //!
+//! Plus the two 2026-12-12 laws: #48 (a replacement that preserves size+mtime requeues
+//! through the identity — the row-check AND the full sync's path-match) and #46 (a row
+//! whose folder's current device differs from the row's recorded one is kept, not
+//! deleted — the away-filesystem shape pinned with a forged device, no mount needed).
+//!
 //! The model-free shape of the #7a suite (the embedder factory never runs). Unix-only
 //! (the utimes fixture; the suite measures the Linux engine box, as #7a's and #2's are).
 
@@ -417,5 +422,187 @@ fn a_rules_change_forces_a_full_sync_and_refills_the_snapshot() {
     );
     let rows = indexer2.store.files_under(&[slash(&corpus)]).expect("rows");
     assert_eq!(rows.len(), 1, "only the root file's row stands");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Issue #48 — a replacement that PRESERVES size and mtime (a timestamp-restoring
+/// rsync/restore) is still a new file: the row's (device, inode) identity says so. The
+/// rename-over gives the new inode, `utimes` restores the file's mtime AND the parent
+/// folder's pair — the folder stays gated OUT, so the ROW-CHECK must answer the identity.
+#[test]
+fn a_replacement_that_preserves_size_and_mtime_requeues_through_the_row_check() {
+    let work = temp_folder("identity-rowcheck");
+    let corpus = work.join("corpus");
+    let index = work.join("index");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::create_dir_all(&index).unwrap();
+    write(&corpus, "deep/b.jpg", b"short body");
+    let indexer = model_free_indexer(index.clone());
+    indexer
+        .sync_gated(std::slice::from_ref(&corpus), &mut |_| {})
+        .expect("the filling sync");
+
+    let before = indexer
+        .store
+        .files_under(&[slash(&corpus)])
+        .expect("rows")
+        .into_iter()
+        .find(|r| r.path.ends_with("deep/b.jpg"))
+        .expect("the deep row");
+    let (deep_mtime, _) = *indexer
+        .store
+        .dir_snapshots()
+        .expect("the snapshot")
+        .get(&slash(&corpus.join("deep")))
+        .expect("the deep folder's pair");
+
+    // The replacement: the same byte count, the same mtime, a NEW inode (rename-over),
+    // and the folder's pair restored so the gate keeps the folder closed.
+    write(&corpus, "deep/b.jpg.new", b"long body!");
+    std::fs::rename(corpus.join("deep/b.jpg.new"), corpus.join("deep/b.jpg")).unwrap();
+    restore_mtime(&corpus.join("deep/b.jpg"), before.mtime);
+    restore_mtime(&corpus.join("deep"), deep_mtime);
+
+    let summary = indexer
+        .sync_gated(std::slice::from_ref(&corpus), &mut |_| {})
+        .expect("the gated sync");
+    assert_eq!(
+        (
+            summary.added,
+            summary.changed,
+            summary.moved,
+            summary.removed
+        ),
+        (0, 1, 0, 0),
+        "the identity moved: the row requeues through the row-check"
+    );
+    let after = indexer
+        .store
+        .files_under(&[slash(&corpus)])
+        .expect("rows")
+        .into_iter()
+        .find(|r| r.path.ends_with("deep/b.jpg"))
+        .expect("the deep row");
+    assert_ne!(
+        after.inode, before.inode,
+        "the row rides the new file's identity"
+    );
+    assert_eq!(after.device, before.device, "same filesystem throughout");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Issue #48 on the FULL-sync path: the crawl sees the replacement by path, so the
+/// reconcile's path-match must catch the identity too — not only size/mtime.
+#[test]
+fn a_replacement_that_preserves_size_and_mtime_requeues_on_a_full_sync() {
+    let work = temp_folder("identity-full");
+    let corpus = work.join("corpus");
+    let index = work.join("index");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::create_dir_all(&index).unwrap();
+    write(&corpus, "a.jpg", b"short body");
+    let indexer = model_free_indexer(index.clone());
+    indexer
+        .sync_gated(std::slice::from_ref(&corpus), &mut |_| {})
+        .expect("the filling sync");
+
+    let before = indexer
+        .store
+        .files_under(&[slash(&corpus)])
+        .expect("rows")
+        .into_iter()
+        .next()
+        .expect("the row");
+    write(&corpus, "a.jpg.new", b"long body!");
+    std::fs::rename(corpus.join("a.jpg.new"), corpus.join("a.jpg")).unwrap();
+    restore_mtime(&corpus.join("a.jpg"), before.mtime);
+
+    let summary = indexer
+        .sync(std::slice::from_ref(&corpus), &mut |_| {})
+        .expect("the full sync");
+    assert_eq!(
+        (
+            summary.added,
+            summary.changed,
+            summary.moved,
+            summary.removed
+        ),
+        (0, 1, 0, 0),
+        "the identity moved: the full sync's path-match requeues"
+    );
+    let after = indexer
+        .store
+        .files_under(&[slash(&corpus)])
+        .expect("rows")
+        .into_iter()
+        .next()
+        .expect("the row");
+    assert_ne!(
+        after.inode, before.inode,
+        "the row rides the new file's identity"
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Issue #46 — a drive away: the row's recorded filesystem is no longer at the path. A
+/// real unmount needs privileges, so the test FORGES the foreign device (`requeue_as`
+/// writes identity verbatim): the row says device+999, the folder says the real one —
+/// the file's absence is the STORAGE's absence, not a delete. The control (an honest
+/// row, same deletion) proves the guard does not blanket-keep.
+#[test]
+fn a_row_whose_filesystem_is_away_is_kept_not_deleted() {
+    let work = temp_folder("storage-away");
+    let corpus = work.join("corpus");
+    let index = work.join("index");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::create_dir_all(&index).unwrap();
+    write(&corpus, "keep.jpg", b"kept body");
+    write(&corpus, "gone.jpg", b"gone body");
+    let indexer = model_free_indexer(index.clone());
+    indexer
+        .sync_gated(std::slice::from_ref(&corpus), &mut |_| {})
+        .expect("the filling sync");
+
+    let rows = indexer.store.files_under(&[slash(&corpus)]).expect("rows");
+    let keep = rows
+        .iter()
+        .find(|r| r.path.ends_with("keep.jpg"))
+        .expect("the keep row");
+    indexer
+        .store
+        .requeue_as(
+            keep.id,
+            &digup_core::model::Candidate {
+                path: keep.path.clone(),
+                kind: keep.kind,
+                size: keep.size,
+                mtime: keep.mtime,
+                inode: keep.inode,
+                device: keep.device + 999, // a filesystem that is not here
+            },
+        )
+        .expect("the forged identity");
+    std::fs::remove_file(corpus.join("keep.jpg")).unwrap();
+    std::fs::remove_file(corpus.join("gone.jpg")).unwrap();
+
+    let summary = indexer
+        .sync_gated(std::slice::from_ref(&corpus), &mut |_| {})
+        .expect("the gated sync");
+    assert_eq!(
+        (
+            summary.added,
+            summary.changed,
+            summary.moved,
+            summary.removed
+        ),
+        (0, 0, 0, 1),
+        "the honest row prunes; the row on the away filesystem is kept"
+    );
+    let rows = indexer.store.files_under(&[slash(&corpus)]).expect("rows");
+    assert_eq!(rows.len(), 1, "the away row stands");
+    assert!(
+        rows[0].path.ends_with("keep.jpg"),
+        "it is the away row that stands"
+    );
     let _ = std::fs::remove_dir_all(&work);
 }
