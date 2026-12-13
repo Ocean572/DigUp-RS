@@ -14,6 +14,7 @@ mod hotkey;
 mod hours;
 mod launch;
 mod mcp;
+mod media_server;
 mod moments;
 mod options;
 mod settings;
@@ -916,6 +917,14 @@ fn window_info(shell: State<'_, Arc<Shell>>) -> Value {
     })
 }
 
+/// The <video> src for a path: the loopback HTTP server's URL (media_server.rs —
+/// WebKitGTK's media pipeline cannot load the asset:// custom scheme). The UI
+/// appends the `#t=` seek itself. Errors when the path is outside the folders.
+#[tauri::command]
+fn media_src(path: String) -> Result<String, String> {
+    media_server::MediaServer::installed_url_for(std::path::Path::new(&path))
+}
+
 /// Indexing and the model, as the pages show them (also sent as "state" events when they change).
 #[tauri::command]
 fn app_state(shell: State<'_, Arc<Shell>>) -> Value {
@@ -1057,6 +1066,7 @@ fn main() {
             finish_setup,
             open_path,
             open_code,
+            media_src,
             reveal,
             hide_panel,
             panel_height,
@@ -1221,6 +1231,18 @@ fn setup(app: &mut tauri::App, options: Options) -> Result<(), Box<dyn std::erro
     {
         let (faces_dir, _faces_consent) = faces_scope(&settings_path);
         let _ = app.asset_protocol_scope().allow_directory(&faces_dir, true);
+    }
+    // The video's loopback HTTP server (media_server.rs): WebKitGTK's media pipeline
+    // cannot load the asset:// custom scheme, so the <video> rides http instead.
+    // The scope is the same grant the asset protocol carries above.
+    {
+        let mut media_roots: Vec<std::path::PathBuf> = settings
+            .folders
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        media_roots.extend(options.roots.iter().cloned());
+        let _ = media_server::MediaServer::install(media_roots);
     }
     let shell = Arc::new(Shell {
         options,

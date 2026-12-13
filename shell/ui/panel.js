@@ -482,10 +482,21 @@ function picture(hit) {
       frame.replaceChildren(moment);
       frame.onclick = () => {
         const video = element("video");
-        video.src = `${fileURL(hit.path)}#t=${at}`;
         video.controls = true;
         video.autoplay = true;
+        // WebKitGTK's media pipeline cannot load asset:// (measured 2026-12-12: the
+        // request stalls at networkState 2 — the custom-scheme handler is invisible
+        // to it); the loopback media server's http URL plays, ranges and all. The
+        // matched moment: the #t= fragment plus an explicit seek on metadata (the
+        // fragment alone is not honoured everywhere). asset:// is the fallback for
+        // the webviews that can load it.
+        video.addEventListener("loadedmetadata", () => {
+          if (at > 0) video.currentTime = at;
+        }, { once: true });
         frame.replaceChildren(video);
+        mediaSrc(hit.path)
+          .then((url) => { video.src = `${url}#t=${at}`; })
+          .catch(() => { video.src = `${fileURL(hit.path)}#t=${at}`; });
       };
       return frame;
     }
@@ -493,9 +504,16 @@ function picture(hit) {
       const audio = element("div", "audio-picture");
       audio.innerHTML = ICONS.audio;
       const player = element("audio");
-      player.src = `${fileURL(hit.path)}#t=${hit.loc ?? 0}`;
+      // The media server for the same reason as the video's (asset:// stalls there).
+      const audioAt = hit.loc ?? 0;
+      player.addEventListener("loadedmetadata", () => {
+        if (audioAt > 0) player.currentTime = audioAt;
+      }, { once: true });
       player.controls = true;
       player.preload = "metadata";
+      mediaSrc(hit.path)
+        .then((url) => { player.src = `${url}#t=${audioAt}`; })
+        .catch(() => { player.src = `${fileURL(hit.path)}#t=${audioAt}`; });
       audio.append(player);
       frame.replaceChildren(audio);
       return frame;
@@ -581,9 +599,17 @@ function renderBig() {
   let view;
   if (hit.kind === "video") {
     view = element("video");
-    view.src = `${fileURL(hit.path)}#t=${hit.loc ?? 0}`;
     view.controls = true;
     view.autoplay = true;
+    // The media server's http URL — asset:// stalls in WebKitGTK's media pipeline
+    // (the panel's picture() carries the same law and its measurement).
+    const bigAt = hit.loc ?? 0;
+    view.addEventListener("loadedmetadata", () => {
+      if (bigAt > 0) view.currentTime = bigAt;
+    }, { once: true });
+    mediaSrc(hit.path)
+      .then((url) => { view.src = `${url}#t=${bigAt}`; })
+      .catch(() => { view.src = `${fileURL(hit.path)}#t=${bigAt}`; });
   } else {
     view = picture(hit);
   }

@@ -1015,10 +1015,19 @@ function previewPicture(hit) {
     play.title = `Play from ${clock(hit.loc ?? 0)}`;
     play.onclick = () => {
       const video = element("video");
-      video.src = `${fileURL(hit.path)}#t=${hit.loc ?? 0}`;
       video.controls = true;
       video.autoplay = true;
+      // The media server's http URL — asset:// stalls in WebKitGTK's media
+      // pipeline (the panel's picture() carries the measurement); the explicit
+      // seek honours the matched moment where the #t= fragment alone would not.
+      const at = hit.loc ?? 0;
+      video.addEventListener("loadedmetadata", () => {
+        if (at > 0) video.currentTime = at;
+      }, { once: true });
       box.replaceChildren(video);
+      mediaSrc(hit.path)
+        .then((url) => { video.src = `${url}#t=${at}`; })
+        .catch(() => { video.src = `${fileURL(hit.path)}#t=${at}`; });
     };
     frame.append(play);
   }
@@ -1085,10 +1094,19 @@ function bigView(hit) {
   }
   if (hit.kind === "video" || hit.kind === "audio") {
     const media = element(hit.kind === "video" ? "video" : "audio");
-    media.src = `${fileURL(hit.path)}#t=${hit.loc ?? 0}`;
     media.controls = true;
     media.autoplay = true;
+    // The media server's http URL — asset:// stalls in WebKitGTK's media pipeline
+    // (the panel's picture() carries the measurement); the explicit seek honours
+    // the matched moment.
+    const at = hit.loc ?? 0;
+    media.addEventListener("loadedmetadata", () => {
+      if (at > 0) media.currentTime = at;
+    }, { once: true });
     view.append(media);
+    mediaSrc(hit.path)
+      .then((url) => { media.src = `${url}#t=${at}`; })
+      .catch(() => { media.src = `${fileURL(hit.path)}#t=${at}`; });
     return view;
   }
   const what = renderOf(hit);
@@ -1166,7 +1184,16 @@ function audioMoment(hit) {
   };
   toggle.onclick = () => {
     if (!playing) {
-      const audio = new Audio(`${fileURL(hit.path)}#t=${start}`);
+      // The media server's http URL — asset:// stalls in WebKitGTK's media
+      // pipeline (the panel's picture() carries the measurement). play() before
+      // the src lands is play-pending: it starts when the media can.
+      const audio = new Audio();
+      audio.addEventListener("loadedmetadata", () => {
+        if (start > 0) audio.currentTime = start;
+      }, { once: true });
+      mediaSrc(hit.path)
+        .then((url) => { audio.src = `${url}#t=${start}`; })
+        .catch(() => { audio.src = `${fileURL(hit.path)}#t=${start}`; });
       audio.ontimeupdate = () => {
         line.textContent = `${clock(audio.currentTime)} – playing from ${clock(start)}`;
         if (bar) {
