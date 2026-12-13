@@ -313,7 +313,7 @@ pub fn build_index(
         ..::digup_core::options::IndexOptions::default()
     };
     let models = models.clone();
-    let make = move || -> ::digup_runtime::Result<Box<dyn::digup_runtime::Embedder>> {
+    let make = move || -> ::digup_runtime::Result<Box<dyn ::digup_runtime::Embedder>> {
         ::digup_runtime::worker::new_embedder(&models, false, None, None)
     };
     let mut indexer = ::digup_runtime::indexer::Indexer::new(store, options, Box::new(make))
