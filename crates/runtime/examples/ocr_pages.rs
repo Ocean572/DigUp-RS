@@ -5,7 +5,7 @@
 //! LD_LIBRARY_PATH=Vendor/llama/lib:$PWD/Vendor/pdfium/lib DIGUP_BACKENDS=$PWD/Vendor/llama/lib \
 //! DIGUP_MODELS=$HOME/digup-data/models \
 //!   cargo run -q --release -p digup-runtime --features ocr --example ocr_pages -- \
-//!     /tmp/opencode/fa-scan/corpus/scan-000.pdf 280 1000 2000
+//!     <scanned.pdf> 280 1000 2000
 //! ```
 //!
 //! Why this is the A3 number: Swift's scanned-page OCR runs on the page picture the prepare

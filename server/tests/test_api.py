@@ -1,8 +1,9 @@
 """The API contract (Stage 4): `/api/v1` over the real adapter, the real engine, no mocks.
 
-Runs in the `server-test` container: TestClient drives the FastAPI app in-process; the
-app's lifespan spawns `search-service` as a **direct child of pytest** — a live parent,
-which is the ParentWatch rule (reconnaissance §15 item 8) the API must keep in production.
+Runs in the `server-test` container: the fixture spawns the shipping `digup-server` binary
+and drives it over HTTP; the server's lifespan spawns `search-service` as its **direct
+child** — a live parent, which is the ParentWatch rule (reconnaissance §15 item 8) the API
+must keep in production.
 
 Every assertion here is about *pass-through*: the API invents nothing and hides nothing —
 the engine's ranking, fields, timings, empties and errors reach the client as the engine
@@ -34,13 +35,18 @@ from support import LiveApp, live_server
 # engine's gate: the server relays the engine's per-platform order verbatim — that
 # pass-through is pinned by the hit-field and reply-shape tests, not by hard-coding one
 # machine's ranking here.
-WAKEBOARD_TOP3 = {"wakeboarding-vienna.webm", "wakeboard-logan.jpg", "wakeboarding-aarhus-04.jpg"}
+WAKEBOARD_TOP3 = {
+    "wakeboarding-vienna.webm",
+    "wakeboard-logan.jpg",
+    "wakeboarding-aarhus-04.jpg",
+}
 
 
 @pytest.fixture(scope="module")
 def client(corpus, index, tmp_path_factory):
-    with live_server(_cfg(index, (corpus,)),
-                     config_dir=str(tmp_path_factory.mktemp("api-config"))) as c:
+    with live_server(
+        _cfg(index, (corpus,)), config_dir=str(tmp_path_factory.mktemp("api-config"))
+    ) as c:
         yield c
 
 
@@ -58,15 +64,19 @@ def big_photo(tmp_path_factory):
     root = tmp_path_factory.mktemp("big-photo-tree")
     path = root / "big png.png"
     width = height = 4096
-    row = b"\x13\x37\x59" * width                      # 24-bit BGR; 12288 B ≡ 0 (mod 4)
+    row = b"\x13\x37\x59" * width  # 24-bit BGR; 12288 B ≡ 0 (mod 4)
     pixels = row * height
     header = struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
-    header += struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0,
-                          len(pixels), 0, 0, 0, 0)
+    header += struct.pack(
+        "<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(pixels), 0, 0, 0, 0
+    )
     path.write_bytes(header + pixels)
-    assert path.stat().st_size > 8 * 1024 * 1024       # the fixture's promise, by size
+    assert path.stat().st_size > 8 * 1024 * 1024  # the fixture's promise, by size
     folder = tmp_path_factory.mktemp("big-photo-index")
-    app = LiveApp(_cfg(folder, (root,)), config_dir=str(tmp_path_factory.mktemp("big-photo-config")))
+    app = LiveApp(
+        _cfg(folder, (root,)),
+        config_dir=str(tmp_path_factory.mktemp("big-photo-config")),
+    )
     app.start()
     try:
         job = app.client.post("/api/v1/index", json={})
@@ -77,7 +87,9 @@ def big_photo(tmp_path_factory):
             if st.get("pending") == 0 and st.get("searchable", 0) >= 1:
                 break
             time.sleep(1)
-        reply = app.client.post("/api/v1/search", json={"q": "big png", "limit": 10}).json()
+        reply = app.client.post(
+            "/api/v1/search", json={"q": "big png", "limit": 10}
+        ).json()
         ids = [h["media_id"] for h in reply["hits"] if h.get("kind") == "image"]
         assert ids, "no image handle issued for the big photo"
         yield app, ids[0]
@@ -110,7 +122,7 @@ def test_health_publishes_the_engines_identity(client):
     assert body["ok"] is True
     eng = body["engine"]
     assert "embeddinggemma-2@" in eng["fingerprints"]
-    assert eng["build_tag"].startswith("b")           # llama.cpp b11461
+    assert eng["build_tag"].startswith("b")  # llama.cpp b11461
     assert eng["vectors_version"] == 1
     live = body["live"]
     assert live["files"] >= 15 and live["searchable"] == live["files"]
@@ -126,28 +138,42 @@ def test_status_adds_the_cli_kind_table(client):
 
 
 def test_search_answers_with_the_engines_ranking(client):
-    reply = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 10}).json()
-    assert set(paths(reply["hits"])[:3]) == WAKEBOARD_TOP3  # the set is portable; the order is the engine's (see WAKEBOARD_TOP3)
+    reply = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "limit": 10}
+    ).json()
+    assert (
+        set(paths(reply["hits"])[:3]) == WAKEBOARD_TOP3
+    )  # the set is portable; the order is the engine's (see WAKEBOARD_TOP3)
     assert reply["meaning"] is True and reply["strong"] >= 3
-    assert {"embed", "search"} <= set(reply["ms"])    # the engine's own milliseconds
-    assert "id" not in reply                          # protocol bookkeeping stays inside
+    assert {"embed", "search"} <= set(reply["ms"])  # the engine's own milliseconds
+    assert "id" not in reply  # protocol bookkeeping stays inside
     top = reply["hits"][0]
-    assert {"path", "kind", "segment", "segment_id", "score", "modified", "size", "info"} \
-        <= set(top)                                    # hitFields(), verbatim
+    assert {
+        "path",
+        "kind",
+        "segment",
+        "segment_id",
+        "score",
+        "modified",
+        "size",
+        "info",
+    } <= set(top)  # hitFields(), verbatim
 
 
 def test_the_honest_empty_survives_the_http_leg(client):
-    reply = client.post("/api/v1/search",
-                        json={"q": "a person riding a wakeboard behind a boat"}).json()
-    assert reply["hits"] == []                         # the refusal is published, not filled
+    reply = client.post(
+        "/api/v1/search", json={"q": "a person riding a wakeboard behind a boat"}
+    ).json()
+    assert reply["hits"] == []  # the refusal is published, not filled
     assert reply["meaning"] is True
 
 
 def test_keyword_only_search_when_meaning_is_off(client):
-    reply = client.post("/api/v1/search",
-                        json={"q": "wakeboarding", "meaning": False}).json()
+    reply = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "meaning": False}
+    ).json()
     assert reply["meaning"] is False
-    assert reply["hits"]                               # keyword-only still answers
+    assert reply["hits"]  # keyword-only still answers
 
 
 def test_name_only_is_the_typed_name_prefix_answer(client):
@@ -156,25 +182,34 @@ def test_name_only_is_the_typed_name_prefix_answer(client):
     is the typed prefix's answer — row for row, same store, same process: the relay is
     deterministic. `meaning` is false: the model never starts for names. An absent field
     is the ordinary search, so every pre-round pin rides byte-identical."""
-    typed = client.post("/api/v1/search",
-                        json={"q": "name: wakeboarding", "limit": 10}).json()
-    field = client.post("/api/v1/search",
-                        json={"q": "wakeboarding", "name_only": True, "limit": 10}).json()
+    typed = client.post(
+        "/api/v1/search", json={"q": "name: wakeboarding", "limit": 10}
+    ).json()
+    field = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "name_only": True, "limit": 10}
+    ).json()
 
-    def strip(reply):                                # media ids are per-reply, timings per call
-        return ([{k: v for k, v in hit.items() if k != "media_id"} for hit in reply["hits"]],
-                reply["strong"], reply["meaning"])
+    def strip(reply):  # media ids are per-reply, timings per call
+        return (
+            [
+                {k: v for k, v in hit.items() if k != "media_id"}
+                for hit in reply["hits"]
+            ],
+            reply["strong"],
+            reply["meaning"],
+        )
 
     assert strip(field) == strip(typed)
     assert field["meaning"] is False
     assert field["hits"], "the suite corpus carries wakeboard-named files"
-    plain = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 10}).json()
-    assert plain["meaning"] is True                  # absent field = the semantic search, untouched
+    plain = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "limit": 10}
+    ).json()
+    assert plain["meaning"] is True  # absent field = the semantic search, untouched
     bad = client.post("/api/v1/search", json={"q": "x", "name_only": "maybe"})
     assert bad.status_code == 422
     item = bad.json()["detail"][0]
     assert item["type"] == "bool_parsing" and item["loc"] == ["body", "name_only"]
-
 
 
 def test_the_folder_scope_and_extension_narrow_the_answer(client, corpus):
@@ -186,6 +221,7 @@ def test_the_folder_scope_and_extension_narrow_the_answer(client, corpus):
     photos (.jpg): scoping to videos/ pins the clip, ext ["jpg"] pins the photos. An
     empty list drops the verb fields — a plain search answers the same rows.
     """
+
     def paths(reply):
         return [h["path"] for h in reply["hits"]]
 
@@ -193,32 +229,41 @@ def test_the_folder_scope_and_extension_narrow_the_answer(client, corpus):
     wide = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 20}).json()
     wide_rows = {(h["path"], h["segment_id"]) for h in wide["hits"]}
 
-    scoped = client.post("/api/v1/search",
-                         json={"q": "wakeboarding", "under": [videos], "limit": 20}).json()
+    scoped = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "under": [videos], "limit": 20}
+    ).json()
     assert scoped["hits"], "the Vienna wakeboard clip is inside videos/"
     assert all(p.startswith(videos) for p in paths(scoped))
-    assert {(h["path"], h["segment_id"]) for h in scoped["hits"]} <= wide_rows, \
+    assert {(h["path"], h["segment_id"]) for h in scoped["hits"]} <= wide_rows, (
         "the scope keeps, it never re-scores: the rows come from the unscoped answer"
+    )
 
-    photos = client.post("/api/v1/search",
-                         json={"q": "wakeboarding", "ext": ["jpg"], "limit": 20}).json()
+    photos = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "ext": ["jpg"], "limit": 20}
+    ).json()
     assert photos["hits"] and all(p.endswith(".jpg") for p in paths(photos))
 
     # Normalization at the verb edge: dots and case are the engine's spelling.
-    webm = client.post("/api/v1/search",
-                       json={"q": "wakeboarding", "ext": [" .WEBM "], "limit": 20}).json()
+    webm = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "ext": [" .WEBM "], "limit": 20}
+    ).json()
     assert webm["hits"] and all(p.endswith(".webm") for p in paths(webm))
 
     # Scope + extension compose: the only wakeboard row inside videos/ is the .webm.
-    both = client.post("/api/v1/search",
-                       json={"q": "wakeboarding", "under": [videos], "ext": ["jpg"],
-                             "limit": 20}).json()
+    both = client.post(
+        "/api/v1/search",
+        json={"q": "wakeboarding", "under": [videos], "ext": ["jpg"], "limit": 20},
+    ).json()
     assert not both["hits"]
 
     # Empty lists are the field-less verb (the relay law): the same rows as a plain search.
-    plain = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 20}).json()
-    unscoped = client.post("/api/v1/search",
-                           json={"q": "wakeboarding", "under": [], "ext": [], "limit": 20}).json()
+    plain = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "limit": 20}
+    ).json()
+    unscoped = client.post(
+        "/api/v1/search",
+        json={"q": "wakeboarding", "under": [], "ext": [], "limit": 20},
+    ).json()
     assert paths(unscoped) == paths(plain)
 
     # The 422 battery: pydantic's lax list[str] rules on both fields.
@@ -242,44 +287,53 @@ def test_find_like_answers_pictures_like_the_reference(client, corpus):
     """
     seed = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 20}).json()
     photo = next(h for h in seed["hits"] if h["kind"] == "image")
-    answer = client.post("/api/v1/find-like",
-                         json={"media_id": photo["media_id"], "limit": 10})
+    answer = client.post(
+        "/api/v1/find-like", json={"media_id": photo["media_id"], "limit": 10}
+    )
     assert answer.status_code == 200, answer.text
     reply = answer.json()
     assert reply["meaning"] is True, "the media encoder embedded the reference"
     assert reply["strong"] <= len(reply["hits"])
     kinds = {h["kind"] for h in reply["hits"]}
     assert kinds <= {"image", "screenshot"}, "find-like answers pictures"
-    assert photo["path"] not in {h["path"] for h in reply["hits"]}, \
+    assert photo["path"] not in {h["path"] for h in reply["hits"]}, (
         "the reference's own row drops out of its own answer"
+    )
     handles = {h["media_id"] for h in reply["hits"]}
     assert photo["media_id"] not in handles, "handles are per-reply: the mint is fresh"
     assert len(handles) == len(reply["hits"]), "every row carries its own handle"
-    assert reply["found_from"] == {"media_id": photo["media_id"], "kind": "image"}, \
+    assert reply["found_from"] == {"media_id": photo["media_id"], "kind": "image"}, (
         "found_from echoes the handle, never the path"
+    )
     # The gate's law (AGENTS.md, measured on this box's daemon AND the same-shape CLI):
     # a file qualifies by STANDING OUT past 2.0σ — on the suite's 15-file pool the
     # reference's neighbors do not, so the honest answer is an empty one. The server
     # relays, it does not pad: pin the measured emptiness (identical on every platform).
-    assert reply["hits"] == [] and reply["strong"] == 0, \
+    assert reply["hits"] == [] and reply["strong"] == 0, (
         "the suite pool's measured gate answer — the relay never invents rows"
+    )
 
     # The scope keeps ride find-like like the search verb (#206 law): post-ranking keeps.
     photos = f"{corpus}/photos"
-    scoped = client.post("/api/v1/find-like",
-                         json={"media_id": photo["media_id"], "limit": 10,
-                               "under": [photos]}).json()
+    scoped = client.post(
+        "/api/v1/find-like",
+        json={"media_id": photo["media_id"], "limit": 10, "under": [photos]},
+    ).json()
     assert all(h["path"].startswith(photos) for h in scoped["hits"])
-    assert scoped["found_from"] == reply["found_from"], "the keeps narrow the answer, never the echo"
-    jpgs = client.post("/api/v1/find-like",
-                       json={"media_id": photo["media_id"], "limit": 10,
-                             "ext": ["jpg"]}).json()
+    assert scoped["found_from"] == reply["found_from"], (
+        "the keeps narrow the answer, never the echo"
+    )
+    jpgs = client.post(
+        "/api/v1/find-like",
+        json={"media_id": photo["media_id"], "limit": 10, "ext": ["jpg"]},
+    ).json()
     assert all(h["path"].endswith(".jpg") for h in jpgs["hits"])
     # The kinds filter narrows the answer; an out-of-kind scope answers an honest empty
     # with the fields riding (the relay law, never a stripped answer).
-    none = client.post("/api/v1/find-like",
-                       json={"media_id": photo["media_id"], "limit": 10,
-                             "under": [f"{corpus}/clips"]}).json()
+    none = client.post(
+        "/api/v1/find-like",
+        json={"media_id": photo["media_id"], "limit": 10, "under": [f"{corpus}/clips"]},
+    ).json()
     assert none["hits"] == [] and "found_from" in none
     # #151 honesty: the relay publishes the engine's own counts, and the gate's honest
     # answer on this thin pool is an empty one — the server invents nothing (pinned above).
@@ -303,7 +357,9 @@ def test_find_like_answers_the_media_laws_on_the_bad_bodies(client):
     assert short.status_code == 422
     assert short.json()["detail"][0]["type"] == "string_too_short"
 
-    kinds = client.post("/api/v1/find-like", json={"media_id": "x", "kinds": ["not-a-kind"]})
+    kinds = client.post(
+        "/api/v1/find-like", json={"media_id": "x", "kinds": ["not-a-kind"]}
+    )
     assert kinds.status_code == 422
     item = kinds.json()["detail"][0]
     assert item["type"] == "literal_error" and item["loc"] == ["body", "kinds", 0]
@@ -318,8 +374,9 @@ def test_find_like_answers_the_media_laws_on_the_bad_bodies(client):
 
 
 def test_kind_filter_is_the_engines(client):
-    reply = client.post("/api/v1/search",
-                        json={"q": "wakeboarding", "kinds": ["video"]}).json()
+    reply = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "kinds": ["video"]}
+    ).json()
     assert reply["hits"] and all(h["kind"] == "video" for h in reply["hits"])
 
 
@@ -332,7 +389,9 @@ def test_the_default_limit_is_the_engines_default(client):
     # `cargo test`; what this suite can see is that an unnamed limit and an
     # explicit 40 answer identically, which is the "server invents no cap" fact.)
     quiet = client.post("/api/v1/search", json={"q": "wakeboarding"}).json()
-    explicit = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 40}).json()
+    explicit = client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "limit": 40}
+    ).json()
     assert paths(quiet["hits"]) == paths(explicit["hits"])
     assert quiet["strong"] == explicit["strong"]
 
@@ -360,9 +419,13 @@ def test_media_ids_are_per_reply_across_the_http_surface(client):
     """`docs/API.md`'s rule, pinned over HTTP: the same file in two replies carries two
     handles, so a client may not cache a `media_id` across searches (and the engine's own
     `path` + `kind` + `segment_id` + `loc` are what it should key on instead)."""
+
     def top(c):
-        hit = c.post("/api/v1/search", json={"q": "wakeboarding", "limit": 1}).json()["hits"][0]
+        hit = c.post("/api/v1/search", json={"q": "wakeboarding", "limit": 1}).json()[
+            "hits"
+        ][0]
         return Path(hit["path"]).name, hit["media_id"]
+
     (name_a, id_a) = top(client)
     (name_b, id_b) = top(client)
     assert name_a == name_b and id_a != id_b
@@ -370,7 +433,7 @@ def test_media_ids_are_per_reply_across_the_http_surface(client):
 
 def test_the_api_validates_what_the_engine_would_silently_drop(client):
     bad = client.post("/api/v1/search", json={"q": "x", "kinds": ["not-a-kind"]})
-    assert bad.status_code == 422                      # engine drops; API says so
+    assert bad.status_code == 422  # engine drops; API says so
     assert client.post("/api/v1/search", json={"q": "x" * 513}).status_code == 422
     assert client.post("/api/v1/search", json={"q": "x", "limit": 0}).status_code == 422
     assert client.post("/api/v1/search", json={}).status_code == 422
@@ -381,14 +444,15 @@ def test_estimate_is_the_engines_forecast_as_json(client, corpus):
     folder = reply["folders"][0]
     assert folder["readable"] is True
     assert folder["folder"] == str(corpus)
-    assert folder["files"]["image"] == 12              # the engine's own counts
+    assert folder["files"]["image"] == 12  # the engine's own counts
 
 
 def test_openapi_is_the_versioned_public_surface(client):
     spec = client.get("/api/v1/openapi.json").json()
     assert all(p.startswith("/api/v1/") for p in spec["paths"])
-    assert {"health", "status", "search", "estimate"} <= \
-        {p.rsplit("/", 1)[1] for p in spec["paths"]}
+    assert {"health", "status", "search", "estimate"} <= {
+        p.rsplit("/", 1)[1] for p in spec["paths"]
+    }
 
 
 # The refusal path (`EngineRefused` → 503 with the engine's sentence verbatim) moved to
@@ -398,7 +462,6 @@ def test_a_refusal_reply_is_raised_in_the_adapter(index, corpus):
     """The same fact one layer down: `SearchService` raises `EngineRefused` on an
     `ok:false` reply (the engine's refusal, `SearchService.swift:106,115`) — stub proc,
     no engine, the reply is the engine's refusal shape verbatim."""
-    from conftest import _cfg
     from engine.protocol import EngineRefused
     from engine.search import SearchService
 
@@ -406,6 +469,7 @@ def test_a_refusal_reply_is_raised_in_the_adapter(index, corpus):
 
     class StubProc:
         alive = True
+
         def request(self, fields, *, timeout=None):
             return {"id": 1, "ok": False, "error": "index is reloading"}
 
@@ -413,6 +477,7 @@ def test_a_refusal_reply_is_raised_in_the_adapter(index, corpus):
     with pytest.raises(EngineRefused) as raised:
         svc.search("anything")
     assert "index is reloading" in str(raised.value)
+
 
 def test_status_shows_the_servers_own_roots(client, corpus):
     """Stage 10: the UI shows *where this server looks*. These are the deployment's own
@@ -425,7 +490,7 @@ def test_startup_prewarms_the_searcher(client):
     freshly booted server answers the first search with meaning + real z-scores —
     no cold-encoder keyword fallback in front of a first-time user."""
     status = client.get("/api/v1/status").json()
-    assert status["vectors"] > 0                 # vectors opened at startup, not lazily
+    assert status["vectors"] > 0  # vectors opened at startup, not lazily
     reply = client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 3}).json()
     assert reply["meaning"] is True and reply["strong"] >= 3
 
@@ -433,7 +498,9 @@ def test_startup_prewarms_the_searcher(client):
 # ── review-round units (this file's fixtures stay real: app + engine, no mocks) ────────
 
 
-def test_open_and_huge_ranges_are_capped_at_the_served_span(big_photo, tmp_path_factory):
+def test_open_and_huge_ranges_are_capped_at_the_served_span(
+    big_photo, tmp_path_factory
+):
     """`bytes=0-` is what every browser media element sends first. Uncapped, it read the
     whole file into RAM (a 20 GB clip asked for a 20 GB buffer). Open ranges, huge
     explicit ranges and huge suffix ranges all cap at the served span (8 MiB,
@@ -443,60 +510,89 @@ def test_open_and_huge_ranges_are_capped_at_the_served_span(big_photo, tmp_path_
     app, media_id = big_photo
     whole = app.client.get(f"/api/v1/media/{media_id}/file")
     size = len(whole.content)
-    assert size > 8 * 1024 * 1024, size                      # the fixture's promise
-    huge = app.client.get(f"/api/v1/media/{media_id}/file",
-                          headers={"range": "bytes=1000-9000000000"})
+    assert size > 8 * 1024 * 1024, size  # the fixture's promise
+    huge = app.client.get(
+        f"/api/v1/media/{media_id}/file", headers={"range": "bytes=1000-9000000000"}
+    )
     assert huge.status_code == 206
-    unit, rng_total = huge.headers["content-range"].split(" ")   # "bytes" + "1000-…/size"
+    unit, rng_total = huge.headers["content-range"].split(
+        " "
+    )  # "bytes" + "1000-…/size"
     rng, total = rng_total.split("/")
-    assert unit == "bytes" and int(total) == size                 # the cap names the real file
+    assert unit == "bytes" and int(total) == size  # the cap names the real file
     start, end = (int(v) for v in rng.split("-"))
     assert start == 1000 and end - start + 1 == 8 * 1024 * 1024
     assert len(huge.content) == 8 * 1024 * 1024
-    open_range = app.client.get(f"/api/v1/media/{media_id}/file", headers={"range": "bytes=0-"})
+    open_range = app.client.get(
+        f"/api/v1/media/{media_id}/file", headers={"range": "bytes=0-"}
+    )
     assert open_range.status_code == 206
     assert len(open_range.content) == 8 * 1024 * 1024
-    suffix = app.client.get(f"/api/v1/media/{media_id}/file", headers={"range": "bytes=-40"})
+    suffix = app.client.get(
+        f"/api/v1/media/{media_id}/file", headers={"range": "bytes=-40"}
+    )
     assert suffix.status_code == 206 and len(suffix.content) == 40
-    short = app.client.get(f"/api/v1/media/{media_id}/file", headers={"range": "bytes=0-99"})
-    assert short.status_code == 206 and len(short.content) == 100      # normal spans untouched
+    short = app.client.get(
+        f"/api/v1/media/{media_id}/file", headers={"range": "bytes=0-99"}
+    )
+    assert (
+        short.status_code == 206 and len(short.content) == 100
+    )  # normal spans untouched
+
+
 def test_a_slow_estimate_answers_busy_never_parallel(deep_tree, tmp_path_factory):
     """`estimate` walks the whole tree as a sync endpoint with a server-wide one-crawl
     rule: a second UI tab, a user retry, a retry during a crawl must never stack
     full-tree crawls. Observable: fire a crowd of estimates at a tree whose crawl takes
     seconds — the first answers the engine's forecast, every request that overlapped it
     answers 409 quoting the rule, and a later one runs clean."""
-    with live_server(_cfg(tmp_path_factory.mktemp("busy-config-index"), (deep_tree,)),
-                     config_dir=str(tmp_path_factory.mktemp("busy-config"))) as c:
+    with live_server(
+        _cfg(tmp_path_factory.mktemp("busy-config-index"), (deep_tree,)),
+        config_dir=str(tmp_path_factory.mktemp("busy-config")),
+    ) as c:
         results = []
-        threads = [threading.Thread(target=lambda b=results: b.append(
-            c.post("/api/v1/estimate", json={}))) for _ in range(12)]
+        threads = [
+            threading.Thread(
+                target=lambda b=results: b.append(c.post("/api/v1/estimate", json={}))
+            )
+            for _ in range(12)
+        ]
         for t in threads:
             t.start()
         for t in threads:
             t.join(60)
         codes = sorted(r.status_code for r in results)
-        assert 200 in codes and codes.count(200) < len(codes), codes   # the crawl, and the refusals
+        assert 200 in codes and codes.count(200) < len(codes), (
+            codes
+        )  # the crawl, and the refusals
         for r in results:
             if r.status_code == 409:
                 assert "already running" in r.json()["detail"]
         later = c.post("/api/v1/estimate", json={})
-        assert later.status_code == 200                                 # the lock released
+        assert later.status_code == 200  # the lock released
+
+
 def test_the_estimate_timeout_is_an_operator_knob(deep_tree, tmp_path_factory):
     """The 120 s default fits corpus-sized trees; a real media tree on a spinning disk
     needs minutes (measured 2026-11-04: 187k files on a 2 TB HDD crossed the default →
     502). Observable: the knob is read at boot (the env the container ships), so a
     server booted with a tiny ceiling answers a slow walk as a 502 quoting the timeout,
     and the default boot answers the same tree clean."""
-    with live_server(_cfg(tmp_path_factory.mktemp("knob-index"), (deep_tree,)),
-                     config_dir=str(tmp_path_factory.mktemp("knob-config-tight")),
-                     env_extra={"DIGUP_SERVER_ESTIMATE_TIMEOUT_S": "0.01"}) as tight:
+    with live_server(
+        _cfg(tmp_path_factory.mktemp("knob-index"), (deep_tree,)),
+        config_dir=str(tmp_path_factory.mktemp("knob-config-tight")),
+        env_extra={"DIGUP_SERVER_ESTIMATE_TIMEOUT_S": "0.01"},
+    ) as tight:
         r = tight.post("/api/v1/estimate", json={})
         assert r.status_code == 502, r.text
         assert "timed out" in r.json()["detail"]
-    with live_server(_cfg(tmp_path_factory.mktemp("knob-index2"), (deep_tree,)),
-                     config_dir=str(tmp_path_factory.mktemp("knob-config-default"))) as open_book:
+    with live_server(
+        _cfg(tmp_path_factory.mktemp("knob-index2"), (deep_tree,)),
+        config_dir=str(tmp_path_factory.mktemp("knob-config-default")),
+    ) as open_book:
         assert open_book.post("/api/v1/estimate", json={}).status_code == 200
+
+
 # The `subprocess.TimeoutExpired` → quoted 502 mapping is now observable through the
 # estimate-knob test above (a real crawl crossing a real ceiling): the 502 quote IS the
 # mapping, with no monkeypatch in sight.

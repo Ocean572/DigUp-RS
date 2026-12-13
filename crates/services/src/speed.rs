@@ -101,7 +101,7 @@ pub const AGREE: f64 = 1.15;
 
 /// About a page of plain prose (1,600 characters), as a document chunk is: the engine's
 /// `page` repeats this sentence nine times.
-const SENTENCE: &str = "The meeting moved to Thursday because the room was booked. Priya will send the notes and the budget draft; the receipts from the hardware store are in the shared folder. ";
+const SENTENCE: &str = "The meeting moved to Thursday because the room was booked. The PM will send the notes and the budget draft; the receipts from the hardware store are in the shared folder. ";
 pub fn page() -> String {
     SENTENCE.repeat(9)
 }

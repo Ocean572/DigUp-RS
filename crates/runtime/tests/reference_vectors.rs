@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use digup_runtime::{prompts, Embedder, LlamaEmbedder, LlamaModels, VECTOR_VERSION};
+#[cfg(not(llama_unavailable))]
+use digup_runtime::VECTOR_VERSION;
+use digup_runtime::{prompts, LlamaModels};
 
 /// `ReferenceVectorTests.agreement`: runtimes that agree measure ≥ 0.999, and less is a change
 /// people would see in their results.
@@ -126,6 +128,7 @@ fn vectors_match_the_reference() {
     };
     let reference: Reference =
         serde_json::from_str(&std::fs::read_to_string(&url).unwrap()).unwrap();
+    #[cfg(not(llama_unavailable))]
     assert_eq!(
         reference.vector_version, VECTOR_VERSION,
         "the reference is for vectors {}; this build makes {}",
@@ -134,7 +137,8 @@ fn vectors_match_the_reference() {
 
     // The engine's suite runs the full model (`textOnly: false`): the media inputs need the
     // encoders, and the long document is past a 512-token query budget on purpose.
-    let mut embedder = LlamaEmbedder::new(&models, false, None, None).expect("load the model");
+    let mut embedder =
+        digup_runtime::worker::new_embedder(&models, false, None, None).expect("load the model");
     let mut made: HashMap<String, Vec<f32>> = HashMap::new();
 
     let inputs = text_inputs();

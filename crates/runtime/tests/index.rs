@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use digup_core::index_store::{IndexStore, CODE_FILE, MAIN_FILE};
 use digup_core::options::IndexOptions;
 use digup_runtime::indexer::{Event, Indexer, Step};
-use digup_runtime::{Embedder, LlamaEmbedder, LlamaModels};
+use digup_runtime::{Embedder, LlamaModels};
 
 mod corpus;
 use corpus::*;
@@ -585,7 +585,7 @@ fn index_all(corpus: &Path, index: &Path, code: bool, models: &LlamaModels) -> V
     };
     let models = models.clone();
     let make = move || -> digup_runtime::Result<Box<dyn Embedder>> {
-        Ok(Box::new(LlamaEmbedder::new(&models, false, None, None)?))
+        digup_runtime::worker::new_embedder(&models, false, None, None)
     };
     let mut indexer = Indexer::new(store, options, Box::new(make)).expect("the indexer");
     let mut lines: Vec<Value> = Vec::new();

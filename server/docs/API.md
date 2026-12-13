@@ -25,9 +25,9 @@ appearing here.
 
 `/api/v1` is the version. Additive changes (new optional fields, new endpoints) land in v1;
 a field is never renamed, retyped, removed, or given a new meaning in v1 — a breaking change
-means `/api/v2` and a deprecation window. Responses are typed with Pydantic; the search reply
-model is `extra="allow"`, so an engine field this API has never seen is **published**, not
-dropped at the boundary. Clients should ignore unknown fields.
+means `/api/v2` and a deprecation window. Responses are the engine's JSON relayed verbatim
+(the server authors no typed model of its own), so an engine field this API has never seen
+is **published**, not dropped at the boundary. Clients should ignore unknown fields.
 
 ## `GET /api/v1/health`
 

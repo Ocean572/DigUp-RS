@@ -18,7 +18,7 @@
 //! into the file and never echoed.
 
 use std::path::Path;
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde_json::{json, Value};
 
@@ -202,6 +202,48 @@ pub fn mint_tokens(
 
 /// `secrets.token_urlsafe(24)`: 24 random bytes as base64url, no padding
 /// (32 chars). The randomness is REQUIRED, exactly as `secrets` has it:
+/// The OS's randomness source — `/dev/urandom` on the unix side, `BCryptGenRandom`
+/// on Windows (the review's §1.2: `digup-server.exe` rides the Windows payload, where
+/// `/dev/urandom` opens nothing and every mint — the boot key, every job/hit id —
+/// would die at the first refusal). Raw FFI: the dependency set stays untouched.
+/// No fallback of any shape: the refusal propagates with the fact named (the law
+/// above).
+pub(crate) fn system_random(bytes: &mut [u8]) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(bytes))
+    }
+    #[cfg(windows)]
+    {
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x00000002;
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        // SAFETY: the callee fills exactly `cb_buffer` bytes at `pb_buffer` or fails;
+        // the null algorithm handle selects the system preferred RNG (MSDN's shape).
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(status))
+        }
+    }
+}
+
 /// `os.urandom` failing raises OSError with no fallback — at boot that
 /// kills the lifespan (the mint runs inside `create_app`), on the rotate
 /// and register paths it is an uncaught 500. The audit-base answered
@@ -210,14 +252,12 @@ pub fn mint_tokens(
 /// zero char, a literal `A`, so a fallback-minted key LED with a run of
 /// 21 `A` chars and carried 8 bits of entropy — a key shape `secrets`
 /// cannot produce, minted at the exact failure `secrets` refuses. The
-/// server ships in a Linux container (AGENTS.md: /dev/urandom is part of
-/// the kernel's ABI; report refusals, never paper over them): failure
-/// propagates, naming the fact.
+/// server reports refusals, never papers over them (AGENTS.md's law), on
+/// BOTH platforms it ships on (`system_random`: /dev/urandom, BCrypt):
+/// failure propagates, naming the fact.
 pub fn urlsafe_token() -> Result<String, String> {
-    use std::io::Read;
     let mut bytes = [0u8; 24];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
+    system_random(&mut bytes)
         .map_err(|error| format!("no system randomness to mint a key: {error}"))?;
     Ok(base64url(&bytes))
 }
@@ -463,6 +503,15 @@ pub type AuthState = RwLock<Auth>;
 pub fn read_auth(state: &AuthState) -> RwLockReadGuard<'_, Auth> {
     state
         .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The write-side twin of `read_auth` (the same poison carry-on): the mint and
+/// the rotation swap the value in place, so they take the write guard here
+/// rather than inlining the law at the two sites.
+pub fn write_auth(state: &AuthState) -> RwLockWriteGuard<'_, Auth> {
+    state
+        .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 

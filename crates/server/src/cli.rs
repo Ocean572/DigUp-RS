@@ -10,8 +10,10 @@
 //! `estimate --json` is a ParentWatch helper and the server is the long-lived
 //! parent the engine designed for; `status` reads no stdin.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -137,9 +139,18 @@ pub fn run(
 /// `cli.py`'s `line = lambda pat, text: re.search(pat, text, re.M)` — the first
 /// match of a `(?m)` pattern. The lifetime names text explicitly: `Captures`
 /// borrows it.
-fn first_capture<'t>(pattern: &str, text: &'t str) -> Option<regex::Captures<'t>> {
-    Regex::new(pattern)
-        .expect("cli.py's patterns are valid")
+fn first_capture<'t>(pattern: &'static str, text: &'t str) -> Option<regex::Captures<'t>> {
+    // The `(?m)` grammars are literals at the call sites (the status-line shape),
+    // so each compiles ONCE (the review's §3.3: a fresh compile per parse was the
+    // status lines' cost), under the crate's poison carry-on. The `Captures` borrow
+    // text only — the guard drops with the call.
+    static COMPILED: OnceLock<Mutex<HashMap<&'static str, Regex>>> = OnceLock::new();
+    COMPILED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(pattern)
+        .or_insert_with(|| Regex::new(pattern).expect("cli.py's patterns are valid"))
         .captures(text)
 }
 

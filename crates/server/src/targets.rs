@@ -14,7 +14,9 @@
 //! target is an outage nobody asked for.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde_json::Value;
@@ -61,9 +63,12 @@ pub struct Target {
 }
 
 /// `^[a-z0-9][a-z0-9-]{0,31}$` — names ride in log lines, jobs files, and URLs.
+/// Compiled once (the review's §3.3): `name_ok` runs per registry row, and a
+/// fresh compile per row is the registry's load cost. The pattern is a constant.
 fn name_ok(name: &str) -> bool {
-    Regex::new(r"^[a-z0-9][a-z0-9-]{0,31}$")
-        .expect("slug regex")
+    static NAME_RE: OnceLock<Regex> = OnceLock::new();
+    NAME_RE
+        .get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,31}$").expect("slug regex"))
         .is_match(name)
 }
 
@@ -288,6 +293,53 @@ pub fn merge_skips(global: &[String], target: &[String]) -> Vec<String> {
     merged
 }
 
+/// Containment — is `path` inside `root`, or equal to it? The review's §2.1:
+/// the string-suffix `starts_with("{root}/")` fails on Windows backslash paths
+/// (canonicalize answers `\\?\`/backslash), so `media_file` 404'd everything
+/// and `target_for_path` always answered MAIN. POSIX keeps the pinned string
+/// shape byte for byte (the contract suite pins the answers — and the
+/// component form diverges from it only for a root of "/" itself, the
+/// reference's own shape, kept); Windows compares component-wise
+/// (`Path::starts_with`, separator-agnostic), case-insensitive (the
+/// filesystem's law).
+pub fn contains(root: &str, path: &str) -> bool {
+    if cfg!(windows) {
+        let root = root.to_lowercase();
+        let path = path.to_lowercase();
+        Path::new(&path).starts_with(Path::new(&root))
+    } else {
+        path == root || path.starts_with(&format!("{root}/"))
+    }
+}
+
+/// The path relative to its containing `root` (None when not contained) —
+/// the faces cover seam (main.rs) checks `<home>/<hash>/covers/<name>.jpg`
+/// against the resolved media path. POSIX: the pinned string strip, byte for
+/// byte; Windows: the component strip, case-folded (the filesystem's law).
+pub fn relative_to(root: &str, path: &str) -> Option<String> {
+    if cfg!(windows) {
+        let root_folded = root.to_lowercase();
+        let path_folded = path.to_lowercase();
+        let root = Path::new(&root_folded);
+        let path = Path::new(&path_folded);
+        if !path.starts_with(root) {
+            return None;
+        }
+        let skip = root.components().count();
+        let mut relative = PathBuf::new();
+        for (index, part) in path.components().enumerate() {
+            if index >= skip {
+                if let Component::Normal(part) = part {
+                    relative.push(part);
+                }
+            }
+        }
+        Some(relative.to_string_lossy().into_owned())
+    } else {
+        path.strip_prefix(&format!("{root}/")).map(str::to_string)
+    }
+}
+
 /// `target_for_path`: which target owns a media path — the longest matching
 /// root wins (a target folder mounted under the media root is the more
 /// specific owner), falling back to the main target.
@@ -298,9 +350,7 @@ pub fn target_for_path(registry: &Registry, path: &str) -> String {
     for target in registry.iter() {
         for root in &target.roots {
             let r = resolve(root);
-            if (resolved == r || resolved.starts_with(&format!("{r}/")))
-                && r.chars().count() as isize > best_len
-            {
+            if contains(&r, &resolved) && r.chars().count() as isize > best_len {
                 best = target.name.clone();
                 best_len = r.chars().count() as isize;
             }
@@ -339,15 +389,36 @@ fn lexical(path: &Path) -> PathBuf {
 }
 
 fn fold(path: &Path, out: &mut PathBuf) {
+    // Windows carries its drive prefix (`C:`) through the fold — the review's
+    // §2.1: dropping Component::Prefix lost the drive letter on the
+    // canonicalize-failure path. POSIX has no Prefix component, and this loop
+    // is byte-identical to the old fold for "/"-style paths: RootDir resets
+    // to "/", ParentDir pops (a no-op at the root — the gate below changes
+    // nothing there), Normal pushes, CurDir drops.
+    let mut prefix: Option<&OsStr> = None;
+    let mut root_depth = 0usize;
     for part in path.components() {
         match part {
-            Component::RootDir => *out = PathBuf::from("/"),
+            Component::Prefix(part) => prefix = Some(part.as_os_str()),
+            Component::RootDir => {
+                out.clear();
+                if let Some(prefix) = prefix {
+                    out.push(prefix);
+                }
+                out.push(std::path::MAIN_SEPARATOR_STR);
+                root_depth = out.components().count();
+            }
             Component::CurDir => {}
             Component::ParentDir => {
-                out.pop();
+                // Pop only below the root: POSIX's "/" pop is already a no-op
+                // (the gate changes no byte there); under a Windows drive the
+                // separator must SURVIVE the pop, or the next push lands
+                // drive-relative ("C:b", not "C:\b").
+                if out.components().count() > root_depth {
+                    out.pop();
+                }
             }
             Component::Normal(part) => out.push(part),
-            Component::Prefix(_) => {}
         }
     }
 }

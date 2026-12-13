@@ -4,7 +4,7 @@
 //! (`Package.swift`: `-L Vendor/pdfium/lib` + the runpath), for the same reason: the loader
 //! must find `libpdfium.so` at run time by the same path the native crate's rpath carries.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -33,4 +33,23 @@ fn main() {
         );
     }
     println!("cargo:rerun-if-changed=../../crates/native/src/pdf.rs");
+
+    // The services' view of the vendored llama.cpp (crates/services/build.rs's twin):
+    // a build-script cfg never crosses a crate boundary, so the CLI repeats the SAME
+    // check to gate its one `model_info()` site — a vendor-less clone builds, and
+    // `digup index`/`search` answer with the embedder's honest refusal instead.
+    // Keep the three checks (runtime, services, cli) in step.
+    println!("cargo::rerun-if-env-changed=DIGUP_LLAMA_DIR");
+    println!("cargo::rustc-check-cfg=cfg(llama_unavailable)");
+    let vendor = match std::env::var_os("DIGUP_LLAMA_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => root.join("Vendor").join("llama"),
+    };
+    let headers = ["llama.h", "mtmd.h", "mtmd-helper.h", "llama-build.h"];
+    if !headers
+        .iter()
+        .all(|h| vendor.join("include").join(h).is_file())
+    {
+        println!("cargo::rustc-cfg=llama_unavailable");
+    }
 }

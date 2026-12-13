@@ -9,17 +9,6 @@ use std::process::{Command, Stdio};
 
 use digup_core::extract::ExtractError;
 
-/// `FFmpeg.find(_:)` (`Media+Portable.swift:9-18`): `$DIGUP_FFMPEG` (a FOLDER), the folder
-/// this executable sits in, then PATH — the workspace's one lookup,
-/// `digup_core::paths::find_program` (`.exe` on Windows, `;` PATH separator there, `/`-style
-/// with the engine's default PATH elsewhere, cached once per process as the engine's
-/// `static let` does). Two twins of this lookup drifted once already: core's copy lacked
-/// Windows' `.exe` suffix and `;` split, so the estimate's `duration_of` answered 0 for every
-/// media file on Windows. `crates/native` depends on `crates/core`, so the one copy lives here.
-pub fn find(name: &str) -> Option<String> {
-    digup_core::paths::find_program(name)
-}
-
 /// A tool ran, and why it did not: the engine's own refusal (`ffmpeg isn't installed …`,
 /// `ffmpeg failed (1)`), or the OS refusing to start it at all — the difference `decodeWithFFmpeg`
 /// reads as "this ffmpeg can't read HEIC" rather than "can't decode image".

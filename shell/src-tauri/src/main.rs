@@ -2375,7 +2375,11 @@ fn set_index_hours(
 #[tauri::command]
 fn set_open_at_login(app: AppHandle, shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), String> {
     if !shell.opens_at_login() {
-        return Err("not in a dev run".into());
+        return Err(if cfg!(target_os = "macos") {
+            "on a Mac, DigUp's login item belongs to the DigUp app".into()
+        } else {
+            "not in a dev run".into()
+        });
     }
     let autolaunch = app.autolaunch();
     (if on {
@@ -3662,8 +3666,9 @@ mod panel_op_tests {
     /// bridge ACCEPTING it. A UI verb needs both sides pinned.
     ///
     /// The scan is literal: a quote-delimited verb at a word boundary. The faces bridge speaks
-    /// `verb:` to `faces_ask`, not `op:` to `ask`, so the People verbs are not this list's business
-    /// (their door is `faces.rs`'s consent wall).
+    /// `op:` to `ask` like the rest of the UI (faces.js:24; its `render` is a `PANEL_OPS` entry),
+    /// so the People verbs are not this list's business either — they ride the `faces_verb`
+    /// commands behind the consent wall (faces.rs).
     #[test]
     fn every_op_the_ui_asks_is_a_question_the_bridge_accepts() {
         let mut asked = BTreeSet::new();

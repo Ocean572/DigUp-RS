@@ -576,7 +576,8 @@ function countsText(kinds) {
   ].filter(Boolean).join(" · ");
 }
 
-/// Sizes the way file managers count them: "62 KB", "2.1 MB".
+/// Sizes the way file managers count them: "62 KB", "2.1 MB". Copy of results.js's bytes()
+/// (canonical there): the settings page loads no results.js.
 function bytes(count) {
   if (count < 1000) return `${count} bytes`;
   const units = ["KB", "MB", "GB", "TB"];
@@ -607,6 +608,7 @@ function samePath(a, b) {
   return isWindows ? plain(a).toLowerCase() === plain(b).toLowerCase() : plain(a) === plain(b);
 }
 
+// Copy of results.js's element() (canonical there): the settings page loads no results.js.
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;

@@ -155,7 +155,10 @@ fn unreadable(why: impl Into<String>) -> ExtractError {
 
 impl Fib {
     fn parse(word_document: &[u8]) -> Result<Fib, ExtractError> {
-        if word_document.len() < 0x1A8 {
+        // The highest read of any version is `lcb_clx` at 0x1A6 (bytes 0x1A6..0x1AA): a
+        // 424–425-byte stream once passed a 0x1A8 guard and the Word 97 branch indexed past
+        // the end (review 2026-12-13 §1.1) — a truncated stream declines here, by name.
+        if word_document.len() < 0x1AA {
             return Err(unreadable("not a Word (.doc) compound file"));
         }
         let w_ident = u16_at(word_document, 0x00);
@@ -229,6 +232,16 @@ fn u16_at(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
 }
 
+/// The two length bytes right after a CLX kind byte. A CLX cut down to a 1-byte kind tail
+/// has no length word at all — that is a corrupt piece table the reader exists to refuse,
+/// not an out-of-bounds read (review 2026-12-13 §1.1).
+fn kind_length(bytes: &[u8]) -> Option<usize> {
+    match bytes {
+        [lo, hi, ..] => Some(u16::from_le_bytes([*lo, *hi]) as usize),
+        _ => None,
+    }
+}
+
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         bytes[offset],
@@ -277,13 +290,13 @@ fn clx_pieces(
             0 => pos += 2,
             1 => {
                 // Prc: style variables, not text.
-                let len = u16_at(&clx[pos + 1..], 0) as usize;
+                let len = kind_length(&clx[pos + 1..]).ok_or_else(corrupt_piece_table)?;
                 pos += 3 + len;
             }
             2 => {
                 // Pcdt: type byte + a length word (measured: antiword consumes FOUR bytes
                 // at the type byte — u16 lcb + 2 pad — and the Plcfpcd starts after them).
-                let len = u16_at(&clx[pos + 1..], 0) as usize;
+                let len = kind_length(&clx[pos + 1..]).ok_or_else(corrupt_piece_table)?;
                 let data = clx
                     .get(pos + 5..pos + 5 + len)
                     .ok_or_else(corrupt_piece_table)?;

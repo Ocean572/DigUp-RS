@@ -23,15 +23,18 @@
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use digup_core::model::StoppedFile;
 
 /// The note, copied at install: bytes + C path, leaked so the handler borrows
-/// 'static storage. Plain reads of these statics are signal-safe (no locks, no
-/// allocation; the pointers are published before any handler is installed).
-static mut NOTE_BYTES: *const u8 = std::ptr::null();
-static mut NOTE_LEN: usize = 0;
-static mut NOTE_PATH: *const c_char = std::ptr::null();
+/// 'static storage. Atomics, not `static mut` (a hard error under edition
+/// 2024): lock-free and signal-safe, with the publish order the handler's
+/// reads need — the pointers are stored before any handler is installed, and
+/// `NOTE_PATH`'s Release store publishes the other two to its Acquire load.
+static NOTE_BYTES: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+static NOTE_LEN: AtomicUsize = AtomicUsize::new(0);
+static NOTE_PATH: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
 
 /// `CrashNotes.install(in:)`: the Linux list — SIGTRAP is the runtime's trap;
 /// SIGSEGV/SIGBUS the access faults; SIGABRT/SIGILL/SIGFPE the rest. (The Windows C
@@ -56,11 +59,11 @@ pub fn install(folder: &Path) {
     let bytes: &[u8] = Box::leak(bytes.into_boxed_slice());
     let leaked: &'static CString = Box::leak(Box::new(path));
     let path: *const c_char = leaked.as_ptr();
-    unsafe {
-        NOTE_BYTES = bytes.as_ptr();
-        NOTE_LEN = bytes.len();
-        NOTE_PATH = path;
-    }
+    // bytes + len first, path LAST with Release: the handler's Acquire load of
+    // the path sees both (and the installs happen before any signal is caught).
+    NOTE_BYTES.store(bytes.as_ptr() as *mut u8, Ordering::Relaxed);
+    NOTE_LEN.store(bytes.len(), Ordering::Relaxed);
+    NOTE_PATH.store(path as *mut c_char, Ordering::Release);
     for sig in crash_signals() {
         unsafe {
             libc::signal(
@@ -99,7 +102,9 @@ fn crash_signals() -> [libc::c_int; 4] {
 /// a note beside the index for the next helper to mark the file.
 extern "C" fn crash_note_and_reraise(sig: c_int) {
     unsafe {
-        let (path, bytes, len) = (NOTE_PATH, NOTE_BYTES, NOTE_LEN);
+        let path = NOTE_PATH.load(Ordering::Acquire);
+        let bytes = NOTE_BYTES.load(Ordering::Acquire);
+        let len = NOTE_LEN.load(Ordering::Acquire);
         if !path.is_null() && !bytes.is_null() {
             let fd = libc::open(
                 path,

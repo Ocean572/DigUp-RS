@@ -175,13 +175,24 @@ extern "C" fn get_block(
     }
 }
 
-/// `PDFium.withDocument`: opens through the block reader, runs `body` under the lock, closes
-/// the document after (the reader outlives the document, as `withExtendedLifetime` keeps it in
-/// the engine). The password guard answers `locked`; any other failure names "can't open PDF".
-pub fn with_document<T>(
+/// The open sequence `with_document` and `open` share, once: init, the file open and
+/// its 4 GB cap, the boxed reader under `LOCK`, the load, and the reader handed back
+/// out of the access struct (the dance `get_block`'s param needs). The caller owns
+/// the close order from here: `with_document` closes the document, drops the reader,
+/// then releases the lock; `open` releases the lock with the document and reader
+/// moving into the `OpenDocument`, whose `Drop` closes the document under the lock
+/// while its `reader` field drops after. The refusal texts ("can't open PDF …",
+/// "too big", `Locked`) are the pinned contract — one home now.
+fn load(
     path: &Path,
-    body: impl FnOnce(*mut libc::c_void) -> T,
-) -> Result<T, ExtractError> {
+) -> Result<
+    (
+        *mut libc::c_void,
+        Box<FileReader>,
+        std::sync::MutexGuard<'static, ()>,
+    ),
+    ExtractError,
+> {
     init_library();
     let reader = FileReader::open(path).map_err(|e| ExtractError::Unreadable {
         why: format!("can't open PDF ({e})"),
@@ -200,7 +211,7 @@ pub fn with_document<T>(
         m_get_block: get_block,
         m_param: Box::into_raw(reader) as *mut libc::c_void,
     };
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let document = unsafe { FPDF_LoadCustomDocument(&mut access, std::ptr::null()) };
     // Put the reader back so it drops (and closes) after the document is closed.
     let reader = unsafe { Box::from_raw(access.m_param as *mut FileReader) };
@@ -212,9 +223,26 @@ pub fn with_document<T>(
             why: "can't open PDF".to_string(),
         });
     }
+    Ok((document, reader, guard))
+}
+
+/// `PDFium.withDocument`: opens through the block reader, runs `body` under the lock, closes
+/// the document after (the reader outlives the document, as `withExtendedLifetime` keeps it in
+/// the engine). The password guard answers `locked`; any other failure names "can't open PDF".
+pub fn with_document<T>(
+    path: &Path,
+    body: impl FnOnce(*mut libc::c_void) -> T,
+) -> Result<T, ExtractError> {
+    // The open sequence is `load`'s — the same one `open` runs. The lock stays HELD
+    // across `body`: PDFium is process-wide and not thread-safe, and `body`'s raw
+    // FPDF calls are the reason.
+    let (document, reader, guard) = load(path)?;
     let made = body(document);
     unsafe { FPDF_CloseDocument(document) };
+    // The document closes before the reader drops (it reads through it for its whole
+    // life), and the lock releases last.
     drop(reader);
+    drop(guard);
     Ok(made)
 }
 
@@ -303,38 +331,11 @@ impl Drop for OpenDocument {
 
 /// Opens `path` and keeps the document open (PA-10): the open half of `with_document`,
 /// the same guards in the same order (the size cap, the password refusal, the
-/// "can't open PDF" shape).
+/// "can't open PDF" shape) — one home in `load`. The lock releases here; the
+/// document and its reader move into the `OpenDocument`, whose methods take the
+/// lock per call and whose `Drop` closes the document under it.
 pub fn open(path: &Path) -> Result<OpenDocument, ExtractError> {
-    init_library();
-    let reader = FileReader::open(path).map_err(|e| ExtractError::Unreadable {
-        why: format!("can't open PDF ({e})"),
-    })?;
-    // PDFium counts in C's unsigned long: 4 GB at most on Windows (the cast is Windows's).
-    #[allow(clippy::unnecessary_cast)]
-    let too_big = reader.size > libc::c_ulong::MAX as u64;
-    if too_big {
-        return Err(ExtractError::Unreadable {
-            why: "too big".to_string(),
-        });
-    }
-    let reader = Box::new(reader);
-    let mut access = FpdfFileAccess {
-        m_file_len: reader.size as libc::c_ulong,
-        m_get_block: get_block,
-        m_param: Box::into_raw(reader) as *mut libc::c_void,
-    };
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let document = unsafe { FPDF_LoadCustomDocument(&mut access, std::ptr::null()) };
-    // Put the reader back so it drops (and closes) after the document is closed.
-    let reader = unsafe { Box::from_raw(access.m_param as *mut FileReader) };
-    if document.is_null() {
-        if unsafe { FPDF_GetLastError() } == FPDF_ERR_PASSWORD {
-            return Err(ExtractError::Locked);
-        }
-        return Err(ExtractError::Unreadable {
-            why: "can't open PDF".to_string(),
-        });
-    }
+    let (document, reader, _guard) = load(path)?;
     Ok(OpenDocument { document, reader })
 }
 

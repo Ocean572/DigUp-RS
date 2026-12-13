@@ -42,8 +42,8 @@ services:
       dockerfile: server/docker/Dockerfile
       target: server-rust-runtime
       args:
-        # The pinned Rust toolchain (the workspace's floor is rust-version = 1.88; the
-        # builder installs 1.99.1 through rustup — see the Dockerfile's rust stages).
+        # The pinned Rust toolchain (the workspace's rust-version floor lives in Cargo.toml;
+        # the builder installs 1.99.1 through rustup — see the Dockerfile's rust stages).
         RUST_VERSION: ${RUST_VERSION:-1.99.1}
     image: digup-server:local
     # A job mid-embed (a photo takes ~10–40 s of CPU) needs room for the engine's safe
@@ -78,6 +78,9 @@ services:
       DIGUP_SERVER_PREWARM: ${DIGUP_SERVER_PREWARM:-1}
       DIGUP_SERVER_BACKFILL: ${DIGUP_SERVER_BACKFILL:-1}
       DIGUP_SERVER_JOB_LOG_SIZE: ${DIGUP_SERVER_JOB_LOG_SIZE:-1048576}
+      # /status cache ceiling (the server's default is 15 s; documented in deploy/README.md —
+      # wired here so the compose shapes stop silently ignoring it).
+      DIGUP_SERVER_STATUS_TTL_S: ${DIGUP_SERVER_STATUS_TTL_S:-15}
       # Estimate's ceiling: 120 s fits corpora; a full crawl of a large media tree on a
       # spinning disk needs minutes (measured 2026-11-04: 187k files on a 2 TB HDD).
       DIGUP_SERVER_ESTIMATE_TIMEOUT_S: ${DIGUP_SERVER_ESTIMATE_TIMEOUT_S:-120}
@@ -89,6 +92,7 @@ services:
       # a Docker-network / reverse-proxy / LAN deployment (docs/API.md "Authentication"). A
       # localhost-only box leaves all three unset.
       DIGUP_SERVER_ALLOWED_HOSTS: ${DIGUP_SERVER_ALLOWED_HOSTS:-}
+      DIGUP_SERVER_ALLOWED_ORIGINS: ${DIGUP_SERVER_ALLOWED_ORIGINS:-}
       DIGUP_SERVER_TOKEN: ${DIGUP_SERVER_TOKEN:-}
       DIGUP_SERVER_ADMIN_TOKEN: ${DIGUP_SERVER_ADMIN_TOKEN:-}
       # The standalone box mints its own API key at boot (gear → API key: Copy the key;

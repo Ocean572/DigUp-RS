@@ -11,6 +11,8 @@
 #   DIGUP_IMAGE_TAG=feat-server → the PR branch's image    (branch name, lowercased,
 #                                slashes → dashes; pr-<number>-style tags do not exist,
 #                                a push event carries the branch, not the PR number)
+#   DIGUP_REGISTRY=<image path> → override the image itself (default
+#                                ghcr.io/ocean572/digup-server — README's env table)
 #
 # The package is public when the repository is public (this repo is) — no login needed.
 # If a package ever goes private, `docker login ghcr.io` with a PAT (read:packages)
@@ -20,4 +22,4 @@
 services:
   server:
     build: !reset null
-    image: ghcr.io/ocean572/digup-server:${DIGUP_IMAGE_TAG:-latest}
+    image: ${DIGUP_REGISTRY:-ghcr.io/ocean572/digup-server}:${DIGUP_IMAGE_TAG:-latest}

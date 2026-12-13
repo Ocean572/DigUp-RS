@@ -385,10 +385,15 @@ impl FaceStore {
         }
         self.db.transaction(|| {
             if !doomed.is_empty() {
-                let ids: Vec<String> = doomed.iter().map(|i| i.to_string()).collect();
+                // Placeholder chunking like the scans branch below (review 2026-12-13 §3.1):
+                // the ids are internal i64s, so behavior is identical — the file's one law is
+                // bound parameters, not interpolation.
+                let placeholders: Vec<String> =
+                    (1..=doomed.len()).map(|i| format!("?{i}")).collect();
+                let values: Vec<Sql> = doomed.iter().map(|id| Sql::Int(*id)).collect();
                 self.db.run(
-                    &format!("DELETE FROM faces WHERE id IN ({})", ids.join(",")),
-                    [],
+                    &format!("DELETE FROM faces WHERE id IN ({})", placeholders.join(",")),
+                    values,
                 )?;
             }
             // The scan facts go with their files: out of scope, out of the freshness key

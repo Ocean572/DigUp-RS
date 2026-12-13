@@ -145,7 +145,12 @@ jobs:
             cargo test --workspace' _ "$GITHUB_WORKSPACE" "$RUNNER_TEMP/models"
         shell: bash
       - name: The CLI answers from its own build
-        run: ./target/debug/digup --help | sed -n '2p'
+        run: |
+          # Capture-and-test non-empty (the Dockerfile's law): `| sed -n '2p'` reports
+          # SED's exit status and line 2 is blank — a dead binary would ship green.
+          usage=$(./target/debug/digup --help)
+          test -n "$(printf '%s\n' "$usage" | sed -n '1p')"
+          printf '%s\n' "$usage" | sed -n '1p'
         shell: bash
         env:
           # The loader needs the llama.cpp libraries (measured 2026-11-16: 127 =
@@ -213,7 +218,11 @@ jobs:
           test -f server/tests/corpus/media/clips/scenes.mp4
       - name: Build the test image (Rust payload)
         run: |
+          # gha cache like server.yml's publish (separate scope so the two layer sets
+          # never evict each other — review 2026-12 §3.7, wall-clock not correctness).
           DOCKER_BUILDKIT=1 docker build --target server-test-rust \
+            --cache-from type=gha,scope=rust-release-test \
+            --cache-to type=gha,mode=max,scope=rust-release-test \
             -f server/docker/Dockerfile -t digup-server-test-rust:ci .
       - name: The suite (0 failed, 0 skipped)
         run: |
@@ -356,7 +365,11 @@ jobs:
           smoke=$(mktemp -d)
           tar -xzf dist/*.tar.gz -C "$smoke"
           exe=$(find "$smoke" -name digup -type f | head -1)
-          "$exe" --help | sed -n '2p'
+          # Capture-and-test non-empty (the Dockerfile's law) — sed's exit status proves
+          # nothing and line 2 is blank.
+          usage=$("$exe" --help)
+          test -n "$(printf '%s\n' "$usage" | sed -n '1p')"
+          printf '%s\n' "$usage" | sed -n '1p'
       # The windows leg rides the MSYS2 shell, not the job's `bash`: measured
       # 2026-12-12 (runs 48919191467 then 48944997210) — the runner image's base
       # PATH stopped carrying unzip, and a `shell: bash` step is Git bash, which
@@ -371,7 +384,11 @@ jobs:
           smoke=$(mktemp -d)
           unzip -q dist/*.zip -d "$smoke"
           exe=$(find "$smoke" -name digup.exe -type f | head -1)
-          "$exe" --help | sed -n '2p'
+          # Capture-and-test non-empty (the Dockerfile's law) — sed's exit status proves
+          # nothing and line 2 is blank.
+          usage=$("$exe" --help)
+          test -n "$(printf '%s\n' "$usage" | sed -n '1p')"
+          printf '%s\n' "$usage" | sed -n '1p'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         # The tarball upload is the linux/macos shape; windows builds a zip
         # (the next step) — measured 2026-11-17: the ungated glob made the
@@ -463,7 +480,12 @@ jobs:
             end
           end
           RB
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/ocean572/homebrew-tap.git" tap
+          # The token rides a credential helper from the env — never the clone URL: a
+          # URL-embedded token shows in ps and persists in .git/config (review 2026-12
+          # §3.7). The helper string holds no secret; $TAP_TOKEN expands when git runs it.
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$TAP_TOKEN"; }; f' \
+            clone https://github.com/ocean572/homebrew-tap.git tap
+          git -C tap config --local credential.helper '!f() { echo username=x-access-token; echo "password=$TAP_TOKEN"; }; f'
           git -C tap config user.name "github-actions[bot]"
           git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           mkdir -p tap/Formula

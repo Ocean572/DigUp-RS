@@ -1,8 +1,9 @@
 # DigUp server
 
-A self-hosted search server over the **original DigUp engine** — the Swift `digup` binary
-speaking its own published JSON-lines protocols. The engine is DigUp's (`Sources/**`,
-untouched); this folder is a thin, additive wrapper. The binding rules, the staged plan and
+A self-hosted search server over the **original DigUp engine** — the `digup` binary
+speaking its own published JSON-lines protocols. The engine is DigUp's, carried in the
+Rust workspace (`crates/` on `main`; the Swift twin rides branch `swift-reference`);
+this folder is a thin, additive harness. The binding rules, the staged plan and
 the current results are in [`../docs/implementation/`](../docs/implementation/README.md).
 
 ## Layout
@@ -33,17 +34,18 @@ DOCKER_BUILDKIT=1 docker build --platform linux/arm64 --target server-test \
 docker run --rm --platform linux/arm64 \
   -v "$PWD/server/tests/corpus/media:/corpus:ro" \
   -v "$PWD/server/tests/corpus:/corpus-root:ro" \
-  -v "$HOME/Projects/digup-data/models:/models:ro" \
-  -v "$HOME/Projects/digup-data/index-suite:/index" \
+  -v "${DIGUP_DATA:-$HOME/digup-data}/models:/models:ro" \
+  -v "${DIGUP_DATA:-$HOME/digup-data}/index-suite:/index" \
   digup-server-test:local
 # Add `-rs` after the image name (with an explicit command, `… digup-server-test:local
 # /srv/server/.venv/bin/pytest -rs`) to see WHY anything skips.
 ```
 
 The suite skips itself when `DIGUP_SERVER_CORPUS` / `DIGUP_SERVER_MODELS` / `digup` are
-absent — there is no mock path. `-m slow` runs **only** the slow marker's test (the
-`speed --model` timing, several minutes) — plain `uv run pytest` already includes it;
-CI deselects it (`-m "not slow"`) to keep the run under its ceiling.
+absent — there is no mock path. The `slow` marker (TWO tests carry it: the `speed --model`
+timing and the three-full-shape-model-loads `find` pin) is already deselected by
+`pyproject.toml`'s addopts (`-m "not slow"`) — plain `uv run pytest` runs the rest, and
+`pytest -m slow` runs ONLY the slow pair. CI keeps the deselect to stay under its ceiling.
 
 The test image's ENTRYPOINT is `tini` for a real reason: the suite's app spawns
 `search-service` as a child of the test process, and ParentWatch ends a helper whose parent
@@ -60,7 +62,7 @@ CPU for the 15-file corpus).
 
 ## Running the API (dev)
 
-The API is `digup_server.api` on `/api/v1`: `GET /health`, `GET /status`,
+The API is `digup-server` (`crates/server`) on `/api/v1`: `GET /health`, `GET /status`,
 `POST /search`, `POST /estimate`, `POST /index`, `GET /jobs`, `GET /jobs/{id}`, and the
 media endpoints `GET /media/{id}/preview|/text|/file` (Stage 6/10: **server-issued
 `media_id` handles only**, never client paths; `/file` serves the real bytes — magic-bytes
@@ -72,8 +74,8 @@ type, `Accept-Ranges`/206 so `<video>` seeking works, inline for media kinds, at
 docker run --rm --platform linux/x86_64 \
   -p 127.0.0.1:8787:8787 \
   -v "$PWD/server/tests/corpus/media:/corpus:ro" \
-  -v "$HOME/Projects/digup-data/models:/models:ro" \
-  -v "$HOME/Projects/digup-data/index-suite:/index" \
+  -v "${DIGUP_DATA:-$HOME/digup-data}/models:/models:ro" \
+  -v "${DIGUP_DATA:-$HOME/digup-data}/index-suite:/index" \
   -e DIGUP_SERVER_INDEX=/index -e DIGUP_SERVER_ROOTS=/corpus -e DIGUP_SERVER_MODELS=/models \
   -e DIGUP_SERVER_CONFIG=/index/server-config \
   digup-server:local
@@ -111,10 +113,10 @@ cd deploy
 # user). Docker would create them as root on the first up, and the server then crashes on
 # a locked index (EACCES) — measured. On macOS Docker Desktop maps this transparently;
 # on a real Linux host, do it plainly:
-mkdir -p "$HOME/Projects/digup-data/"{index,models,config} && sudo chown -R 990:990 "$HOME/Projects/digup-data"
-DIGUP_INDEX_DIR="$HOME/Projects/digup-data/index" \
-DIGUP_MODELS_DIR="$HOME/Projects/digup-data/models" \
-DIGUP_MEDIA_DIR="$HOME/Projects/digup-data/media/photos" \
+mkdir -p "${DIGUP_DATA:-$HOME/digup-data}"/{index,models,config} && sudo chown -R 990:990 "${DIGUP_DATA:-$HOME/digup-data}"
+DIGUP_INDEX_DIR="${DIGUP_DATA:-$HOME/digup-data}/index" \
+DIGUP_MODELS_DIR="${DIGUP_DATA:-$HOME/digup-data}/models" \
+DIGUP_MEDIA_DIR="${DIGUP_DATA:-$HOME/digup-data}/media/photos" \
 docker compose up -d --build
 # → open http://127.0.0.1:8787/  (UI + /api/v1), index with "Index now"
 # The first searches wait on the startup prewarm (~20–30 s of model load); /health answers
@@ -320,16 +322,16 @@ This directory is built to be a **clean additive PR** to [ARahim3/DigUp](https:/
 * **The contract suite is the tripwire.** CI (`.github/workflows/server.yml`) runs on
   PRs touching `Sources/**`, `Package.swift`, `scripts/**`, and `server/**`, so a
   protocol rename, a field drop, or a CLI change shows up as failed tests quoting the
-  engine's own output — a loud CI red, not a silent runtime drift. 75 tests (76 collected,
-  CI deselects the slow model-timing test) pin every reply field, event, and exit path the
-  server uses — and **any SKIPPED line is red in CI**, because a suite that skips itself
-  (missing corpus, models, or clip) is green by construction, which is the opposite of a
-  tripwire.
-* **The pins to bump with upstream** (the complete list): `ARG SWIFT_VERSION` in
-  `server/docker/Dockerfile` (Swift toolchain), and the model sha/revision in
+  engine's own output — a loud CI red, not a silent runtime drift. The suite pins every
+  reply field, event, and exit path the server uses (its live count and per-run record are
+  [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)'s) — and **any SKIPPED line is red in
+  CI**, because a suite that skips itself (missing corpus, models, or clip) is green by
+  construction, which is the opposite of a tripwire.
+* **The pins to bump with upstream** (the complete list): the model sha/revision in
   `server.yml`'s download step — the *drift-guard* step compares those against
-  `ModelFiles.swift`'s own `sha256:` constants, so a model bump upstream fails CI
-  until the pins match. llama.cpp, PDFium, and ffmpeg pins ride upstream scripts.
+  `crates/runtime/src/models.rs`'s own `sha256:` constants (`ModelFiles`), so a model
+  bump upstream fails CI until the pins match. llama.cpp, PDFium, and ffmpeg pins
+  ride upstream scripts.
 * **State lives outside the image, protocol outside the repo, versions inside both:**
   `/api/v1` is versioned, the UI is built from source in the image (the `frontend-builder`
   stage: `npm ci` + vitest + `vite build`) and shipped as plain static files — same-origin
@@ -341,11 +343,10 @@ This directory is built to be a **clean additive PR** to [ARahim3/DigUp](https:/
 ## Status
 
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) — what runs, what's proven, what's open.
-Stages 3–8, 10, and the Stage-11 review round are **done: 75 tests green** (76 collected,
-1 slow deselected, **zero skipped**, 235.15 s on the final tree — reproduced 228.12 s two
-runs earlier) in the container against the shipped engine
-payload (17 search-contract + 19 API + 6 index-contract + 13 job/persistence + 17 UI/media
-+ 4 CLI), and the shipping
+Stages 3–8, 10, and the Stage-11 review round are **done**: the contract suite is green in
+the container against the shipped engine payload — the live count, per-module split and
+runtimes are that record's (this paragraph's old "75 tests" figure is stale; the suite now
+collects 200+), and the shipping
 shape runs live: `docker compose up -d` in `deploy/` boots `digup-server:local` (engine + API
 + UI, tini, non-root, healthy via the image's own `curl` HEALTHCHECK) on `http://127.0.0.1:8787/` with the desktop panel's behavior
 in the web UI (keyword-first typing, filters, code mode, preview pane, Open at the video's

@@ -588,6 +588,11 @@ fn text_at(
     if count <= 0 {
         return None;
     }
+    // A crafted IFD count must not hand `bytes()` a file-sized `Vec::with_capacity`
+    // before the 2 MB block cache refuses: every tag this reader asks for is a date
+    // (19 bytes + NUL), a GPS stamp (10 + NUL) or a short `SubSecTime*` fraction, so
+    // 25 covers every valid file and bounds the allocation; valid decodes are unchanged.
+    let count = count.min(25);
     let start = if count <= 4 {
         at
     } else {

@@ -275,6 +275,46 @@ fn an_unknown_fib_version_refuses_by_name() {
     assert_eq!(why, "unreadable: Word format 0x0096 files aren't read");
 }
 
+#[test]
+fn a_truncated_word97_stream_refuses_rather_than_panicking() {
+    // Review 2026-12-13 §1.1: the Word 97 branch reads `lcbClx` at 0x1A6 (bytes 0x1A6..0x1AA),
+    // so 424–425-byte WordDocument streams once passed the guard and indexed past the end.
+    // They decline at the guard now — the truncation is a corrupt file, not a crash.
+    for len in [0x1A8, 0x1A9] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("truncated.doc");
+        let mut fib = vec![0u8; len];
+        fib[0..2].copy_from_slice(&0xA5ECu16.to_le_bytes()); // wIdent
+        fib[2..4].copy_from_slice(&0x00C1u16.to_le_bytes()); // nFib: Word 97
+        write_cfb(&path, &[("WordDocument", &fib)]);
+        let why = word::text(&path).unwrap_err().to_string();
+        assert_eq!(
+            why, "unreadable: not a Word (.doc) compound file",
+            "the {len:#x}-byte stream declines by name"
+        );
+    }
+}
+
+#[test]
+fn a_clx_with_a_one_byte_kind_tail_refuses_rather_than_panicking() {
+    // Review 2026-12-13 §1.1: `clx_pieces` reads the two length bytes after each kind byte;
+    // a CLX ending in a lone kind byte once indexed past the end. It is the corrupt piece
+    // table the function exists to refuse.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tail.doc");
+    let mut word_document = vec![0u8; 0x800];
+    word_document[0x00..2].copy_from_slice(&0xA5ECu16.to_le_bytes()); // wIdent
+    word_document[0x02..4].copy_from_slice(&0x00C1u16.to_le_bytes()); // nFib: Word 97
+    word_document[0x0A..12].copy_from_slice(&0x0200u16.to_le_bytes()); // 1Table
+    word_document[0x1A2..0x1A6].copy_from_slice(&0u32.to_le_bytes()); // fcClx (start of 1Table)
+    word_document[0x1A6..0x1AA].copy_from_slice(&8u32.to_le_bytes()); // lcbClx
+                                                                      // A valid Prc (kind 1, length 4), then a lone kind byte: no length word after it.
+    let clx = [0x01u8, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02];
+    write_cfb(&path, &[("WordDocument", &word_document), ("1Table", &clx)]);
+    let why = word::text(&path).unwrap_err().to_string();
+    assert_eq!(why, "unreadable: the piece table is not readable");
+}
+
 /// The four real NIST files (out of git: `$DIGUP_DOCFIX`): two Word 97 (nFib 0x00C1) and
 /// two Mac Word 6 (nFib 0x0065). The pins quote the Rust reader's own measured answers,
 /// cross-checked 2026-11-28 against antiword 0.37 (`-m UTF-8.txt`) on this box. The suite

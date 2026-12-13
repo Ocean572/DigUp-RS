@@ -25,6 +25,13 @@ impl WorkerInfo {
     }
 }
 
+/// `LlamaEmbedder.vectorVersion`: what this pipeline's vectors are (the model files, llama.cpp,
+/// the resizing, the prompts). Indexes record this, not the llama.cpp build, so an update that
+/// leaves the vectors alone keeps them (b11461 made version 1). Lives in the ungated `worker`
+/// module (the review's §1.3): the CLI's status lines quote it on BOTH build kinds — a
+/// degraded build still reports the schema its store carries.
+pub const VECTOR_VERSION: i32 = 1;
+
 /// One file's vector, or why it has none (`Embedding`, Worker.swift:95-103). The error text is
 /// capped at 300 characters by the engine, and goes into the file's `detail`.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,4 +67,33 @@ pub trait Embedder {
     fn embed_audio(&self, paths: &[String]) -> crate::Result<Vec<Embedding>>;
     /// Frees the model (about 1 GB, or 0.25 GB text-only). Safe to call twice.
     fn close(&mut self);
+}
+
+/// The embedder this build can start: the vendored llama.cpp's, when `Vendor/llama` is
+/// there; otherwise the honest refusal (build.rs's `cfg(llama_unavailable)`). The daemons
+/// answer the same wire shapes either way — `ready:false`, the `encoder unavailable`
+/// event — with the refusal's text riding the same error fields, so a vendor-less clone
+/// builds and says why it cannot embed (build.rs:5-7's promise).
+pub fn new_embedder(
+    models: &crate::models::LlamaModels,
+    text_only: bool,
+    context_tokens: Option<usize>,
+    log: Option<&std::path::Path>,
+) -> crate::Result<Box<dyn Embedder>> {
+    #[cfg(not(llama_unavailable))]
+    {
+        Ok(Box::new(crate::embedder::LlamaEmbedder::new(
+            models,
+            text_only,
+            context_tokens,
+            log,
+        )?))
+    }
+    #[cfg(llama_unavailable)]
+    {
+        let _ = (models, text_only, context_tokens, log);
+        Err(crate::Error::Llama(
+            "llama.cpp is not vendored (scripts/build-llama.sh)".into(),
+        ))
+    }
 }

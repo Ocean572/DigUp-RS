@@ -256,11 +256,6 @@ fn check_kinds(body: &Value, errors: &mut Vec<Value>) -> Option<Vec<String>> {
     }
 }
 
-/// `person: int | None = Field(default=None, ge=1)` — the round-six People filter
-/// (2026-11-23, the user's design): the search stays pure, the face store answers
-/// which of the reply's paths carry this person's face. Same lax int rules as
-/// `limit` (ints, numeric strings, lossless floats), the lower bound only; null
-/// means "no filter".
 /// `after` / `before` (round thirteen, 2026-12-01, `docs/implementation/METADATA.md` §4): the
 /// capture-date window. `YYYY-MM-DD` names that day whole, `YYYY-MM` and `YYYY` a month and a year,
 /// a bare digit string an epoch; absent/`null` is the field-less verb. A number is refused like
@@ -308,6 +303,11 @@ fn check_taken_window(
     }
 }
 
+/// `person: int | None = Field(default=None, ge=1)` — the round-six People filter
+/// (2026-11-23, the user's design): the search stays pure, the face store answers
+/// which of the reply's paths carry this person's face. Same lax int rules as
+/// `limit` (ints, numeric strings, lossless floats), the lower bound only; null
+/// means "no filter".
 fn check_person(body: &Value, errors: &mut Vec<Value>) -> Option<i64> {
     let value = match body.get("person") {
         None | Some(Value::Null) => return None,

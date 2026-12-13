@@ -6,10 +6,10 @@
 //!
 //! ```text
 //! LD_LIBRARY_PATH=Vendor/llama/lib cargo run -q -p digup-runtime --features faces \
-//!   --example face_spike -- /tmp/opencode/face-fixtures /tmp/opencode/face-rust
+//!   --example face_spike -- <fixtures-dir> <out-dir>
 //! ```
 //!
-//! Models come from `DIGUP_FACE_MODELS` (default `/tmp/opencode/face-models`):
+//! Models come from `DIGUP_FACE_MODELS` (no default — the packs are user-supplied):
 //! `scrfd_10g_bnkps.onnx` and the embedders listed in `DIGUP_FACE_EMBEDS`
 //! (comma-separated basenames; default `w600k_mbf.onnx`).
 
@@ -20,17 +20,18 @@ use digup_native::rgb::RgbImage;
 use digup_runtime::face::{Embedder, Scrfd};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture_arg = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "/tmp/opencode/face-fixtures".to_string());
-    let out_arg = std::env::args()
-        .nth(2)
-        .unwrap_or_else(|| "/tmp/opencode/face-rust".to_string());
+    let mut args = std::env::args().skip(1);
+    let fixture_arg = args
+        .next()
+        .ok_or("usage: face_spike <fixtures-dir> <out-dir>")?;
+    let out_arg = args
+        .next()
+        .ok_or("usage: face_spike <fixtures-dir> <out-dir>")?;
     let fixtures = Path::new(&fixture_arg);
     let out_dir = Path::new(&out_arg);
     std::fs::create_dir_all(out_dir)?;
     let models = std::env::var("DIGUP_FACE_MODELS")
-        .unwrap_or_else(|_| "/tmp/opencode/face-models".to_string());
+        .map_err(|_| "DIGUP_FACE_MODELS: the faces models dir (scrfd + embedders)")?;
     let embed_names: Vec<String> = std::env::var("DIGUP_FACE_EMBEDS")
         .unwrap_or_else(|_| "w600k_mbf.onnx".to_string())
         .split(',')

@@ -120,6 +120,8 @@ fn main() {
             .and_then(|speed| speed.device.as_deref())
             == Some("cpu")
         {
+            // Degraded build: no backend to configure.
+            #[cfg(not(llama_unavailable))]
             digup_runtime::set_cpu_only(true);
         }
     }
@@ -127,6 +129,8 @@ fn main() {
     // starts sooner than a GPU (an RTX 4050 laptop: a search from scratch 1.8 s on its i7,
     // 3.0 s on the GPU under Vulkan). Indexing keeps the GPU (main.swift:728, non-macOS).
     if command == Some("search-service") {
+        // Degraded build: no backend to configure.
+        #[cfg(not(llama_unavailable))]
         digup_runtime::set_cpu_only(true);
     }
     match command {
@@ -258,7 +262,11 @@ fn main() {
                 .value("--faces-models")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    PathBuf::from(std::env::var("DIGUP_MODELS_DIR").unwrap_or_default())
+                    // The runtime's ONE models env (`digup_runtime::models::MODELS_ENV`);
+                    // the server publishes it on every helper spawn (`EngineConfig::env`),
+                    // so the daemon's default must read the same name the server sets —
+                    // spelled as a literal here because the CLI links no runtime crate.
+                    PathBuf::from(std::env::var("DIGUP_MODELS").unwrap_or_default())
                 });
             let emb = args.value("--emb-model").unwrap_or("").to_string();
             if emb.is_empty() {
@@ -560,10 +568,9 @@ impl Arguments {
         }
         let base = match std::env::var("XDG_DATA_HOME") {
             Ok(value) if !value.is_empty() => PathBuf::from(value),
-            _ => std::env::var("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(".local/share"),
+            _ => digup_core::paths::home()
+                .map(|home| home.join(".local/share"))
+                .unwrap_or_else(|| refuse_no_home()),
         };
         url_path(&base.join("digup").join("index").to_string_lossy())
     }
@@ -585,26 +592,33 @@ fn faces_root(args: &Arguments) -> PathBuf {
     }
     let base = match std::env::var("XDG_DATA_HOME") {
         Ok(value) if !value.is_empty() => PathBuf::from(value),
-        _ => std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(".local/share"),
+        _ => digup_core::paths::home()
+            .map(|home| home.join(".local/share"))
+            .unwrap_or_else(|| refuse_no_home()),
     };
     base.join("digup").join("faces")
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
+    // The core's ONE home (HOME → USERPROFILE → None, the review's §2.1). Without a
+    // home the tilde rides literally — there is nothing honest to expand it to.
+    let Some(home) = digup_core::paths::home() else {
+        return PathBuf::from(path);
+    };
     if path == "~" {
-        return home();
+        return home;
     }
     if let Some(rest) = path.strip_prefix("~/") {
-        return home().join(rest);
+        return home.join(rest);
     }
     PathBuf::from(path)
 }
 
-fn home() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_default()
+/// The default folders need a home: without one (neither HOME nor USERPROFILE
+/// set — the review's §2.1), refuse loudly instead of indexing cwd-relatively.
+fn refuse_no_home() -> ! {
+    eprintln!("error: no home folder — set HOME (or USERPROFILE on Windows)");
+    std::process::exit(1);
 }
 
 /// `speed(_:)` (main.swift:476): the model-free check is Metal's (none here), then what
@@ -675,7 +689,10 @@ fn processor_alone(folder: &Path, tries: i64) -> Result<(modelspeed::Measurement
             "--index",
             &folder.to_string_lossy(),
         ])
-        .env(digup_runtime::DEVICE_ENV, "cpu")
+        // The runtime's ONE device env (`digup_runtime::backend::DEVICE_ENV`), spelled
+        // as a literal because the CLI links no runtime crate (the twin comment law:
+        // server/config.rs:145) — degraded builds pass the child the same name.
+        .env("DIGUP_DEVICE", "cpu")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -759,16 +776,19 @@ fn model_speed(args: &Arguments) -> Result<(), String> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(3);
     let log = folder.join(digup_core::paths::WORKER_LOG);
-    let open_embedder = || -> Result<digup_runtime::LlamaEmbedder, String> {
+    let open_embedder = || -> Result<Box<dyn digup_runtime::worker::Embedder>, String> {
         let models = digup_runtime::LlamaModels::locate().map_err(|e| e.to_string())?;
-        digup_runtime::LlamaEmbedder::new(&models, false, None, Some(&log))
+        // The runtime's one door (worker.rs): the vendored llama.cpp's embedder when
+        // `Vendor/llama` is there, the honest refusal when it isn't — the speed check
+        // says why instead of the binary failing to build on a vendor-less clone.
+        digup_runtime::worker::new_embedder(&models, false, None, Some(&log))
             .map_err(|e| e.to_string())
     };
     if args.flag("--measure-only") {
         let started = Instant::now();
         let model = open_embedder()?;
         let load = started.elapsed().as_secs_f64();
-        let measured = modelspeed::measure(&model, tries, None)?;
+        let measured = modelspeed::measure(model.as_ref(), tries, None)?;
         drop(model);
         let mut fields = serde_json::Map::new();
         fields.insert("event".into(), serde_json::json!("speed"));
@@ -787,8 +807,11 @@ fn model_speed(args: &Arguments) -> Result<(), String> {
         ocr: 1.0,
         ..Default::default()
     });
+    #[cfg(not(llama_unavailable))]
     let compares =
         !digup_runtime::cpu_only() && digup_runtime::has_gpu() && embedder_source().is_some();
+    #[cfg(llama_unavailable)]
+    let compares = false; // degraded build: no embedder, nothing to compare.
     let checks = if speed.kinds.is_none() {
         0
     } else {
@@ -826,7 +849,7 @@ fn model_speed(args: &Arguments) -> Result<(), String> {
     let model = open_embedder()?;
     let mut load = loading.elapsed().as_secs_f64();
     let measured = modelspeed::measure(
-        &model,
+        model.as_ref(),
         tries,
         alone.as_ref().map(|(alone, _)| alone.total()),
     )?;
@@ -977,8 +1000,6 @@ fn index(args: &Arguments) -> Result<(), String> {
     use digup_core::IndexStore;
     use digup_runtime::indexer::{Indexer, MakeEmbedder};
     use digup_runtime::models::LlamaModels;
-    use digup_runtime::worker::Embedder;
-    use digup_runtime::LlamaEmbedder;
     if args.positional.len() < 2 {
         return Err("which folders? e.g. digup index ~/DigUpTestbed".to_string());
     }
@@ -1007,13 +1028,20 @@ fn index(args: &Arguments) -> Result<(), String> {
     // llama.cpp log beside the index — the same file the app's runs append to.
     let make_embedder: MakeEmbedder = Box::new(move || {
         let models = LlamaModels::locate()?;
-        let embedder = LlamaEmbedder::new(&models, false, None, Some(&log))?;
-        Ok(Box::new(embedder) as Box<dyn Embedder>)
+        digup_runtime::worker::new_embedder(&models, false, None, Some(&log))
     });
     let mut indexer =
         Indexer::new(store, args.options(), make_embedder).map_err(|e| e.to_string())?;
     indexer.costs_folder = Some(index_folder.clone());
-    indexer.embedder_source = Some(digup_runtime::model_info().vector_source());
+    #[cfg(not(llama_unavailable))]
+    {
+        indexer.embedder_source = Some(digup_runtime::model_info().vector_source());
+    }
+    #[cfg(llama_unavailable)]
+    {
+        // Degraded build: no encoder pipeline to describe — `digup index` refuses
+        // embeddings with the vendor's own words, so there is no source to pin.
+    }
     // The engine's "read what older indexes couldn't" pass (IndexStore.swift:810). The OCR
     // capability rides in from the producer: on a build with the `ocr` feature and both pinned
     // weights in the models folder, this is where a scan-only index gets its pages read.
@@ -1808,15 +1836,14 @@ fn query_vectors(
     searcher: &digup_core::searcher::Searcher<'_>,
     prompt: fn(&str) -> String,
 ) -> Result<Option<Vec<Vec<f32>>>, String> {
-    use digup_runtime::worker::Embedder;
-    use digup_runtime::{LlamaEmbedder, LlamaModels};
+    use digup_runtime::LlamaModels;
     if searcher.vector_count() == 0 || queries.is_empty() {
         return Ok(None);
     }
     let models = LlamaModels::locate().map_err(|e| e.to_string())?;
     let log = store.directory.join(digup_core::paths::WORKER_QUERY_LOG);
-    let embedder =
-        LlamaEmbedder::new(&models, true, None, Some(&log)).map_err(|e| e.to_string())?;
+    let embedder = digup_runtime::worker::new_embedder(&models, true, None, Some(&log))
+        .map_err(|e| e.to_string())?;
     if let Some(source) = &searcher.vector_source {
         let mine = embedder.info().vector_source();
         if *source != mine {
@@ -2133,7 +2160,6 @@ fn search(args: &Arguments) -> Result<(), String> {
         use digup_core::index_store::{CODE_FILE, MAIN_FILE};
         use digup_core::searcher::{SearchOptions, Searcher};
         use digup_core::IndexStore;
-        use digup_runtime::worker::Embedder;
         use std::path::PathBuf;
         let main_store = IndexStore::open(index, MAIN_FILE).map_err(|e| e.to_string())?;
         // The code index is optional in this shape: an index folder with no code.sqlite
@@ -2160,7 +2186,7 @@ fn search(args: &Arguments) -> Result<(), String> {
                 "worker-query.log"
             ));
             let models = digup_runtime::LlamaModels::locate().map_err(|e| e.to_string())?;
-            let embedder = digup_runtime::LlamaEmbedder::new(&models, true, None, Some(&log))
+            let embedder = digup_runtime::worker::new_embedder(&models, true, None, Some(&log))
                 .map_err(|e| e.to_string())?;
             for searcher in &searchers {
                 if let Some(source) = &searcher.vector_source {
@@ -2469,7 +2495,6 @@ fn find(args: &Arguments) -> Result<(), String> {
     use digup_core::model::FileKind;
     use digup_core::searcher::{SearchHit, SearchOptions, Searcher};
     use digup_core::IndexStore;
-    use digup_runtime::worker::Embedder;
     let Some(reference) = args
         .positional
         .get(1)
@@ -2522,7 +2547,7 @@ fn find(args: &Arguments) -> Result<(), String> {
         "worker-query.log"
     ));
     let models = digup_runtime::LlamaModels::locate().map_err(|e| e.to_string())?;
-    let embedder = digup_runtime::LlamaEmbedder::new(&models, false, Some(2048), Some(&log))
+    let embedder = digup_runtime::worker::new_embedder(&models, false, Some(2048), Some(&log))
         .map_err(|e| e.to_string())?;
     // The same source-match gate as `query_vectors`: two pipelines' vectors
     // must never meet.
@@ -3184,7 +3209,10 @@ fn download_model(args: &Arguments) -> i32 {
     }
     let folder = match args.value("--to") {
         Some(dir) => folder_url(dir),
-        None => ModelFiles::installed(),
+        None => match ModelFiles::installed() {
+            Some(dir) => dir,
+            None => refuse_no_home(),
+        },
     };
     if let Err(e) = std::fs::create_dir_all(&folder) {
         eprintln!("error: {e}");
@@ -3580,7 +3608,7 @@ mod tests {
         // absolutizes a relative argument against the CWD. The audit-base
         // ran `expand_tilde` alone on `--index` — the relayed `index` string
         // carried the caller's `..`, doubled slashes and trailing slash.
-        use super::{expand_tilde, home, url_path, PathBuf};
+        use super::{expand_tilde, url_path, PathBuf};
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(url_path("/data/idx/"), PathBuf::from("/data/idx"));
         assert_eq!(url_path("/data//idx"), PathBuf::from("/data/idx"));
@@ -3593,8 +3621,9 @@ mod tests {
         // removes the pair a/.. then the pair cli/.., so a/../../rel from
         // crates/cli is crates/rel — what URL.standardizedFileURL answers.
         assert_eq!(url_path("a/../../rel"), cwd.parent().unwrap().join("rel"));
-        assert_eq!(url_path("~/x/"), home().join("x")); // the tilde runs FIRST
-        assert_eq!(url_path("~"), home());
+        let home = digup_core::paths::home().expect("the test box has a home");
+        assert_eq!(url_path("~/x/"), home.join("x")); // the tilde runs FIRST
+        assert_eq!(url_path("~"), home);
         // The audit-base shape, recorded inline (the fails-before): the
         // `--index` string passed expand_tilde untouched — verbatim garbage.
         assert_eq!(

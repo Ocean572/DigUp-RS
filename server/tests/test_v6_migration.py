@@ -16,26 +16,15 @@ and the resume marker cleared.
 from __future__ import annotations
 
 import sqlite3
-import time
 
 import pytest
 
 from conftest import _cfg
-from support import LiveApp
+from support import LiveApp, wait_final
 
 
 def _conn(index_dir) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{index_dir / 'index.sqlite'}?mode=ro", uri=True)
-
-
-def _wait_job(client, job_id: str, timeout: float = 600.0) -> dict:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        job = client.get(f"/api/v1/jobs/{job_id}").json()["job"]
-        if job["state"] in ("done", "interrupted", "busy"):
-            return job
-        time.sleep(0.5)
-    pytest.fail(f"job {job_id} never reached a final state within {timeout:g} s")
 
 
 def test_the_first_write_verb_lands_the_shared_v6_store_on_v7(index, corpus):
@@ -48,7 +37,7 @@ def test_the_first_write_verb_lands_the_shared_v6_store_on_v7(index, corpus):
     try:
         started = app.client.post("/api/v1/index", json={})
         assert started.status_code == 202, started.text
-        job = _wait_job(app.client, started.json()["job"]["id"])
+        job = wait_final(app.client, started.json()["job"]["id"], timeout=600.0)
         assert job["state"] == "done", job
     finally:
         app.stop()

@@ -7,7 +7,6 @@ members = [
     "crates/services",
     "crates/cli",
     "crates/server",
-    "crates/platform",
 ]
 # The Tauri desktop shell is its own cargo graph (its manifest is not a workspace
 # member — `cargo metadata` refuses a nested package that believes it lives in this
@@ -33,7 +32,6 @@ digup-core = { path = "crates/core" }
 digup-native = { path = "crates/native" }
 digup-runtime = { path = "crates/runtime" }
 digup-services = { path = "crates/services" }
-digup-platform = { path = "crates/platform" }
 
 # `bundled` compiles the SQLite amalgamation with FTS5 + JSON1 enabled — the same feature set
 # `scripts/fetch-vendor.sh` builds into Vendor/sqlite (SQLITE_ENABLE_FTS5). A port that lacks
@@ -115,7 +113,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # runtime the axum handlers run on; the JSON-lines helper client blocks on pipes, so its calls
 # run through `spawn_blocking` — the helper processes are the engine's, unchanged.
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "io-util"] }
 # Stage 4b (media/file serving): Starlette's FileResponse etag is an MD5 over
 # "mtime-size" (measured), its last-modified is an RFC 1123 GMT date, and
 # ranged bodies stream — the etag/date/stream helpers are these three crates.

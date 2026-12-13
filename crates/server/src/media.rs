@@ -16,7 +16,6 @@
 //!   range reads a whole 20 GB clip into RAM.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -25,6 +24,7 @@ use std::pin::Pin;
 
 use futures_util::stream::{self, Stream};
 use regex::Regex;
+use tokio::io::AsyncReadExt;
 
 /// `HitCache(capacity=1024)`: media_id -> the hit's serving fields.
 pub struct HitCache {
@@ -159,10 +159,8 @@ impl HitCache {
 /// The audit-base's fallback (timestamp^pid into 6 bytes) minted ids the
 /// reference cannot produce; it is gone (F-11, with the mint-key fallback).
 pub fn random_hex12() -> Result<String, String> {
-    use std::io::Read;
     let mut bytes = [0u8; 6];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
+    crate::security::system_random(&mut bytes)
         .map_err(|error| format!("no system randomness to name an id: {error}"))?;
     let mut out = String::with_capacity(12);
     for byte in bytes {
@@ -273,7 +271,10 @@ pub fn parse_range(header: Option<&str>, size: i64) -> Span {
         Ok(end) if !end_s.is_empty() => end,
         _ => size - 1,
     };
-    let end = end.min(size - 1).min(start + MAX_RANGE_SPAN - 1); // open + huge ranges capped
+    // `saturating`: a network-supplied `start` near i64::MAX used to overflow
+    // the cap arithmetic (debug panic, release wrap) — the wire answer stays
+    // Unsatisfiable for absurd starts either way (start >= size refuses above).
+    let end = end.min(size - 1).min(start.saturating_add(MAX_RANGE_SPAN - 1)); // open + huge ranges capped
     if start >= size || start > end {
         return Span::Unsatisfiable;
     }
@@ -298,9 +299,10 @@ pub fn parse_range(header: Option<&str>, size: i64) -> Span {
 /// stream carrying the error: hyper ends the response mid-body, uvicorn's generator
 /// exception ends it mid-body, and the headers/content-range rode identically.
 ///
-/// Reads run synchronously in the poll (1 MiB from a positioned file, the same call
-/// Python's generator makes in its threadpool per piece); the 200 answer's whole-file
-/// stream rides `tokio::fs` (`ReaderStream`) as before.
+/// Reads ride `tokio::io::AsyncRead` (the review's §2.2: a positioned 1 MiB read
+/// off the poll, the same call Python's generator makes in its threadpool per
+/// piece); the 200 answer's whole-file stream rides `tokio::fs` (`ReaderStream`)
+/// as before.
 pub const SPAN_CHUNK: u64 = 1 << 20;
 
 pub fn span_stream<R>(
@@ -308,7 +310,7 @@ pub fn span_stream<R>(
     total: u64,
 ) -> Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
 where
-    R: Read + Send + 'static,
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     Box::pin(stream::unfold(
         (reader, total),
@@ -317,7 +319,7 @@ where
                 return None;
             }
             let mut buf = vec![0u8; remaining.min(SPAN_CHUNK) as usize];
-            match reader.read(&mut buf) {
+            match reader.read(&mut buf).await {
                 Ok(0) => None, // the real EOF: the generator's break
                 Ok(n) => {
                     remaining -= n as u64;
@@ -353,6 +355,11 @@ pub fn quote_filename(name: &str) -> String {
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+    // The stream rides `AsyncRead` (the review's §2.2), so the test doubles are
+    // async reads too — in-memory, `poll_read` answers Ready at once; the piece
+    // sizes they pin are the wire contract, unchanged.
+    use std::task::Poll;
+    use tokio::io::ReadBuf;
 
     /// A reader that hands `per` bytes per `read` — the shape of a short-reading mount
     /// taken to its limit (davfs2 / FUSE answer 64 KiB at a time on an 8 MiB request;
@@ -363,15 +370,19 @@ mod tests {
         per: usize,
     }
 
-    impl Read for Short {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.per.min(buf.len()).min(self.data.len() - self.at);
+    impl tokio::io::AsyncRead for Short {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let n = self.per.min(buf.remaining()).min(self.data.len() - self.at);
             if n == 0 {
-                return Ok(0); // the real EOF
+                return Poll::Ready(Ok(())); // the real EOF
             }
-            buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+            buf.put_slice(&self.data[self.at..self.at + n]);
             self.at += n;
-            Ok(n)
+            Poll::Ready(Ok(()))
         }
     }
 
@@ -383,13 +394,17 @@ mod tests {
         reads: usize,
     }
 
-    impl Read for Flaky {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    impl tokio::io::AsyncRead for Flaky {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
             if self.reads >= self.fail_after {
-                return Err(std::io::Error::other("the disk faulted"));
+                return Poll::Ready(Err(std::io::Error::other("the disk faulted")));
             }
             self.reads += 1;
-            self.inner.read(buf)
+            Pin::new(&mut self.inner).poll_read(cx, buf)
         }
     }
 
@@ -552,7 +567,7 @@ mod tests {
         // uuid4().hex[:12] (api.py:281): twelve hex chars, from the OS's
         // random source only (F-11: the timestamp^pid fallback is gone —
         // `uuid4` has none, its failure is the request's 500).
-        let id = random_hex12().expect("/dev/urandom is the kernel's ABI here");
+        let id = random_hex12().expect("the OS's randomness source answers here");
         assert_eq!(id.len(), 12, "{id}");
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
         assert_ne!(id, random_hex12().expect("urandom"));

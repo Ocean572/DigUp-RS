@@ -141,13 +141,16 @@ impl Options {
         }
         if cfg!(windows) {
             return std::env::var_os("LOCALAPPDATA")
+                .filter(|value| !value.is_empty())
                 .map(|local| PathBuf::from(local).join("DigUp").join("index"));
         }
         let data = std::env::var_os("XDG_DATA_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local/share"))
             });
         data.map(|data| data.join("digup").join("index"))
     }

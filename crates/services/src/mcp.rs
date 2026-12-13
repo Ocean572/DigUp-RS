@@ -422,15 +422,9 @@ pub fn step(req: &Value, surface: Surface, allow_admin: bool, server_version: &s
     };
     match req.get("method").and_then(Value::as_str) {
         Some("initialize") => {
-            let asked = req
-                .pointer("/params/protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or(PROTOCOL_VERSION);
-            let version = if asked == PROTOCOL_VERSION {
-                asked
-            } else {
-                PROTOCOL_VERSION
-            };
+            // The negotiation always answers the server's own version — the
+            // asked value (or its absence) changes nothing in the reply.
+            let version = PROTOCOL_VERSION;
             Step::Reply(result(
                 id,
                 serde_json::json!({

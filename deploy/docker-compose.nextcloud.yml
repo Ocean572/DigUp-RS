@@ -142,6 +142,8 @@ services:
       - ${DAV_HOST_DIR:-${DIGUP_MEDIA_BIND:-${DIGUP_NEXTCLOUD_DATA}}}:/mnt/dav:shared
 
   nextcloud:
+    # Floating tag by default (DIGUP_NEXTCLOUD_TAG): production boxes should pin it —
+    # set the var to the tested tag or a digest before a real deploy.
     image: nextcloud:${DIGUP_NEXTCLOUD_TAG:-28-apache}
     restart: unless-stopped
     # The external-storage bind (the /extstorage volume below) is readable by the web

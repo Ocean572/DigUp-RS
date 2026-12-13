@@ -1324,7 +1324,7 @@ fn the_scaled_copy_and_its_encodings_are_the_engines() {
         // stb's encoder is bit-exact there (its lossy encode is integer FDCT + quantization,
         // the same C on every platform); on macOS the same C compiles under Apple clang, whose
         // arm64 float rounding moves the encoder's coefficients, and the macOS engine's own
-        // previews are written by ImageIO — the Apple stack `crates/platform` carries. So the
+        // previews are written by ImageIO — the Apple stack. So the
         // lossy-encode byte pin is deferred with that port, the way the native media pins are.
         // Deferred means THAT byte hash only: the scaled pixels and the PNG above stay
         // digit-for-digit on macOS (measured here 2026-11-15: both identical to the Linux pins),

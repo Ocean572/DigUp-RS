@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use digup_core::code;
+use digup_core::code_lookup;
 use digup_core::extract::ExtractError;
 use digup_core::options::IndexOptions;
 use unicode_segmentation::UnicodeSegmentation;
@@ -381,8 +382,10 @@ fn the_summary_is_the_first_line_that_defines_something() {
     // A file of nothing but excluded lines reads as its first line.
     assert_eq!(code::summary("}\n)\n@decorated\n"), "}");
     assert_eq!(graphemes(&code::summary(&"y".repeat(200))), 161); // 160 characters + the ellipsis
-    assert!(code::defines_something("def") && code::defines_something("#define"));
-    assert!(!code::defines_something("let") && !code::defines_something("val"));
+                                                                  // The definition words live in ONE home now (`code_lookup`, the engine's mirror); the
+                                                                  // summary picks through it.
+    assert!(code_lookup::defines_something("def") && code_lookup::defines_something("#define"));
+    assert!(!code_lookup::defines_something("let") && !code_lookup::defines_something("val"));
 }
 
 #[test]

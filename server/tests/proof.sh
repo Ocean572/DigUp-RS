@@ -9,8 +9,8 @@
 #   docker run --rm --platform linux/arm64 \
 #     -v "$PWD:/src:ro" \
 #     -v "$PWD/server/tests/corpus/media:/corpus:ro" \
-#     -v "$HOME/Projects/digup-data/models:/models:ro" \
-#     -v "$HOME/Projects/digup-data/index:/index" \
+#     -v "${DIGUP_DATA:-$HOME/digup-data}/models:/models:ro" \
+#     -v "${DIGUP_DATA:-$HOME/digup-data}/index:/index" \
 #     -e DIGUP_MODELS=/models \
 #     digup-engine:local bash /src/server/tests/proof.sh
 #

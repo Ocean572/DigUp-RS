@@ -76,6 +76,13 @@ fn resize_taps(inv_scale: f64, size: usize, n: usize) -> (Vec<usize>, Vec<i64>, 
 /// (`w*h*3` bytes); returns the `dst_w*dst_h*3` buffer. See the module header for
 /// the OpenCV path this transcribes.
 pub fn resize_linear(src: &[u8], w: usize, h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+    // The readers' refusal shape: a 0×0 source (or one that does not carry `w*h*3`
+    // bytes) has no pixels to resize — answer empty. Pub-API misuse only (every
+    // decoder rejects zero dimensions, so no file reaches this), but debug builds
+    // panicked on `chunks(0)` / `w - 1` and release would read garbage.
+    if w == 0 || h == 0 || src.len() < w * h * 3 {
+        return Vec::new();
+    }
     if dst_w == w && dst_h == h {
         return src.to_vec();
     }

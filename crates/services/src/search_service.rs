@@ -27,8 +27,8 @@ use digup_core::model::{FileKind, NameQuery};
 use digup_core::searcher::{SearchHit, SearchOptions, Searcher};
 use digup_core::{folder_selection, IndexStore, CODE_FILE};
 use digup_runtime::prompts::{code_query, query};
-use digup_runtime::worker::Embedder;
-use digup_runtime::{LlamaEmbedder, LlamaModels};
+use digup_runtime::worker::{new_embedder, Embedder};
+use digup_runtime::LlamaModels;
 
 use crate::emit::emit;
 
@@ -55,11 +55,20 @@ pub struct SearchConfig {
 /// standardized (`standardizedFileURL` — `.` and `..` removed lexically, the
 /// trailing slash dropped) — `paths::standardize`, the core's implementation.
 pub fn folder_url(path: &str) -> String {
+    // The engine's ONE path form: slashes on Windows (identity on unix) — this value
+    // feeds bytewise comparisons with crawl paths. No home (neither HOME nor
+    // USERPROFILE set): the tilde rides literally — there is nothing honest to
+    // expand it to (the review's §2.1: the old `""` fallback is gone).
     let expanded = if path == "~" {
-        home()
+        match digup_core::paths::home() {
+            Some(home) => digup_core::paths::to_slashes(&home.to_string_lossy()),
+            None => path.to_string(),
+        }
     } else if let Some(rest) = path.strip_prefix("~/") {
-        let joined = Path::new(&home()).join(rest);
-        joined.to_string_lossy().into_owned()
+        match digup_core::paths::home() {
+            Some(home) => Path::new(&home).join(rest).to_string_lossy().into_owned(),
+            None => path.to_string(),
+        }
     } else {
         path.to_string()
     };
@@ -77,12 +86,6 @@ pub fn folder_url(path: &str) -> String {
     digup_core::paths::standardize(&absolute)
 }
 
-fn home() -> String {
-    // The engine's ONE path form: slashes on Windows (identity on unix) — this value
-    // feeds bytewise comparisons with crawl paths.
-    digup_core::paths::to_slashes(&std::env::var("HOME").unwrap_or_default())
-}
-
 /// The daemon's whole state, behind one lock — the class's `@unchecked
 /// Sendable` guarded by its `NSLock`. Every access goes through `lock()`,
 /// main loop and idle-watch alike; the `unsafe` says what Swift's attribute
@@ -97,11 +100,13 @@ struct State {
     searcher: Searcher<'static>,
     code_store: Option<&'static IndexStore>,
     code_searcher: Option<Searcher<'static>>,
-    roots: Vec<String>,
-    skipped: Vec<String>,
-    types: HashSet<String>,
-    code_roots: Vec<String>,
-    code_skipped: Vec<String>,
+    /// Arc-shared: every search request clones the HANDLES, not the vectors
+    /// (round-twelve review §2.5); the `folders` verb swaps in a fresh Arc.
+    roots: Arc<Vec<String>>,
+    skipped: Arc<Vec<String>>,
+    types: Arc<HashSet<String>>,
+    code_roots: Arc<Vec<String>>,
+    code_skipped: Arc<Vec<String>>,
     encoder: Option<Box<dyn Embedder>>,
     encoder_state: String,
     /// `find like this` (#162/#121, 2026-11-25): the FULL-shape media encoder
@@ -177,11 +182,11 @@ fn running_encoder(state: &mut State) -> bool {
     state.encoder_state = "starting".to_string();
     let started = Instant::now();
     let made = LlamaModels::locate()
-        .and_then(|models| LlamaEmbedder::new(&models, true, None, Some(&state.log)));
+        .and_then(|models| new_embedder(&models, true, None, Some(&state.log)));
     match made {
         Ok(worker) => {
             let source = worker.info().vector_source();
-            state.encoder = Some(Box::new(worker));
+            state.encoder = Some(worker);
             state.encoder_state = "ready".to_string();
             let seconds = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
             write_out(serde_json::json!({
@@ -216,11 +221,11 @@ fn running_media_encoder(state: &mut State) -> bool {
     state.media_encoder_state = "starting".to_string();
     let started = Instant::now();
     let made = LlamaModels::locate()
-        .and_then(|models| LlamaEmbedder::new(&models, false, Some(2048), Some(&state.log)));
+        .and_then(|models| new_embedder(&models, false, Some(2048), Some(&state.log)));
     match made {
         Ok(worker) => {
             let source = worker.info().vector_source();
-            state.media_encoder = Some(Box::new(worker));
+            state.media_encoder = Some(worker);
             state.media_encoder_state = "ready".to_string();
             let seconds = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
             write_out(serde_json::json!({
@@ -846,7 +851,14 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                         .filter_map(FileKind::parse)
                         .collect()
                 });
-            let limit = request.get("limit").and_then(Value::as_i64).unwrap_or(40) as usize;
+            // The sibling `scan` law (face_service): a non-positive limit is a
+            // refusal-shaped value, not a count — it falls to the default, so
+            // no cast can wrap to a huge usize.
+            let limit = request
+                .get("limit")
+                .and_then(Value::as_i64)
+                .filter(|n| *n > 0)
+                .unwrap_or(40) as usize;
             let want_meaning = request
                 .get("meaning")
                 .and_then(Value::as_bool)
@@ -1061,7 +1073,14 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                         .filter_map(FileKind::parse)
                         .collect()
                 });
-            let limit = request.get("limit").and_then(Value::as_i64).unwrap_or(40) as usize;
+            // The sibling `scan` law (face_service): a non-positive limit is a
+            // refusal-shaped value, not a count — it falls to the default, so
+            // no cast can wrap to a huge usize.
+            let limit = request
+                .get("limit")
+                .and_then(Value::as_i64)
+                .filter(|n| *n > 0)
+                .unwrap_or(40) as usize;
             let under: Vec<String> = request
                 .get("under")
                 .and_then(Value::as_array)
@@ -1318,7 +1337,7 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                 .get("code")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let roots: Vec<String> = if code {
+            let roots: Arc<Vec<String>> = if code {
                 state.code_roots.clone()
             } else {
                 state.roots.clone()
@@ -1334,18 +1353,22 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
         }
         "folders" => {
             if let Some(value) = request.get("roots").and_then(Value::as_array) {
-                state.roots = value
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(folder_url)
-                    .collect();
+                state.roots = Arc::new(
+                    value
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(folder_url)
+                        .collect(),
+                );
             }
             if let Some(value) = request.get("skipped").and_then(Value::as_array) {
-                state.skipped = value
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(folder_url)
-                    .collect();
+                state.skipped = Arc::new(
+                    value
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(folder_url)
+                        .collect(),
+                );
             }
             if let Some(value) = request.get("types").and_then(Value::as_array) {
                 let joined = value
@@ -1353,21 +1376,25 @@ fn handle(state: &mut State, op: &str, request: &Map<String, Value>) -> Result<V
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join(",");
-                state.types = digup_core::options::IndexOptions::extensions(&joined);
+                state.types = Arc::new(digup_core::options::IndexOptions::extensions(&joined));
             }
             if let Some(value) = request.get("code_roots").and_then(Value::as_array) {
-                state.code_roots = value
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(folder_url)
-                    .collect();
+                state.code_roots = Arc::new(
+                    value
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(folder_url)
+                        .collect(),
+                );
             }
             if let Some(value) = request.get("code_skipped").and_then(Value::as_array) {
-                state.code_skipped = value
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(folder_url)
-                    .collect();
+                state.code_skipped = Arc::new(
+                    value
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(folder_url)
+                        .collect(),
+                );
             }
             if state.code_roots.is_empty() {
                 state.code_searcher = None;
@@ -1493,11 +1520,11 @@ fn run(config: SearchConfig) -> Result<i32, String> {
         searcher,
         code_store: None,
         code_searcher: None,
-        roots: config.roots.clone(),
-        skipped: config.skipped.clone(),
-        types: config.types.clone(),
-        code_roots: config.code_roots.clone(),
-        code_skipped: config.code_skipped.clone(),
+        roots: Arc::new(config.roots.clone()),
+        skipped: Arc::new(config.skipped.clone()),
+        types: Arc::new(config.types.clone()),
+        code_roots: Arc::new(config.code_roots.clone()),
+        code_skipped: Arc::new(config.code_skipped.clone()),
         encoder: None,
         encoder_state: "stopped".to_string(),
         media_encoder: None,
@@ -1517,8 +1544,8 @@ fn run(config: SearchConfig) -> Result<i32, String> {
     // The order is a fact, not a style: the wipe rides AFTER the store
     // open, so a start that fails to open the index leaves the operator's
     // preview cache UNTOUCHED. Measured 2026-11-15 on a folder holding a
-    // non-database `index.sqlite` + `previews/marker.jpg` (this box,
-    // ai-ubuntu-computer): Swift exits 1 with the marker intact; the
+    // non-database `index.sqlite` + `previews/marker.jpg` (the measured box):
+    // Swift exits 1 with the marker intact; the
     // audit-base had already deleted the whole previews tree — a daemon
     // start against a broken (or mid-migration) index destroyed rendered
     // previews that survive the reference's identical failure.
@@ -1648,6 +1675,7 @@ mod tests {
     use super::{run, IndexStore, SearchConfig};
     use std::collections::HashSet;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     /// The F-13c probe folder: a `index.sqlite` that cannot open (not a
     /// database) and a `previews` tree holding one rendered file — the
@@ -1777,11 +1805,11 @@ mod tests {
             searcher: Searcher::new(store, false).expect("the searcher opens"),
             code_store: None,
             code_searcher: None,
-            roots: vec![media.to_string_lossy().into_owned()],
-            skipped: vec![],
-            types: HashSet::new(),
-            code_roots: vec![],
-            code_skipped: vec![],
+            roots: Arc::new(vec![media.to_string_lossy().into_owned()]),
+            skipped: Arc::new(vec![]),
+            types: Arc::new(HashSet::new()),
+            code_roots: Arc::new(vec![]),
+            code_skipped: Arc::new(vec![]),
             encoder: None,
             encoder_state: "stopped".to_string(),
             media_encoder: None,
@@ -1930,8 +1958,8 @@ mod tests {
         let media = tmp.path().join("media");
         std::fs::create_dir_all(&index).expect("the index folder");
         std::fs::create_dir_all(&media).expect("the media folder");
-        let laura = ["laura1.jpg", "laura2.jpg"];
-        let paths: Vec<String> = laura
+        let subjects = ["subject1.jpg", "subject2.jpg"];
+        let paths: Vec<String> = subjects
             .iter()
             .chain(std::iter::once(&"crowd.jpg"))
             .map(|name| media.join(name).to_string_lossy().into_owned())
@@ -1971,12 +1999,13 @@ mod tests {
                 .expect("the words ride the FTS row");
         }
 
-        // The face store: Laura's two photos carry one identity each (identical
-        // face vectors), clustered into person 1 by the store's own pass.
+        // The face store: the subject's two photos carry one identity each
+        // (identical face vectors), clustered into person 1 by the store's
+        // own pass.
         let faces_root = tmp.path().join("faces");
         let home = crate::face_service::faces_store_dir(&index, &faces_root);
         let face_store = FaceStore::open(&home).expect("the store opens");
-        for name in laura {
+        for name in subjects {
             let path = media.join(name).to_string_lossy().into_owned();
             face_store
                 .record_scan(
@@ -2003,7 +2032,7 @@ mod tests {
                     }],
                     1.0,
                 )
-                .expect("the scan records Laura's face");
+                .expect("the scan records the subject's face");
         }
         face_store
             .run_clustering(0.3, 0.1, 2, usize::MAX)
@@ -2027,11 +2056,11 @@ mod tests {
             searcher: Searcher::new(store, false).expect("the searcher opens"),
             code_store: None,
             code_searcher: None,
-            roots: vec![media.to_string_lossy().into_owned()],
-            skipped: vec![],
-            types: HashSet::new(),
-            code_roots: vec![],
-            code_skipped: vec![],
+            roots: Arc::new(vec![media.to_string_lossy().into_owned()]),
+            skipped: Arc::new(vec![]),
+            types: Arc::new(HashSet::new()),
+            code_roots: Arc::new(vec![]),
+            code_skipped: Arc::new(vec![]),
             encoder: None,
             encoder_state: "stopped".to_string(),
             // The find-like media seam rides the same law as the text one: the pool test
@@ -2067,7 +2096,7 @@ mod tests {
         let plain = handle(&mut state, "search", &request(vec![])).expect("the plain answer");
         assert_eq!(paths_of(&plain).len(), 3, "the whole field answers");
 
-        // `person: 1` — the pool: Laura's photos only.
+        // `person: 1` — the pool: the subject's photos only.
         let pooled = handle(&mut state, "search", &request(vec![("person", json!(1))]))
             .expect("the pooled answer");
         let mut hits = paths_of(&pooled);
@@ -2075,8 +2104,8 @@ mod tests {
         assert_eq!(
             hits,
             vec![
-                media.join("laura1.jpg").to_string_lossy().into_owned(),
-                media.join("laura2.jpg").to_string_lossy().into_owned(),
+                media.join("subject1.jpg").to_string_lossy().into_owned(),
+                media.join("subject2.jpg").to_string_lossy().into_owned(),
             ],
             "the pool is the face store's rows — the crowd never enters it"
         );
@@ -2157,11 +2186,11 @@ mod tests {
             searcher: Searcher::new(store, false).expect("the searcher opens"),
             code_store: None,
             code_searcher: None,
-            roots: vec![media.to_string_lossy().into_owned()],
-            skipped: vec![],
-            types: HashSet::new(),
-            code_roots: vec![],
-            code_skipped: vec![],
+            roots: Arc::new(vec![media.to_string_lossy().into_owned()]),
+            skipped: Arc::new(vec![]),
+            types: Arc::new(HashSet::new()),
+            code_roots: Arc::new(vec![]),
+            code_skipped: Arc::new(vec![]),
             encoder: None,
             encoder_state: "stopped".to_string(),
             media_encoder: None,
@@ -2239,7 +2268,7 @@ mod tests {
         );
 
         // --- Code index: a code root makes reload open code.sqlite cold, then warm. ---
-        state.code_roots = vec![media.to_string_lossy().into_owned()];
+        state.code_roots = Arc::new(vec![media.to_string_lossy().into_owned()]);
         let reply = handle(&mut state, "reload", &Map::new()).expect("the code-open reload");
         assert_eq!(
             reply["code_vectors"],

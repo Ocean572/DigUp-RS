@@ -55,7 +55,10 @@ jobs:
         run: |
           # The pinned Rust toolchain, the payload chain's recipe (rust-release.yml): the distro cargo lags,
           # and bindgen needs libclang (installed with the build tools above).
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.99.1
+          # Download-then-exec with the https guard — the sibling sites' shape, no curl-pipe-shell.
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y -q --profile minimal --default-toolchain 1.99.1
+          rm -f rustup.sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           # Node runs Tauri's CLI (Ubuntu 22.04's own Node is too old for it).
           node=node-v24.20.0-linux-x64
@@ -94,6 +97,10 @@ jobs:
         with:
           path: Vendor/ffmpeg
           key: ffmpeg-linux-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/llama
+          key: llama-linux-${{ hashFiles('scripts/build-llama.sh') }}
       - name: Build
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1   # Tauri's AppImage tools are AppImages, and a container has no FUSE
@@ -271,6 +278,10 @@ jobs:
         with:
           path: Vendor/ffmpeg
           key: ffmpeg-windows-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/llama
+          key: llama-windows-${{ hashFiles('scripts/build-llama.sh') }}
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         with:
@@ -489,11 +500,15 @@ jobs:
           git diff --staged --quiet && { echo "no feed changes"; exit 0; }
           git -c user.name=github-actions\[bot\] -c user.email=41898282+github-actions\[bot\]@users.noreply.github.com \
             commit -m "update feeds: $TAG"
+          # The token rides a credential helper from the env — never the push/pull URLs:
+          # a URL-embedded token shows in ps and persists in .git/config (review 2026-12
+          # §3.7). The helper string holds no secret; $GH_TOKEN expands when git runs it.
+          git config --local credential.helper '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
           tries=0
-          until git push "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" HEAD:main; do
+          until git push origin HEAD:main; do
             tries=$((tries+1))
             [ "$tries" -ge 4 ] && exit 1
             echo "push: main moved under us, rebasing (attempt $tries)"
-            git -c rebase.autoStash=true pull --rebase "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" main
+            git -c rebase.autoStash=true pull --rebase origin main
             sleep 15
           done

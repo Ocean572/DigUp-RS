@@ -25,6 +25,7 @@ import tempfile
 import time
 
 import httpx
+import pytest
 
 from engine import EngineConfig
 
@@ -79,19 +80,31 @@ class _LiveClient(httpx.Client):
             return super().send(request, **kwargs)
         except (httpx.RemoteProtocolError, httpx.ConnectError) as exc:
             tail = self._tail_fn() if self._tail_fn is not None else "(no log)"
-            state = self._state_fn() if self._state_fn is not None else "(no process state)"
-            raise type(exc)(f"{exc}\nserver log tail:\n{tail}\nserver process: {state}") from exc
+            state = (
+                self._state_fn() if self._state_fn is not None else "(no process state)"
+            )
+            raise type(exc)(
+                f"{exc}\nserver log tail:\n{tail}\nserver process: {state}"
+            ) from exc
 
 
 class LiveApp:
-    def __init__(self, cfg: EngineConfig, *, config_dir: str | None = None,
-                 env_extra: dict[str, str | None] | None = None,
-                 ready_timeout: float = 120.0,
-                 log_target: str | None = None):
+    def __init__(
+        self,
+        cfg: EngineConfig,
+        *,
+        config_dir: str | None = None,
+        env_extra: dict[str, str | None] | None = None,
+        ready_timeout: float = 120.0,
+        log_target: str | None = None,
+    ):
         self.cfg = cfg
         self.own_config = config_dir is None
-        self.config_dir = config_dir if not self.own_config else tempfile.mkdtemp(
-            prefix="digup-suite-config-")
+        self.config_dir = (
+            config_dir
+            if not self.own_config
+            else tempfile.mkdtemp(prefix="digup-suite-config-")
+        )
         # The server writes its job log / server.log here: create the folder, the way
         # the compose deployment creates `<config>` before the first boot (the tests
         # hand in tmp dirs that do not exist yet — measured: opening server.log in a
@@ -110,14 +123,16 @@ class LiveApp:
 
     # ── the env the container ships ────────────────────────────────────────────
     def _env(self) -> dict[str, str]:
-        env = dict(self.cfg.env())                     # inherits os.environ, DIGUP_MODELS
-        env.update({
-            "DIGUP_SERVER_HOST": "127.0.0.1",
-            "DIGUP_SERVER_PORT": str(self.port),
-            "DIGUP_SERVER_INDEX": str(self.cfg.index),
-            "DIGUP_SERVER_ROOTS": ":".join(self.cfg.roots),
-            "DIGUP_SERVER_CONFIG": str(self.config_dir),
-        })
+        env = dict(self.cfg.env())  # inherits os.environ, DIGUP_MODELS
+        env.update(
+            {
+                "DIGUP_SERVER_HOST": "127.0.0.1",
+                "DIGUP_SERVER_PORT": str(self.port),
+                "DIGUP_SERVER_INDEX": str(self.cfg.index),
+                "DIGUP_SERVER_ROOTS": ":".join(self.cfg.roots),
+                "DIGUP_SERVER_CONFIG": str(self.config_dir),
+            }
+        )
         for name, value in self.env_extra.items():
             if value is None:
                 env.pop(name, None)
@@ -128,8 +143,9 @@ class LiveApp:
     def start(self) -> "LiveApp":
         binary = os.environ.get(SERVER_BIN_ENV, "digup-server")
         log = open(self.log_target, "ab")
-        self.proc = subprocess.Popen([binary], env=self._env(),
-                                     stdout=log, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen(
+            [binary], env=self._env(), stdout=log, stderr=subprocess.STDOUT
+        )
         self.log = log
         # `NO_KEEP_ALIVE_REUSE` is the CI-race fix, measured on the release chain. hyper closes an
         # idle HTTP/1 keep-alive connection on a hardcoded 5 s interval, and httpx's pool keeps a
@@ -145,14 +161,19 @@ class LiveApp:
         # kernel OOM/segfault line). With reuse disabled a request can only be written on a
         # connection it opened, so the window does not exist: the loopback connect is a fraction of
         # a millisecond and every HTTP answer the suite reads is untouched.
-        self.client = _LiveClient(base_url=f"http://127.0.0.1:{self.port}", timeout=10.0,
-                                  limits=httpx.Limits(max_keepalive_connections=NO_KEEP_ALIVE_REUSE),
-                                  tail_fn=self.tail, state_fn=self.state)
+        self.client = _LiveClient(
+            base_url=f"http://127.0.0.1:{self.port}",
+            timeout=10.0,
+            limits=httpx.Limits(max_keepalive_connections=NO_KEEP_ALIVE_REUSE),
+            tail_fn=self.tail,
+            state_fn=self.state,
+        )
         deadline = time.monotonic() + self.ready_timeout
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 raise DeadServerError(
-                    f"{binary} exited rc={self.proc.returncode} during boot:\n{self.tail()}")
+                    f"{binary} exited rc={self.proc.returncode} during boot:\n{self.tail()}"
+                )
             try:
                 # ANY HTTP answer means the server is up and speaking: 200 healthy,
                 # 503 engine warming (the honest "not right now"), 400/401/403 the
@@ -162,7 +183,7 @@ class LiveApp:
                 self.client.get("/api/v1/health")
                 return self
             except httpx.HTTPError:
-                pass                                         # connection refused: not yet
+                pass  # connection refused: not yet
             time.sleep(0.2)
         raise DeadServerError(f"{binary} never answered /health:\n{self.tail()}")
 
@@ -207,8 +228,10 @@ class LiveApp:
             except OSError:
                 pass
             return f"ALIVE pid={self.proc.pid} poll=None{rss}"
-        return (f"DEAD pid={self.proc.pid} "
-                f"{signal.Signals(-rc).name if rc < 0 else f'exit {rc}'}")
+        return (
+            f"DEAD pid={self.proc.pid} "
+            f"{signal.Signals(-rc).name if rc < 0 else f'exit {rc}'}"
+        )
 
     def tail(self, chars: int = 1200) -> str:
         # Only a regular file is readable as a log: `/dev/full` answers an endless run of
@@ -225,6 +248,7 @@ class LiveApp:
 
     def token_file(self) -> dict:
         import json
+
         with open(os.path.join(self.config_dir, "tokens.json"), encoding="utf-8") as fh:
             return json.load(fh)
 
@@ -242,3 +266,25 @@ class LiveApp:
 def live_server(cfg: EngineConfig, **kw):
     """`with live_server(cfg) as client:` — the fixture shape of the plain modules."""
     return LiveApp(cfg, **kw)
+
+
+def audit_lines(app: LiveApp) -> list[str]:
+    return [line for line in app.tail(200_000).splitlines() if "principal=" in line]
+
+
+def wait_final(client, job_id, *, headers=None, params=None, timeout=900.0) -> dict:
+    """Poll the job record to its final state; return the job as the server last answered it.
+
+    `params` MUST carry the `target` the job was queued on: job ids live in the TARGET's
+    runner, and a `GET /jobs/{id}` with no `target` answers the caller's own — an admin
+    watching an application's crawl must name it. The final-state set ("done",
+    "interrupted", "busy") is the protocol's own fact — this is its one home."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get(
+            f"/api/v1/jobs/{job_id}", params=params, headers=headers
+        ).json()["job"]
+        if job["state"] in ("done", "interrupted", "busy"):
+            return job
+        time.sleep(0.5)
+    pytest.fail(f"job {job_id} never reached a final state within {timeout:g} s")

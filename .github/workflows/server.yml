@@ -117,7 +117,6 @@ jobs:
       # The engine chain (vendor libraries + ffmpeg + llama.cpp) builds IN THE BUILDER'S OWN
       # BASE IMAGE, not on the runner host. Measured 2026-11-04 (first fork CI run):
       # host-built Vendor on the ubuntu-24.04 runner (glibc 2.39) seeded into the ubuntu:22.04
-      # host-built Vendor on the ubuntu-24.04 runner (glibc 2.39) seeded into the ubuntu:22.04
       # rust-engine-builder (glibc 2.35) lands on its own stamps, skips the rebuild — and the
       # suite's engine runs die in minutes: the host-built libllama/libpdfium cannot load against the
       # container's older glibc. Building in the base image keeps the cached artifacts

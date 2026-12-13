@@ -552,8 +552,8 @@ function renderProgress() {
 function downloadRate() {
   const samples = progress.samples;
   if (samples.length < 2) return 0;
-  const [firstTime, firstBytes] = samples[0], [lastTime, lastBytes] = samples[samples.length - 1];
-  return lastTime > firstTime ? (lastBytes - firstBytes) / ((lastTime - firstTime) / 1000) : 0;
+  const [t0, b0] = samples[0], [lastTime, lastBytes] = samples[samples.length - 1];
+  return lastTime > t0 ? (lastBytes - b0) / ((lastTime - t0) / 1000) : 0;
 }
 
 /// Seconds left in this pass: what's still to come of each kind, at its estimated cost, at the pace this computer
@@ -673,6 +673,7 @@ $("change-shortcut").addEventListener("click", () => {
   });
 });
 
+// Copy of results.js's element() (canonical there): the setup page loads no results.js.
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;

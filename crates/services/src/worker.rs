@@ -14,8 +14,7 @@ use base64::Engine as _;
 use serde_json::{Map, Value};
 
 use digup_runtime::models::LlamaModels;
-use digup_runtime::worker::{Embedder, Embedding};
-use digup_runtime::LlamaEmbedder;
+use digup_runtime::worker::{new_embedder, Embedder, Embedding};
 
 use crate::emit::emit;
 
@@ -79,7 +78,7 @@ fn swift_cast_int(value: &Value) -> Option<i64> {
 /// `workerService(_:)`. `text_only`: `--text-only` — queries only, no media encoders.
 pub fn worker_service(text_only: bool) -> i32 {
     let embedder = match LlamaModels::locate()
-        .and_then(|models| LlamaEmbedder::new(&models, text_only, None, None))
+        .and_then(|models| new_embedder(&models, text_only, None, None))
     {
         Ok(embedder) => embedder,
         Err(error) => {
@@ -100,7 +99,7 @@ pub fn worker_service(text_only: bool) -> i32 {
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let inputs = swift_cast_inputs(request.get("inputs"));
-        let reply = handle(&embedder, &request, &inputs, &id, &info_fields);
+        let reply = handle(embedder.as_ref(), &request, &inputs, &id, &info_fields);
         match reply {
             Ok(reply) => emit(&reply),
             Err(error) => {
@@ -128,7 +127,7 @@ pub fn worker_service(text_only: bool) -> i32 {
 /// One request's reply, or the error that answers `ok:false` — the Swift `do/catch`
 /// of the loop body.
 fn handle(
-    embedder: &LlamaEmbedder,
+    embedder: &dyn Embedder,
     request: &Map<String, Value>,
     inputs: &[String],
     id: &Value,

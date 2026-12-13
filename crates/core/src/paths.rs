@@ -288,9 +288,13 @@ pub fn last_component(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// `expandingTildeInPath`: a leading `~` or `~/` is the home folder.
+/// `expandingTildeInPath`: a leading `~` or `~/` is the home folder. Without a
+/// home (neither HOME nor USERPROFILE set), the tilde rides literally — there
+/// is nothing honest to expand it to.
 pub fn expand_tilde(path: &str) -> PathBuf {
-    let home = crate::paths::home();
+    let Some(home) = crate::paths::home() else {
+        return PathBuf::from(path);
+    };
     if path == "~" {
         return home;
     }
@@ -300,14 +304,24 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-pub fn home() -> PathBuf {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/root"));
-    // The home folder feeds the crawl's dataset exclusions and the folder tables —
-    // comparisons bytewise against the crawl's paths, so the engine's ONE form (slashes
-    // on Windows, `to_slashes`; the identity on unix).
-    PathBuf::from(to_slashes(&home.to_string_lossy()))
+/// The device's home folder — the ONE home for the lookup (the review's §2.1):
+/// HOME first, then USERPROFILE (native Windows: MSYS sets HOME, a native
+/// cmd/PowerShell session does not, and without this arm the index becomes
+/// cwd-relative there). Neither set → `None`: callers refuse in their own
+/// shape (the repo's law — report refusals, never paper over them; the old
+/// silent `/root`/`.`/`""` fallbacks are gone). The value rides the engine's
+/// ONE path form (slashes on Windows via `to_slashes`, the identity on unix) —
+/// it feeds bytewise comparisons with crawl paths and folder tables.
+pub fn home() -> Option<PathBuf> {
+    let raw = std::env::var("HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })?;
+    Some(PathBuf::from(to_slashes(&raw)))
 }
 
 #[cfg(test)]

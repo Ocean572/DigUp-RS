@@ -40,9 +40,9 @@ use digup_core::model::{FileKind, StoppedFile};
 use digup_core::options::IndexOptions;
 use digup_core::{IndexStore, CODE_FILE, MAIN_FILE};
 use digup_runtime::indexer::{Event, Indexer, Step};
+#[cfg(not(llama_unavailable))]
+use digup_runtime::model_info;
 use digup_runtime::models::LlamaModels;
-use digup_runtime::worker::Embedder;
-use digup_runtime::{model_info, LlamaEmbedder};
 
 use crate::emit::emit;
 use crate::sharedembedder::SharedEmbedder;
@@ -242,9 +242,13 @@ fn run(config: IndexServiceConfig) -> Result<i32, String> {
     let model = Arc::new(SharedEmbedder::new(Arc::new(move |text_only: bool| {
         let models = LlamaModels::locate()?;
         let context = if text_only { Some(2048usize) } else { None };
-        let embedder = LlamaEmbedder::new(&models, text_only, context, Some(&log))?;
+        // The one embedder door: `LlamaEmbedder` when the vendor is there, the
+        // vendor-less refusal when it is not (the daemon then marks every file
+        // with that text, the way any model failure has).
+        let embedder =
+            digup_runtime::worker::new_embedder(&models, text_only, context, Some(&log))?;
         #[allow(clippy::arc_with_non_send_sync)] // same-thread lifetime handle, never shared
-        Ok(Arc::new(embedder) as Arc<dyn Embedder>)
+        Ok(Arc::from(embedder))
     })));
     let main = make_part(
         &config,
@@ -300,7 +304,14 @@ fn make_part(
     let mut indexer =
         Indexer::new(store, options.clone(), make_embedder).map_err(|e| e.to_string())?;
     indexer.costs_folder = Some(config.index.clone()); // measured costs, for later estimates
-    indexer.embedder_source = Some(model_info().vector_source()); // known without starting one
+                                                       // known without starting one — and only when there IS one: the vendor-less
+                                                       // build (cfg(llama_unavailable)) compiles the embedder out, and
+                                                       // `embedder_source` stays None (the index records the source the first
+                                                       // model actually sets).
+    #[cfg(not(llama_unavailable))]
+    {
+        indexer.embedder_source = Some(model_info().vector_source());
+    }
     let code = options.code;
     indexer.reset_on_model_change = Some(Box::new(move |indexed: &str, now: &str| {
         event(serde_json::json!({"event": "reindex", "from": indexed, "to": now, "code": code}));
@@ -948,6 +959,14 @@ fn left(state: &Serve, flags: &Flags, code: bool, files: &HashSet<i64>) -> HashS
 /// `waitForWork(_:of:)`: waits up to `linger` seconds for something to do.
 /// False: time's up, or told to stop.
 fn wait_for_work(shared: &Shared, state: &Serve, flags: &Flags, linger: f64) -> bool {
+    // `Duration::from_secs_f64` panics on a negative or NaN input; the launch
+    // argument is clamped instead (non-finite/negative = no linger, the model
+    // goes at once).
+    let linger = if linger.is_finite() && linger > 0.0 {
+        linger
+    } else {
+        0.0
+    };
     let deadline = Instant::now() + Duration::from_secs_f64(linger);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1067,18 +1086,23 @@ pub(crate) fn is_gone(pid: i32) -> bool {
 /// (TerminateProcess) there, so `kill(pid, 0)` would answer "gone" for
 /// every live pid and delete the live helpers' temp dirs. The liveness
 /// question, asked of the NT kernel directly: `OpenProcess` with the
-/// query-limited right — a live pid answers a handle (closed here), a
-/// dead one answers NULL. (The libc crate's own `OpenProcess` is gated to
-/// msvc only — measured by the gnu cross-check — so the probe rides
-/// windows-sys, which compiles on every windows target.)
+/// query-limited right — a live pid answers a handle (closed here).
+/// A NULL handle is NOT automatically "gone": unknowable liveness is
+/// ALIVE. Only the not-found class answers gone — ERROR_INVALID_PARAMETER
+/// (87), what the kernel returns for a pid that does not exist.
+/// ERROR_ACCESS_DENIED (5) is a LIVE process this token cannot query —
+/// exactly a running helper whose scratch must NOT be deleted — and every
+/// other error is unknowable, so it reads as alive. (The libc crate's own
+/// `OpenProcess` is gated to msvc only — measured by the gnu cross-check —
+/// so the probe rides windows-sys, which compiles on every windows target.)
 #[cfg(windows)]
 pub(crate) fn is_gone(pid: i32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
         if handle.is_null() {
-            true
+            std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER)
         } else {
             CloseHandle(handle);
             false

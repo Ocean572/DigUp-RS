@@ -365,9 +365,11 @@ pub fn summary(text: &str) -> String {
         .map(|line| trim_whitespaces(line).to_string())
         .filter(|line| !line.is_empty())
         .collect();
-    let definition = lines
-        .iter()
-        .find(|line| line.split_whitespace().take(4).any(defines_something));
+    let definition = lines.iter().find(|line| {
+        line.split_whitespace()
+            .take(4)
+            .any(crate::code_lookup::defines_something)
+    });
     let code = lines.iter().find(|line| {
         ![
             "//", "#", "/*", "*", "--", "\"\"\"", "import ", "from ", "#include", "using ",
@@ -387,48 +389,6 @@ pub fn summary(text: &str) -> String {
         line
     }
 }
-
-/// A word that starts a definition ("def", "func", "class", "@implementation"…), of the ones that
-/// define something: `CodeLookup.definesSomething` minus the bare declarations.
-pub fn defines_something(word: &str) -> bool {
-    DEFINERS.contains(&word) && word != "let" && word != "var" && word != "const" && word != "val"
-}
-
-const DEFINERS: [&str; 33] = [
-    "def",
-    "func",
-    "fn",
-    "fun",
-    "function",
-    "class",
-    "struct",
-    "enum",
-    "protocol",
-    "interface",
-    "trait",
-    "type",
-    "typealias",
-    "actor",
-    "extension",
-    "impl",
-    "module",
-    "namespace",
-    "object",
-    "record",
-    "macro",
-    "const",
-    "let",
-    "var",
-    "val",
-    "union",
-    "mod",
-    "sub",
-    "@interface",
-    "@implementation",
-    "@protocol",
-    "#define",
-    "function*",
-];
 
 // MARK: Notebooks
 
@@ -686,10 +646,6 @@ pub fn language_of(path: &str) -> String {
     }
 }
 
-fn languages() -> std::collections::BTreeMap<&'static str, &'static str> {
-    LANGUAGES.clone()
-}
-
 use std::sync::{LazyLock, Mutex};
 
 static LANGUAGES: LazyLock<std::collections::BTreeMap<&'static str, &'static str>> =
@@ -802,10 +758,11 @@ static LANGUAGES: LazyLock<std::collections::BTreeMap<&'static str, &'static str
 
 /// The extension → language table, for tests that want it as the engine's dictionary.
 /// `pub` on purpose: the integration-test crate `crates/core/tests/code.rs` reads the table
-/// through this (an integration test is a separate crate — `pub(crate)` is invisible to it),
-/// and the engine's own callers use `languages()` directly.
+/// through this (an integration test is a separate crate — `pub(crate)` is invisible to it).
+/// The engine's own lookup is `language_of`, which reads the table in place; this clones
+/// nothing (review 2026-12-13 §3.1: the whole-map `languages()` clone had no engine caller).
 pub fn known_language(extension: &str) -> Option<&'static str> {
-    languages().get(extension).copied()
+    LANGUAGES.get(extension).copied()
 }
 
 #[cfg(test)]

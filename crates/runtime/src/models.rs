@@ -58,26 +58,31 @@ impl ModelFiles {
     }
 
     /// Where the app keeps them (`ModelFiles.installed` = `AppPaths.applicationSupport/Models`).
-    pub fn installed() -> PathBuf {
-        application_support().join("Models")
+    /// `None` without a home (neither HOME nor USERPROFILE set) and no env override —
+    /// the review's §2.1: the old silent `.` fallback is gone.
+    pub fn installed() -> Option<PathBuf> {
+        application_support().map(|dir| dir.join("Models"))
     }
 
     /// The pinned revision's folder in the Hugging Face cache (`hf download` puts files there):
-    /// `$HF_HUB_CACHE`, `$HF_HOME/hub`, or `~/.cache/huggingface/hub`.
-    pub fn hugging_face_snapshot() -> PathBuf {
+    /// `$HF_HUB_CACHE`, `$HF_HOME/hub`, or `~/.cache/huggingface/hub` — `None` when the
+    /// cache env is unset and no home exists to fall back to.
+    pub fn hugging_face_snapshot() -> Option<PathBuf> {
         let hub = env_dir("HF_HUB_CACHE")
             .or_else(|| env_dir("HF_HOME").map(|home| home.join("hub")))
-            .unwrap_or_else(|| home().join(".cache/huggingface/hub"));
+            .or_else(|| home().map(|home| home.join(".cache/huggingface/hub")))?;
         let repo = Self::REPOSITORY.replace('/', "--");
-        hub.join(format!("models--{repo}"))
-            .join("snapshots")
-            .join(Self::REVISION)
+        Some(
+            hub.join(format!("models--{repo}"))
+                .join("snapshots")
+                .join(Self::REVISION),
+        )
     }
 
     /// `file` in the Hugging Face cache when it is there at the right size (its checksum is for
     /// the caller to check, exactly as the engine leaves it).
     pub fn cached_copy(file: &ModelFile) -> Option<PathBuf> {
-        let path = Self::hugging_face_snapshot()
+        let path = Self::hugging_face_snapshot()?
             .join(file.name)
             .canonicalize()
             .ok()?;
@@ -135,8 +140,8 @@ pub struct FaceModelFile {
 /// `FaceModelFiles`: the user-supplied tier packs (FACES.md §3 Model Tiers).
 /// **None of these ships in a payload tile** — they enter a machine only
 /// through the consent gate's user-initiated `download-model --faces`, and the
-/// hashes below are the ones measured on this box 2026-11-21 (`/tmp/opencode/
-/// face-models/SHA256SUMS`) against the same URLs the reference harness used.
+/// hashes below are the ones measured on this box 2026-11-21 (the reference
+/// harness's `SHA256SUMS`) against the same URLs the reference harness used.
 pub struct FaceModelFiles;
 
 impl FaceModelFiles {
@@ -265,7 +270,7 @@ pub struct OcrModelFile {
 /// `OcrModelFiles`: the two ocrs weights (F-A). **They ship in no payload tile** — the code is
 /// Apache-2.0 and the models train exclusively on HierText (CC-BY-SA 4.0), so the weights enter a
 /// machine the way the face packs do: a user-initiated `download-model --ocr`, hash-gated. The
-/// hashes are measured on this box 2026-11-28 (`/tmp/opencode/ocrw`); the URLs answer 200 with
+/// hashes are measured on this box 2026-11-28 (the download's own checksums); the URLs answer 200 with
 /// these exact content-lengths (measured 2026-11-29), and the S3 bucket is the ocrs project's own
 /// model host, not a mirror.
 pub struct OcrModelFiles;
@@ -344,6 +349,9 @@ impl LlamaModels {
             return vec![chosen];
         }
         vec![ModelFiles::installed(), ModelFiles::hugging_face_snapshot()]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The first folder with the text part. Missing files are an error, so an indexing run stops
@@ -391,34 +399,32 @@ fn env_dir(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home() -> PathBuf {
-    // Slashes on Windows (identity on unix): folder paths built on this feed fs calls
-    // (which accept slashes) and JSON event fields compared engine-side.
-    PathBuf::from(digup_core::paths::to_slashes(
-        &env_dir("HOME")
-            .unwrap_or_else(|| PathBuf::from("."))
-            .to_string_lossy(),
-    ))
+/// The device's home — the core's ONE lookup (`digup_core::paths::home`: HOME →
+/// USERPROFILE → None; slashes on Windows, the identity on unix). The review's
+/// §2.1 unified the three divergent fallbacks here; `None` means "no home",
+/// and each caller answers it in its own shape.
+fn home() -> Option<PathBuf> {
+    digup_core::paths::home()
 }
 
 /// `AppPaths.applicationSupport` (Portable.swift:44-63): macOS `~/Library/Application Support/DigUp`,
 /// Windows `%LOCALAPPDATA%\DigUp`, Linux `$XDG_DATA_HOME/digup` or `~/.local/share/digup`.
-fn application_support() -> PathBuf {
+fn application_support() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        home().join("Library/Application Support/DigUp")
+        home().map(|home| home.join("Library/Application Support/DigUp"))
     }
     #[cfg(windows)]
     {
         env_dir("LOCALAPPDATA")
             .map(|dir| dir.join("DigUp"))
-            .unwrap_or_else(|| home().join("AppData/Local/DigUp"))
+            .or_else(|| home().map(|home| home.join("AppData/Local/DigUp")))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         env_dir("XDG_DATA_HOME")
             .map(|dir| dir.join("digup"))
-            .unwrap_or_else(|| home().join(".local/share/digup"))
+            .or_else(|| home().map(|home| home.join(".local/share/digup")))
     }
 }
 

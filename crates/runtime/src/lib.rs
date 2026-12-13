@@ -32,7 +32,7 @@ pub mod face;
 
 pub use models::{LlamaModels, ModelFile, ModelFiles};
 pub use prompts::{code_query, document, query};
-pub use worker::{Embedder, Embedding, WorkerInfo};
+pub use worker::{Embedder, Embedding, WorkerInfo, VECTOR_VERSION};
 
 #[cfg(not(llama_unavailable))]
 mod backend;
@@ -44,7 +44,7 @@ pub use backend::{
     set_log, threads, BACKENDS_ENV, DEVICE_ENV, THREADS_ENV,
 };
 #[cfg(not(llama_unavailable))]
-pub use embedder::{model_info, LlamaEmbedder, BUDGETS, VECTOR_VERSION};
+pub use embedder::{model_info, LlamaEmbedder, BUDGETS};
 
 use std::path::Path;
 

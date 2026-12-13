@@ -46,8 +46,10 @@
 # gate is server/tests/gpu-handoff.sh. Match CUDA_BASE/CUDA_RUNTIME_IMAGE to the host
 # driver's `nvidia-smi` "CUDA Version" (defaults: 12.4.1; Pascal with an 11.8 driver →
 # nvidia/cuda:11.8.0-devel-ubuntu22.04 + …-runtime-ubuntu22.04).
-# The server has no auth: the LAN bindings ride the home-LAN trust model, as documented
-# in docker-compose.lan.yml. Nextcloud keeps its own login in front of :8081.
+# The server has no auth by default — set the token vars (DIGUP_SERVER_TOKEN /
+# DIGUP_SERVER_ADMIN_TOKEN) before exposing to a LAN; the LAN bindings ride the
+# home-LAN trust model, as documented in docker-compose.lan.yml. Nextcloud keeps
+# its own login in front of :8081.
 
 name: digup-server-all
 
@@ -61,7 +63,7 @@ services:
       args:
         BASE_IMAGE: ${CUDA_BASE:-nvidia/cuda:12.4.1-devel-ubuntu22.04}
         CUDA_RUNTIME_IMAGE: ${CUDA_RUNTIME_IMAGE:-nvidia/cuda:12.4.1-runtime-ubuntu22.04}
-        CUDA_ARCHS: ${CUDA_ARCHS:-native}
+        CUDA_ARCHS: ${CUDA_ARCHS:-61,70,75,80,86,89,90}   # fat-list default — apt cmake 3.22.1 rejects `native`; set a plain card number (nvidia.yml header, measured 2026-11-04)
     image: digup-server:local
     restart: unless-stopped
     stop_grace_period: 90s
@@ -142,6 +144,8 @@ services:
       - ${DAV_HOST_DIR:-${DIGUP_MEDIA_BIND:-${DIGUP_NEXTCLOUD_DATA}}}:/mnt/dav:shared
 
   nextcloud:
+    # Floating tag by default: production boxes should pin DIGUP_NEXTCLOUD_TAG
+    # (the tested tag or a digest) before a real deploy — nextcloud.yml's note.
     image: nextcloud:${DIGUP_NEXTCLOUD_TAG:-28-apache}
     restart: unless-stopped
     group_add:

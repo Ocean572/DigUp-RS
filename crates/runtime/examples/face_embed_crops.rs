@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! LD_LIBRARY_PATH=Vendor/llama/lib cargo run -q -p digup-runtime --features faces \
-//!   --example face_embed_crops -- /tmp/opencode/face-ref-crops-rgb /tmp/opencode/face-rust-crops
+//!   --example face_embed_crops -- <ref-crops-dir> <out-dir>
 //! ```
 
 use std::path::Path;
@@ -13,17 +13,18 @@ use std::path::Path;
 use digup_runtime::face::Embedder;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let crop_arg = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "/tmp/opencode/face-ref-crops-rgb".to_string());
-    let out_arg = std::env::args()
-        .nth(2)
-        .unwrap_or_else(|| "/tmp/opencode/face-rust-crops".to_string());
+    let mut args = std::env::args().skip(1);
+    let crop_arg = args
+        .next()
+        .ok_or("usage: face_embed_crops <ref-crops-dir> <out-dir>")?;
+    let out_arg = args
+        .next()
+        .ok_or("usage: face_embed_crops <ref-crops-dir> <out-dir>")?;
     let crops_dir = Path::new(&crop_arg);
     let out_dir = Path::new(&out_arg);
     std::fs::create_dir_all(out_dir)?;
     let models = std::env::var("DIGUP_FACE_MODELS")
-        .unwrap_or_else(|_| "/tmp/opencode/face-models".to_string());
+        .map_err(|_| "DIGUP_FACE_MODELS: the faces models dir (scrfd + embedders)")?;
     let embed_names: Vec<String> = std::env::var("DIGUP_FACE_EMBEDS")
         .unwrap_or_else(|_| "w600k_mbf.onnx".to_string())
         .split(',')

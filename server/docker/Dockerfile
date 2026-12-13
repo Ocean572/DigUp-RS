@@ -188,8 +188,7 @@ ENV PATH=/opt/digup:$PATH
 RUN useradd --system --create-home --uid 990 digup \
     && mkdir -p /data/index /data/models /data/config \
     && chown -R digup:digup /data \
-    && digup --help > /dev/null \
-    && digup --help | sed -n '2p'
+    && digup --help > /dev/null
 
 USER digup
 WORKDIR /data
@@ -346,8 +345,9 @@ ENV PATH=/opt/digup:$PATH
 # The Lit bundle, baked in (the frontend-builder stage is the only place it is built — a
 # host `dist` is git-ignored and dockerignored, so a stale host build can never ship
 # silently). It rides INSIDE the payload folder, beside `digup-server` — the Rust
-# server's default UI mount is install-relative like Python's (`Path(__file__)-
-# ../../ui/dist`, api.py:936): resolved beside the running binary, so this layout
+# server's default UI mount is install-relative (`crates/server/src/main.rs`: the
+# `ui/dist` folder beside the running binary, when it carries an `index.html`):
+# resolved beside the running binary, so this layout
 # mounts with no knob at all. `DIGUP_SERVER_UI` remains the operator's override
 # (config.rs); an explicit value with no index.html refuses startup.
 # The COPY IS the mount: this stage's own gate below tests for
@@ -364,7 +364,6 @@ RUN useradd --system --create-home --uid 990 digup \
     && mkdir -p /data/index /data/models /data/config \
     && chown -R digup:digup /data \
     && digup --help > /dev/null \
-    && digup --help | sed -n '2p' \
     && test -f /opt/digup/digup-server \
     && test -f /opt/digup/ui/dist/index.html
 
@@ -383,8 +382,7 @@ WORKDIR /data
 EXPOSE 8787
 
 # The healthcheck is the runtime stages' rule with curl instead of Python (no interpreter in
-# this image): ask the API's own /api/v1/health (server/docker/healthcheck.py asks the same
-# path), and count 503 as ALIVE — /health answers 503 while the searcher warms or respawns
+# this image): ask the API's own /api/v1/health, and count 503 as ALIVE — /health answers 503 while the searcher warms or respawns
 # (the engine honestly saying "not right now"), and docker must not restart a live server
 # over it. curl answers a 5xx with exit 22; 200 is exit 0; anything else (a refused
 # connection, a 4xx, a timeout) is the failure.

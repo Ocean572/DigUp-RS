@@ -29,32 +29,53 @@ class CLIError(RuntimeError):
 def run(argv: list[str], env: dict[str, str], *, timeout: float = 300.0) -> str:
     """One `digup` process to completion; stdout returned, engine errors raised verbatim."""
     try:
-        proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            argv, env=env, capture_output=True, text=True, timeout=timeout
+        )
     except subprocess.TimeoutExpired as exc:
         # `TimeoutExpired` is a SubprocessError, not a TimeoutError: unmapped it is a bare
-        # 500 traceback — this file's own rule (api.py:6) says quote the engine instead.
-        raise CLIError(f"digup {argv[1] if len(argv) > 1 else '?'} timed out "
-                       f"after {timeout:g} s") from exc
+        # 500 traceback — the rule the shipped server keeps (`crates/server`: relay the
+        # engine verbatim, invent nothing) says quote the engine instead.
+        raise CLIError(
+            f"digup {argv[1] if len(argv) > 1 else '?'} timed out after {timeout:g} s"
+        ) from exc
     if proc.returncode != 0:
-        raise CLIError((proc.stderr or proc.stdout).strip() or f"digup exited {proc.returncode}")
+        raise CLIError(
+            (proc.stderr or proc.stdout).strip() or f"digup exited {proc.returncode}"
+        )
     return proc.stdout
 
 
-def find(config: EngineConfig, reference: str, flags: tuple[str, ...] = (),
-         *, timeout: float = 600.0) -> list[dict]:
+def find(
+    config: EngineConfig,
+    reference: str,
+    flags: tuple[str, ...] = (),
+    *,
+    timeout: float = 600.0,
+) -> list[dict]:
     """`digup find <photo> --json` (#162/#121): the rows array the engine prints.
     One-shot: the full-shape media encoder loads inside the process, embeds the
     reference, is dropped before the answer prints."""
-    out = run(config.find_argv(str(reference), tuple(flags)), config.env(), timeout=timeout)
+    out = run(
+        config.find_argv(str(reference), tuple(flags)), config.env(), timeout=timeout
+    )
     return json.loads(out)
 
 
 def status(config: EngineConfig, *, timeout: float = 60.0) -> dict:
     """`digup status` parsed: index path, vectors, per-kind counts, fingerprint, build tag, size."""
     out = run(config.status_argv(), config.env(), timeout=timeout)
-    line = lambda pat, text: (re.search(pat, text, re.M))  # noqa: E731 — three uses, keep it local
-    info: dict = {"index": None, "vectors": None, "segments": None, "fingerprints": None,
-                  "build_tag": None, "vectors_version": None, "index_size": None, "kinds": []}
+    line = lambda pat, text: re.search(pat, text, re.M)  # noqa: E731 — three uses, keep it local
+    info: dict = {
+        "index": None,
+        "vectors": None,
+        "segments": None,
+        "fingerprints": None,
+        "build_tag": None,
+        "vectors_version": None,
+        "index_size": None,
+        "kinds": [],
+    }
     if m := line(r"^index: (.+)$", out):
         info["index"] = m.group(1)
     if m := line(r"^vectors: (\d+) in (\d+) segments", out):
@@ -65,8 +86,12 @@ def status(config: EngineConfig, *, timeout: float = 60.0) -> dict:
         info["build_tag"], info["vectors_version"] = m.group(1), int(m.group(2))
     if m := line(r"^size: (.+)$", out):
         info["index_size"] = m.group(1)
-    for m in re.finditer(r"^  (\S+)\s+(\d+)\s+(\d+ done(?: \(\d+ partial\))?)$", out, re.M):
-        info["kinds"].append({"kind": m.group(1), "files": int(m.group(2)), "states": m.group(3)})
+    for m in re.finditer(
+        r"^  (\S+)\s+(\d+)\s+(\d+ done(?: \(\d+ partial\))?)$", out, re.M
+    ):
+        info["kinds"].append(
+            {"kind": m.group(1), "files": int(m.group(2)), "states": m.group(3)}
+        )
     return info
 
 
@@ -83,7 +108,9 @@ def estimate_lines(config: EngineConfig, *, timeout: float = 120.0) -> list[dict
     which is what the engine designed for; a PID-1 `bash -c` is not.
     """
     out = run(config.estimate_argv(), config.env(), timeout=timeout)
-    lines = [json.loads(line) for line in out.splitlines() if line.strip().startswith("{")]
+    lines = [
+        json.loads(line) for line in out.splitlines() if line.strip().startswith("{")
+    ]
     if not lines:
         raise CLIError(f"estimate --json printed no JSON line: {out[:200]}")
     return lines
@@ -95,11 +122,19 @@ def estimate_text(config: EngineConfig, *, timeout: float = 120.0) -> str:
     return run(argv, config.env(), timeout=timeout).strip()
 
 
-def speed_model(config: EngineConfig, *, when_quiet_s: float = 5.0, tries: int = 3,
-                timeout: float = 600.0) -> dict:
+def speed_model(
+    config: EngineConfig,
+    *,
+    when_quiet_s: float = 5.0,
+    tries: int = 3,
+    timeout: float = 600.0,
+) -> dict:
     """`digup speed --model --json` → the single `{"event": "speed", …}` line, parsed."""
-    out = run(config.speed_argv(when_quiet_s=when_quiet_s, tries=tries), config.env(),
-              timeout=timeout)
+    out = run(
+        config.speed_argv(when_quiet_s=when_quiet_s, tries=tries),
+        config.env(),
+        timeout=timeout,
+    )
     for line in out.splitlines():
         line = line.strip()
         if line.startswith("{"):

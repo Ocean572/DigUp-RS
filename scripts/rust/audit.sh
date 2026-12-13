@@ -158,9 +158,12 @@ echo "== 9. compose shapes =="
 if have docker; then
   ok=1
   ( cd deploy && docker compose -f docker-compose.yml config --quiet ) >/dev/null 2>&1 || ok=0
-  ( cd deploy && docker compose -f docker-compose.yml -f docker-compose.rust.yml config --quiet ) >/dev/null 2>&1 || ok=0
-  ( cd deploy && docker compose -f docker-compose.yml -f docker-compose.nvidia.yml -f docker-compose.rust.yml -f docker-compose.rust.nvidia.yml --profile nvidia config --quiet ) >/dev/null 2>&1 || ok=0
-  if [ "$ok" = 1 ]; then pass "compose shapes (base, rust, rust+nvidia with/without profile)"; else fail "a compose shape does not validate"; fi
+  # Only shapes that EXIST in git (the .rust/.rust.nvidia pair was a gitignored local-only
+  # file — on a clean checkout that leg always failed, review 2026-12 §2.8).
+  ( cd deploy && docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --quiet ) >/dev/null 2>&1 || ok=0
+  ( cd deploy && DIGUP_LAN_BIND=192.0.2.1 docker compose -f docker-compose.yml -f docker-compose.lan.yml config --quiet ) >/dev/null 2>&1 || ok=0
+  ( cd deploy && docker compose -f docker-compose.yml -f docker-compose.nvidia.yml --profile nvidia config --quiet ) >/dev/null 2>&1 || ok=0
+  if [ "$ok" = 1 ]; then pass "compose shapes (base, ghcr pull, LAN bind, nvidia build)"; else fail "a compose shape does not validate"; fi
 else fail "docker not available — compose shapes NOT MEASURED"; fi
 
 echo "== 10. repo hygiene =="

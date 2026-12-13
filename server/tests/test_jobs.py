@@ -42,9 +42,11 @@ import pytest
 
 from conftest import _cfg
 from engine import EngineConfig
-from support import LiveApp, live_server
+from support import LiveApp, live_server, wait_final
 
-NEW_SENTENCE = "A lighthouse stands above a stormy sea at dusk, its beam sweeping the waves.\n"
+NEW_SENTENCE = (
+    "A lighthouse stands above a stormy sea at dusk, its beam sweeping the waves.\n"
+)
 CANARY = "A red canoe rests on a glass-still lake under the northern lights.\n"
 
 
@@ -52,19 +54,10 @@ CANARY = "A red canoe rests on a glass-still lake under the northern lights.\n"
 def jobs_client(scratch, scratch_index, tmp_path_factory):
     """The server over the scratch corpus, with its own job log folder."""
     folder, _ = scratch_index
-    with live_server(_cfg(folder, (scratch,)),
-                     config_dir=str(tmp_path_factory.mktemp("job-config"))) as c:
+    with live_server(
+        _cfg(folder, (scratch,)), config_dir=str(tmp_path_factory.mktemp("job-config"))
+    ) as c:
         yield c
-
-
-def wait_job(client, job_id, timeout=300.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        job = client.get(f"/api/v1/jobs/{job_id}").json()["job"]
-        if job["state"] in ("done", "interrupted", "busy"):
-            return job
-        time.sleep(0.5)
-    pytest.fail(f"job {job_id} never reached a final state within {timeout:g} s")
 
 
 def test_job_runs_and_the_new_file_searches_back(jobs_client, scratch):
@@ -74,23 +67,30 @@ def test_job_runs_and_the_new_file_searches_back(jobs_client, scratch):
     live = first.json()["job"]
     assert live["state"] == "queued"
     busy = jobs_client.post("/api/v1/index", json={})
-    assert busy.status_code == 409                       # answered, never queued blind
+    assert busy.status_code == 409  # answered, never queued blind
     assert live["id"] in busy.json()["detail"]
-    assert wait_job(jobs_client, live["id"])["state"] == "done"   # quiet corpus: counts, 0 new
+    assert (
+        wait_final(jobs_client, live["id"], timeout=300.0)["state"] == "done"
+    )  # quiet corpus: counts, 0 new
 
     # Now the real stretch: a new file, indexed by a job, searchable after it.
     (scratch / "lighthouse.txt").write_text(NEW_SENTENCE, encoding="utf-8")
     started = jobs_client.post("/api/v1/index", json={})
     assert started.status_code == 202
-    job = wait_job(jobs_client, started.json()["job"]["id"])
+    job = wait_final(jobs_client, started.json()["job"]["id"], timeout=300.0)
     assert job["state"] == "done"
-    assert job["files_done"] >= 1                        # the engine's file events, counted
+    assert job["files_done"] >= 1  # the engine's file events, counted
     assert job["errors"] == 0
-    assert job["searchable"] >= 7 and job["pending"] == 0  # the `idle` totals, the engine's
-    reply = jobs_client.post("/api/v1/search",
-                             json={"q": "lighthouse stormy sea at dusk", "kinds": ["doc"],
-                                   "limit": 5}).json()
-    assert Path(reply["hits"][0]["path"]).name == "lighthouse.txt"  # reload→prewarm happened
+    assert (
+        job["searchable"] >= 7 and job["pending"] == 0
+    )  # the `idle` totals, the engine's
+    reply = jobs_client.post(
+        "/api/v1/search",
+        json={"q": "lighthouse stormy sea at dusk", "kinds": ["doc"], "limit": 5},
+    ).json()
+    assert (
+        Path(reply["hits"][0]["path"]).name == "lighthouse.txt"
+    )  # reload→prewarm happened
 
 
 def test_job_log_holds_the_engines_counts(jobs_client):
@@ -98,9 +98,21 @@ def test_job_log_holds_the_engines_counts(jobs_client):
     done = [j for j in jobs if j["state"] == "done"]
     assert done, "no completed job in the log"
     last = done[-1]
-    assert {"id", "state", "started", "ended", "seconds", "files", "searchable",
-            "pending", "vectors", "files_done", "files_failed", "errors"} <= set(last)
-    assert last["vectors"] >= 7                          # every file embedded, the engine's
+    assert {
+        "id",
+        "state",
+        "started",
+        "ended",
+        "seconds",
+        "files",
+        "searchable",
+        "pending",
+        "vectors",
+        "files_done",
+        "files_failed",
+        "errors",
+    } <= set(last)
+    assert last["vectors"] >= 7  # every file embedded, the engine's
 
 
 def test_unknown_job_is_404(jobs_client):
@@ -111,22 +123,33 @@ def seed_job_log(tmp_path, lines, name="jobs.jsonl"):
     """A job log as a hard kill left it — the boot's replay input, written before spawn."""
     config_dir = tmp_path / "config"
     config_dir.mkdir(exist_ok=True)
-    (config_dir / name).write_text("".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
+    (config_dir / name).write_text(
+        "".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8"
+    )
     return config_dir
 
 
-def test_a_run_never_logged_finished_recovers_as_interrupted(scratch, scratch_index, tmp_path):
+def test_a_run_never_logged_finished_recovers_as_interrupted(
+    scratch, scratch_index, tmp_path
+):
     """README §5 verbatim: *an interrupted job is recovered as interrupted, never as
     success*. The log line says `running` with no ending; the next boot rewrites it."""
     folder, _ = scratch_index
-    config_dir = seed_job_log(tmp_path, [{"id": "abc123", "state": "running", "started": 0}])
+    config_dir = seed_job_log(
+        tmp_path, [{"id": "abc123", "state": "running", "started": 0}]
+    )
     with live_server(_cfg(folder, (scratch,)), config_dir=str(config_dir)) as c:
         assert c.get("/api/v1/jobs/abc123").json()["job"]["state"] == "interrupted"
-        lines = [json.loads(l) for l in config_dir.joinpath("jobs.jsonl").read_text().splitlines()]
+        lines = [
+            json.loads(l)
+            for l in config_dir.joinpath("jobs.jsonl").read_text().splitlines()
+        ]
         assert lines[-1]["id"] == "abc123" and lines[-1]["state"] == "interrupted"
 
 
-def test_replay_ignores_lines_that_are_not_job_records(scratch, scratch_index, tmp_path):
+def test_replay_ignores_lines_that_are_not_job_records(
+    scratch, scratch_index, tmp_path
+):
     """A hand-edited/merged log must not brick the boot: a replay that indexed `record["id"]`
     on any parsed JSON raised on a bare `5`, the boot died, and the app refused to start.
     Torn tails and non-record lines are skipped; the one real `running` record still
@@ -135,11 +158,12 @@ def test_replay_ignores_lines_that_are_not_job_records(scratch, scratch_index, t
     config_dir = tmp_path / "junk-cfg"
     config_dir.mkdir()
     (config_dir / "jobs.jsonl").write_text(
-        "[1, 2, 3]\n5\nnull\n\"a string\"\n{\"state\":\"running\"}\n"   # valid JSON, not records
+        '[1, 2, 3]\n5\nnull\n"a string"\n{"state":"running"}\n'  # valid JSON, not records
         '{"id":"abc123","state":"running","started":0}\n'
         '{"id":"real", "state":"done", "ended":1}\n'
-        "truncat",                                                       # torn tail
-        encoding="utf-8")
+        "truncat",  # torn tail
+        encoding="utf-8",
+    )
     with live_server(_cfg(folder, (scratch,)), config_dir=str(config_dir)) as c:
         assert c.get("/api/v1/jobs/abc123").json()["job"]["state"] == "interrupted"
         assert c.get("/api/v1/jobs/real").json()["job"]["state"] == "done"
@@ -154,21 +178,33 @@ def test_plain_sync_retires_walked_root_ghosts(jobs_client, scratch):
 
     (scratch / "canary.txt").write_text(CANARY, encoding="utf-8")
     job = jobs_client.post("/api/v1/index", json={}).json()["job"]
-    assert wait_job(jobs_client, job["id"])["state"] == "done"
+    assert wait_final(jobs_client, job["id"], timeout=300.0)["state"] == "done"
     assert jobs_client.get("/api/v1/status").json()["searchable"] == before + 1
-    hits = jobs_client.post("/api/v1/search", json={
-        "q": "red canoe glass-still lake northern lights", "kinds": ["doc"],
-        "limit": 3}).json()["hits"]
-    assert any(h["path"].endswith("canary.txt") for h in hits)      # indexed, searchable
+    hits = jobs_client.post(
+        "/api/v1/search",
+        json={
+            "q": "red canoe glass-still lake northern lights",
+            "kinds": ["doc"],
+            "limit": 3,
+        },
+    ).json()["hits"]
+    assert any(h["path"].endswith("canary.txt") for h in hits)  # indexed, searchable
 
-    (scratch / "canary.txt").unlink()                              # the file is gone
+    (scratch / "canary.txt").unlink()  # the file is gone
     job = jobs_client.post("/api/v1/index", json={}).json()["job"]  # plain sync…
-    assert wait_job(jobs_client, job["id"])["state"] == "done"
+    assert wait_final(jobs_client, job["id"], timeout=300.0)["state"] == "done"
     assert jobs_client.get("/api/v1/status").json()["searchable"] == before  # …row gone
-    hits = jobs_client.post("/api/v1/search", json={
-        "q": "red canoe glass-still lake northern lights", "kinds": ["doc"],
-        "limit": 3}).json()["hits"]
-    assert not any(h["path"].endswith("canary.txt") for h in hits) # row gone, hits gone
+    hits = jobs_client.post(
+        "/api/v1/search",
+        json={
+            "q": "red canoe glass-still lake northern lights",
+            "kinds": ["doc"],
+            "limit": 3,
+        },
+    ).json()["hits"]
+    assert not any(
+        h["path"].endswith("canary.txt") for h in hits
+    )  # row gone, hits gone
 
 
 def test_out_of_scope_rows_survive_plain_sync_and_retire_under_prune(tmp_path):
@@ -184,31 +220,35 @@ def test_out_of_scope_rows_survive_plain_sync_and_retire_under_prune(tmp_path):
     (s2 / "canary2.txt").write_text(CANARY, encoding="utf-8")
     idx = tmp_path / "ghost-index"
     idx.mkdir()
-    nowater = {"DIGUP_SERVER_PREWARM": "0"}          # status ops don't need the model
+    nowater = {"DIGUP_SERVER_PREWARM": "0"}  # status ops don't need the model
 
     # A server whose roots INCLUDE the folder: the canary is indexed, searchable.
-    with live_server(_cfg(idx, (s2,)), config_dir=str(tmp_path / "job-config-a"),
-                     env_extra=nowater) as scope_a:
+    with live_server(
+        _cfg(idx, (s2,)), config_dir=str(tmp_path / "job-config-a"), env_extra=nowater
+    ) as scope_a:
         job = scope_a.post("/api/v1/index", json={}).json()["job"]
-        assert wait_job(scope_a, job["id"])["state"] == "done"
+        assert wait_final(scope_a, job["id"], timeout=300.0)["state"] == "done"
         assert scope_a.get("/api/v1/status").json()["searchable"] == 1
 
     # The server AFTER the remount: its roots no longer include that folder.
     empty = tmp_path / "new-root"
     empty.mkdir()
-    with live_server(_cfg(idx, (empty,)), config_dir=str(tmp_path / "job-config-b"),
-                     env_extra=nowater) as scope_b:
+    with live_server(
+        _cfg(idx, (empty,)),
+        config_dir=str(tmp_path / "job-config-b"),
+        env_extra=nowater,
+    ) as scope_b:
         status = scope_b.get("/api/v1/status").json()
         assert status["searchable"] == 1 and status["files"] == 1  # the ghost counts
 
-        job = scope_b.post("/api/v1/index", json={}).json()["job"]   # plain sync…
-        assert wait_job(scope_b, job["id"])["state"] == "done"
+        job = scope_b.post("/api/v1/index", json={}).json()["job"]  # plain sync…
+        assert wait_final(scope_b, job["id"], timeout=300.0)["state"] == "done"
         assert scope_b.get("/api/v1/status").json()["searchable"] == 1  # …row SURVIVES
 
         started = scope_b.post("/api/v1/index", json={"prune": True})
         job_id = started.json()["job"]["id"]
-        assert started.json()["job"].get("prune") is True             # echoed live
-        assert wait_job(scope_b, job_id)["state"] == "done"
+        assert started.json()["job"].get("prune") is True  # echoed live
+        assert wait_final(scope_b, job_id, timeout=300.0)["state"] == "done"
         assert scope_b.get("/api/v1/status").json()["searchable"] == 0  # retired
         assert scope_b.get(f"/api/v1/jobs/{job_id}").json()["job"].get("prune") is True
 
@@ -226,9 +266,11 @@ def test_the_job_timeout_is_an_operator_knob(scratch, tmp_path_factory):
     loop: an escaped timeout is a job ending, never a wedged writer). The same tree on a
     default boot finishes *done*, which is the "default stays the shipping one" half."""
     idx = tmp_path_factory.mktemp("knob-index")
-    with live_server(_cfg(idx, (scratch,)),
-                     config_dir=str(tmp_path_factory.mktemp("knob-config-tight")),
-                     env_extra={"DIGUP_SERVER_JOB_TIMEOUT_S": "1"}) as tight:
+    with live_server(
+        _cfg(idx, (scratch,)),
+        config_dir=str(tmp_path_factory.mktemp("knob-config-tight")),
+        env_extra={"DIGUP_SERVER_JOB_TIMEOUT_S": "1"},
+    ) as tight:
         job_id = tight.post("/api/v1/index", json={}).json()["job"]["id"]
         deadline = time.monotonic() + 120.0
         while time.monotonic() < deadline:
@@ -241,15 +283,19 @@ def test_the_job_timeout_is_an_operator_knob(scratch, tmp_path_factory):
         # within 1 s" — the writer's event read hit the operator's 1 s ceiling.
         assert "no event" in job["why"] and "within 1 s" in job["why"], job["why"]
         assert "index-service" in job["why"], job["why"]
-        assert job.get("files_done") is not None, "an interrupted record carries its counters"
-        next_job = tight.post("/api/v1/index", json={})            # the loop survived
+        assert job.get("files_done") is not None, (
+            "an interrupted record carries its counters"
+        )
+        next_job = tight.post("/api/v1/index", json={})  # the loop survived
         assert next_job.status_code == 202, next_job.text
 
     idx2 = tmp_path_factory.mktemp("knob-index-default")
-    with live_server(_cfg(idx2, (scratch,)),
-                     config_dir=str(tmp_path_factory.mktemp("knob-config-default"))) as open_book:
+    with live_server(
+        _cfg(idx2, (scratch,)),
+        config_dir=str(tmp_path_factory.mktemp("knob-config-default")),
+    ) as open_book:
         job_id = open_book.post("/api/v1/index", json={}).json()["job"]["id"]
-        assert wait_job(open_book, job_id, timeout=900.0)["state"] == "done"
+        assert wait_final(open_book, job_id, timeout=900.0)["state"] == "done"
 
 
 def test_the_knobs_are_read_from_the_environment(scratch, scratch_index):
@@ -268,12 +314,14 @@ def test_the_knobs_are_read_from_the_environment(scratch, scratch_index):
 
 def _log_tail_lines(config_dir: Path, job_id: str) -> list[dict]:
     out = []
-    for name in sorted(p.name for p in config_dir.iterdir() if p.name.startswith("jobs.jsonl")):
+    for name in sorted(
+        p.name for p in config_dir.iterdir() if p.name.startswith("jobs.jsonl")
+    ):
         for line in (config_dir / name).read_text(encoding="utf-8").splitlines():
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
-                continue                                    # the torn tail is skipped
+                continue  # the torn tail is skipped
             if isinstance(record, dict) and record.get("id") == job_id:
                 out.append(record)
     return out
@@ -294,27 +342,29 @@ def test_a_stop_mid_job_is_interrupted_and_the_next_job_resumes(tmp_path, scratc
     be 0 (a job stopped before the engine's first `file` event completed zero files — that
     is the truth, and the record says 0)."""
     idx = tmp_path / "resume-index"
-    expected = sum(1 for f in scratch.rglob("*") if f.is_file())   # session scratch grows:
+    expected = sum(
+        1 for f in scratch.rglob("*") if f.is_file()
+    )  # session scratch grows:
     app = LiveApp(_cfg(idx, (scratch,)), config_dir=str(tmp_path / "resume-cfg"))
     app.start()
     job_id = app.client.post("/api/v1/index", json={}).json()["job"]["id"]
     deadline = time.monotonic() + 120.0
-    while time.monotonic() < deadline:                          # wait for the writer to run
+    while time.monotonic() < deadline:  # wait for the writer to run
         if app.client.get(f"/api/v1/jobs/{job_id}").json()["job"]["state"] == "running":
             break
         time.sleep(0.2)
-    time.sleep(1.0)                    # under every measured embed phase, above no load floor
+    time.sleep(1.0)  # under every measured embed phase, above no load floor
     began = time.monotonic()
-    rc = app.stop()                    # SIGTERM: `docker stop`'s own verb
+    rc = app.stop()  # SIGTERM: `docker stop`'s own verb
     took = time.monotonic() - began
     assert rc in (-15, 143), f"the stop did not end on the signal (rc={rc})"
     assert took < 90.0, f"the stop outlived the 90 s grace ({took:.1f} s)"
     assert "Application shutdown complete" in app.tail(200_000)
 
-    app.restart()                      # the next boot: replay, then the resume
+    app.restart()  # the next boot: replay, then the resume
     job = app.client.get(f"/api/v1/jobs/{job_id}").json()["job"]
     assert job["state"] == "interrupted"
-    assert "stopped" in job.get("why", "")            # truthful: never success
+    assert "stopped" in job.get("why", "")  # truthful: never success
     partial = job.get("files_done")
     assert partial is not None, "an interrupted record always carries its counters"
 
@@ -328,11 +378,12 @@ def test_a_stop_mid_job_is_interrupted_and_the_next_job_resumes(tmp_path, scratc
     while time.monotonic() < deadline:
         started = app.client.post("/api/v1/index", json={})
         if started.status_code == 409:
-            time.sleep(3.0)                                  # the writer is closing: the flock frees
+            time.sleep(3.0)  # the writer is closing: the flock frees
             continue
         job2 = started.json()["job"]["id"]
         while time.monotonic() < deadline and app.client.get(
-                f"/api/v1/jobs/{job2}").json()["job"]["state"] in ("queued", "running"):
+            f"/api/v1/jobs/{job2}"
+        ).json()["job"]["state"] in ("queued", "running"):
             time.sleep(2.0)
         done = app.client.get(f"/api/v1/jobs/{job2}").json()["job"]
         if done["state"] != "busy":
@@ -374,28 +425,40 @@ def test_a_hard_killed_job_recovers_with_the_totals_the_log_last_saw(tmp_path, s
         while time.monotonic() < deadline:
             job = app.client.get(f"/api/v1/jobs/{job_id}").json()["job"]
             if job["state"] in ("done", "interrupted", "busy"):
-                break                                  # the box beat the window: retry
-            if job.get("files_done"):                  # the engine published its first totals
+                break  # the box beat the window: retry
+            if job.get("files_done"):  # the engine published its first totals
                 window = True
                 break
             time.sleep(0.2)
         if not window:
             app.stop(sig=signal.SIGKILL)
             continue
-        app.stop(sig=signal.SIGKILL)                    # the grace is over: hard kill
+        app.stop(sig=signal.SIGKILL)  # the grace is over: hard kill
         last = _log_tail_lines(config_dir, job_id)[-1]
-        assert last["state"] == "running", "the kill must leave the log's last line mid-run"
+        assert last["state"] == "running", (
+            "the kill must leave the log's last line mid-run"
+        )
         app.restart()
         recovered = app.client.get(f"/api/v1/jobs/{job_id}").json()["job"]
-        assert recovered["state"] == "interrupted", recovered    # never success (README §5)
+        assert recovered["state"] == "interrupted", (
+            recovered
+        )  # never success (README §5)
         for key in ("files", "files_done", "vectors", "pending", "searchable"):
-            assert recovered.get(key) == last.get(key), (key, recovered.get(key), last.get(key))
+            assert recovered.get(key) == last.get(key), (
+                key,
+                recovered.get(key),
+                last.get(key),
+            )
         app.stop()
         return
-    pytest.fail(f"the embed finished before the kill window closed on all {attempts} attempts")
+    pytest.fail(
+        f"the embed finished before the kill window closed on all {attempts} attempts"
+    )
 
 
-def test_the_job_log_rotates_and_history_survives_rotation(scratch, scratch_index, tmp_path):
+def test_the_job_log_rotates_and_history_survives_rotation(
+    scratch, scratch_index, tmp_path
+):
     """Stage 8: the job log rotates at size (`DIGUP_SERVER_JOB_LOG_SIZE`); replay reads
     ALL rotations oldest-first, so the job history outlives any rotation. Live shape:
     six jobs with a 900-byte ceiling, then the next boot's `GET /api/v1/jobs` shows
@@ -403,8 +466,11 @@ def test_the_job_log_rotates_and_history_survives_rotation(scratch, scratch_inde
     folder, _ = scratch_index
     config_dir = tmp_path / "rot-cfg"
     ids = []
-    with live_server(_cfg(folder, (scratch,)), config_dir=str(config_dir),
-                     env_extra={"DIGUP_SERVER_JOB_LOG_SIZE": "900"}) as c:
+    with live_server(
+        _cfg(folder, (scratch,)),
+        config_dir=str(config_dir),
+        env_extra={"DIGUP_SERVER_JOB_LOG_SIZE": "900"},
+    ) as c:
         for _ in range(6):
             job_id = c.post("/api/v1/index", json={}).json()["job"]["id"]
             ids.append(job_id)
@@ -416,9 +482,14 @@ def test_the_job_log_rotates_and_history_survives_rotation(scratch, scratch_inde
                 time.sleep(0.5)
             assert state == "done", c.get(f"/api/v1/jobs/{job_id}").json()
     files = [f.name for f in config_dir.iterdir() if f.name.startswith("jobs.jsonl")]
-    assert len(files) >= 2, files                                   # rotation happened
-    with live_server(_cfg(folder, (scratch,)), config_dir=str(config_dir),
-                     env_extra={"DIGUP_SERVER_JOB_LOG_SIZE": "900"}) as replay:
-        history = {j["id"]: j["state"] for j in replay.get("/api/v1/jobs").json()["jobs"]}
-        assert set(ids) <= set(history)                             # every job visible
+    assert len(files) >= 2, files  # rotation happened
+    with live_server(
+        _cfg(folder, (scratch,)),
+        config_dir=str(config_dir),
+        env_extra={"DIGUP_SERVER_JOB_LOG_SIZE": "900"},
+    ) as replay:
+        history = {
+            j["id"]: j["state"] for j in replay.get("/api/v1/jobs").json()["jobs"]
+        }
+        assert set(ids) <= set(history)  # every job visible
         assert all(state == "done" for jid, state in history.items() if jid in ids)

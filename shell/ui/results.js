@@ -265,12 +265,21 @@ function kindIcon(kind) {
   return icon;
 }
 
-/// The helper's JPEG of a page, a frame or a picture, asked for once per file and place.
+/// The helper's JPEG of a page, a frame or a picture, asked for once per file and place. Bounded LRU
+/// (200 entries): the keys carry the requested pixel size, which churns on window resize / DPR change.
 const renders = new Map();
 function rendered(path, kind, loc, pixels) {
   const key = `${path}|${kind}|${loc}|${pixels}`;
-  if (!renders.has(key)) renders.set(key, ask({ op: "render", path, kind, loc, pixels }).then((reply) => reply.image));
-  return renders.get(key);
+  let entry = renders.get(key);
+  if (!entry) {
+    if (renders.size >= 200) renders.delete(renders.keys().next().value);
+    entry = ask({ op: "render", path, kind, loc, pixels }).then((reply) => reply.image);
+    renders.set(key, entry);
+  } else {
+    renders.delete(key);
+    renders.set(key, entry);
+  }
+  return entry;
 }
 
 /// What the helper renders for a result's picture: [kind, place], or null when it has none (documents, audio, code).

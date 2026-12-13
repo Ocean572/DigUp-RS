@@ -63,6 +63,9 @@ def mlx_vlm_source():
 
 class Embedder:
     def __init__(self, model, text_only):
+        # macOS only (MLX): the import fails off Apple silicon by design — the
+        # dependency pins in pyproject.toml are unguarded on purpose, so a
+        # Linux/Windows `uv sync` never resolves this worker silently.
         import mlx.core as mx
 
         self.mx = mx
@@ -90,8 +93,17 @@ class Embedder:
         if text_only:
             # The first calls compile kernels (~18 ms instead of ~6 ms): pay that now, while the panel is opening.
             for _ in range(2):
-                self._vectors(self.model(**{k: mx.array(v) for k, v in self.tokenizer(
-                    ["task: search result | query: warm up"], return_tensors="np").items()}))
+                self._vectors(
+                    self.model(
+                        **{
+                            k: mx.array(v)
+                            for k, v in self.tokenizer(
+                                ["task: search result | query: warm up"],
+                                return_tensors="np",
+                            ).items()
+                        }
+                    )
+                )
         self.info = {
             "model": model,
             "revision": Path(path).name,
@@ -109,8 +121,18 @@ class Embedder:
         rows = []
         for i in range(0, len(inputs), BATCH["text"]):
             batch = inputs[i : i + BATCH["text"]]
-            tokens = self.tokenizer(batch, padding=True, truncation=True, max_length=2048, return_tensors="np")
-            rows.append(self._vectors(self.model(**{k: self.mx.array(v) for k, v in tokens.items()})))
+            tokens = self.tokenizer(
+                batch,
+                padding=True,
+                truncation=True,
+                max_length=2048,
+                return_tensors="np",
+            )
+            rows.append(
+                self._vectors(
+                    self.model(**{k: self.mx.array(v) for k, v in tokens.items()})
+                )
+            )
         return np.concatenate(rows), [None] * len(inputs)
 
     def media(self, kind, inputs, budget=None):
@@ -136,12 +158,18 @@ class Embedder:
                         errors.append(None)
                     except Exception as item_error:
                         rows.append(np.zeros((1, DIM), np.float32))
-                        errors.append(f"{type(item_error).__name__}: {item_error}"[:300])
+                        errors.append(
+                            f"{type(item_error).__name__}: {item_error}"[:300]
+                        )
         return np.concatenate(rows), errors
 
     def _media_batch(self, kind, paths):
-        conversations = [[{"role": "user", "content": [{"type": kind, "url": p}]}] for p in paths]
-        inputs = self.processor.apply_chat_template(conversations, tokenize=True, return_dict=True, return_tensors="mlx")
+        conversations = [
+            [{"role": "user", "content": [{"type": kind, "url": p}]}] for p in paths
+        ]
+        inputs = self.processor.apply_chat_template(
+            conversations, tokenize=True, return_dict=True, return_tensors="mlx"
+        )
         return self._vectors(self.model(**inputs))
 
 
@@ -153,7 +181,11 @@ def reply(message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", default="google/embeddinggemma-2")
-    parser.add_argument("--text-only", action="store_true", help="load only the 271M text part (for queries)")
+    parser.add_argument(
+        "--text-only",
+        action="store_true",
+        help="load only the 271M text part (for queries)",
+    )
     args = parser.parse_args()
 
     try:
@@ -161,7 +193,9 @@ def main():
     except Exception as error:
         reply({"ready": False, "error": f"{type(error).__name__}: {error}"})
         return 1
-    log(f"ready in {embedder.info['load_seconds']} s ({'text-only' if args.text_only else 'full'})")
+    log(
+        f"ready in {embedder.info['load_seconds']} s ({'text-only' if args.text_only else 'full'})"
+    )
     reply({"ready": True, "info": embedder.info})
 
     for line in sys.stdin:
@@ -184,13 +218,26 @@ def main():
                 vectors, errors = embedder.media(op, inputs, request.get("budget"))
             else:
                 raise ValueError(f"unknown op {op!r}")
-            reply({
-                "id": request_id, "ok": True, "dim": DIM, "count": len(inputs),
-                "vectors": base64.b64encode(vectors.astype("<f4").tobytes()).decode("ascii"),
-                "errors": errors,
-            })
+            reply(
+                {
+                    "id": request_id,
+                    "ok": True,
+                    "dim": DIM,
+                    "count": len(inputs),
+                    "vectors": base64.b64encode(vectors.astype("<f4").tobytes()).decode(
+                        "ascii"
+                    ),
+                    "errors": errors,
+                }
+            )
         except Exception as error:
-            reply({"id": request_id, "ok": False, "error": f"{type(error).__name__}: {error}"[:500]})
+            reply(
+                {
+                    "id": request_id,
+                    "ok": False,
+                    "error": f"{type(error).__name__}: {error}"[:500],
+                }
+            )
     return 0
 
 

@@ -20,8 +20,8 @@ gallery to browse — 60 photos, meaning search, previews, opening files:
 ```bash
 server/tests/corpus2/build.sh                       # fetch + verify the pinned renders
 cd deploy
-DIGUP_INDEX_DIR=$HOME/Projects/digup-data/index-corpus2 \
-DIGUP_MODELS_DIR=$HOME/Projects/digup-data/models \
+DIGUP_INDEX_DIR=${DIGUP_DATA:-$HOME/digup-data}/index-corpus2 \
+DIGUP_MODELS_DIR=${DIGUP_DATA:-$HOME/digup-data}/models \
 DIGUP_MEDIA_DIR=$PWD/../server/tests/corpus2/media \
 docker compose up -d
 # then: Index now in the UI (http://127.0.0.1:8787/) — 60 photos, ≈ 8 min on 7 CPU cores

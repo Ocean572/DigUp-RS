@@ -113,12 +113,28 @@ impl Scrfd {
         let mut boxes_all: Vec<[f32; 4]> = Vec::new();
         let mut kps_all: Vec<[[f32; 2]; 5]> = Vec::new();
         for (idx, &stride) in self.strides.iter().enumerate() {
-            let scores_view = outs[idx].to_plain_array_view::<f32>()?;
+            // The model's output planes are sha-pinned, but a short output must
+            // decline, not panic: a stride whose planes are missing is skipped.
+            let Some(scores_view) = outs
+                .get(idx)
+                .map(|t| t.to_plain_array_view::<f32>())
+                .transpose()?
+            else {
+                continue;
+            };
             let scores: &[f32] = scores_view.as_slice().unwrap_or(&[]);
-            let bbox_view = outs[idx + self.fmc].to_plain_array_view::<f32>()?;
+            let Some(bbox_view) = outs
+                .get(idx + self.fmc)
+                .map(|t| t.to_plain_array_view::<f32>())
+                .transpose()?
+            else {
+                continue;
+            };
             let bbox: &[f32] = bbox_view.as_slice().unwrap_or(&[]);
             let kps_view = if self.use_kps {
-                Some(outs[idx + self.fmc * 2].to_plain_array_view::<f32>()?)
+                outs.get(idx + self.fmc * 2)
+                    .map(|t| t.to_plain_array_view::<f32>())
+                    .transpose()?
             } else {
                 None
             };
@@ -129,10 +145,21 @@ impl Scrfd {
             let sc = scores.get(..n).unwrap_or(scores);
             let bb = bbox.get(..n * 4).unwrap_or(bbox);
             let kp = kps.map(|k| k.get(..n * 10).unwrap_or(k));
+            // Same belt-and-braces for the anchor decode below: it reads sc[a],
+            // bb[a*4..a*4+4] and kp[a*10..a*10+10], so the loop stops at the
+            // shortest plane an anchor needs (a truncated tensor yields fewer
+            // faces, never a panic).
+            let usable = sc
+                .len()
+                .min(bb.len() / 4)
+                .min(kp.map_or(usize::MAX, |k| k.len() / 10));
             let mut a = 0usize;
-            for gy in 0..fh {
+            'anchors: for gy in 0..fh {
                 for gx in 0..fw {
                     for _ in 0..self.num_anchors {
+                        if a >= usable {
+                            break 'anchors;
+                        }
                         let s = sc[a];
                         if s >= DET_THRESH {
                             let cx = (gx * stride) as f32;
@@ -173,9 +200,12 @@ impl Scrfd {
         // with the +1px areas of `scrfd.py::nms`.
         let mut order: Vec<usize> = (0..scores_all.len()).collect();
         order.sort_by(|&i, &j| {
+            // A NaN score (a corrupt blob, though the models are sha-pinned)
+            // compares Equal rather than panicking — the crate's convention
+            // (face_store.rs), and stable sort keeps the tie order anyway.
             scores_all[j]
                 .partial_cmp(&scores_all[i])
-                .unwrap()
+                .unwrap_or(std::cmp::Ordering::Equal)
                 .then(i.cmp(&j))
         });
         let mut keep: Vec<usize> = Vec::new();

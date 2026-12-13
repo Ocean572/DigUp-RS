@@ -364,9 +364,6 @@ impl IndexService {
     /// Issue #7a: a watcher burst on the RUNNING helper: reconcile only these folders
     /// (`sync ["dir", …]` on stdin, the scoped verb). No live helper, or its folders
     /// differ: `run` starts one, whose startup pass is the full sync.
-    /// Issue #7a: a watcher burst on the RUNNING helper: reconcile only these folders
-    /// (`sync ["dir", …]` on stdin, the scoped verb). No live helper, or its folders
-    /// differ: `run` starts one, whose startup pass is the full sync.
     pub fn run_scoped(&self, launch: &Launch, dirs: &[PathBuf]) -> Result<(), String> {
         // The verb is a JSON array, and serde serializes a path by its UTF-8 `str`: a folder
         // named by an SMB/FTP/GBK restore (the common source on Linux) makes the scoped verb

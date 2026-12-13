@@ -25,9 +25,9 @@ class EngineConfig:
     index: str
     roots: tuple[str, ...]
     binary: str = "digup"
-    excluded: tuple[str, ...] = ()            # --exclude
+    excluded: tuple[str, ...] = ()  # --exclude
     excluded_extensions: tuple[str, ...] = ()  # --exclude-ext ("jpg,heic")
-    models_dir: str | None = None             # DIGUP_MODELS
+    models_dir: str | None = None  # DIGUP_MODELS
     encoder_idle: float = DEFAULT_ENCODER_IDLE
 
     def env(self) -> dict[str, str]:
@@ -37,28 +37,43 @@ class EngineConfig:
             env["DIGUP_MODELS"] = self.models_dir
         return env
 
-    def search_argv(self) -> list[str]:
-        argv = [self.binary, "search-service", *self.roots,
-                "--index", self.index, "--encoder-idle", f"{self.encoder_idle:g}"]
+    def _with_excludes(self, argv: list[str]) -> list[str]:
+        """The excludes ride along — the SAME list every verb gets (stage-12 §11.3:
+        "the forecast must describe the tree the indexer WOULD walk"). Measured
+        2026-11-08 on the Nextcloud pilot: without them the job walked the tree's
+        appdata folder — 1,470,439 preview files — while estimate (which had them)
+        reported 131,972. The engine's shared parser accepts --exclude/--exclude-ext
+        on index-service as well."""
         if self.excluded:
             argv += sum([["--exclude", p] for p in self.excluded], [])
         if self.excluded_extensions:
             argv += ["--exclude-ext", ",".join(self.excluded_extensions)]
         return argv
 
-    def index_argv(self, *, backfill: bool = False, prune: bool = False,
-                   memory_limit_mb: int | None = None, time_limit_s: int | None = None,
-                   new_limit: int | None = None, linger_s: float | None = None) -> list[str]:
+    def search_argv(self) -> list[str]:
+        argv = [
+            self.binary,
+            "search-service",
+            *self.roots,
+            "--index",
+            self.index,
+            "--encoder-idle",
+            f"{self.encoder_idle:g}",
+        ]
+        return self._with_excludes(argv)
+
+    def index_argv(
+        self,
+        *,
+        backfill: bool = False,
+        prune: bool = False,
+        memory_limit_mb: int | None = None,
+        time_limit_s: int | None = None,
+        new_limit: int | None = None,
+        linger_s: float | None = None,
+    ) -> list[str]:
         argv = [self.binary, "index-service", *self.roots, "--index", self.index]
-        # The excludes ride along — the SAME list estimate and search get (stage-12 §11.3:
-        # "the forecast must describe the tree the indexer WOULD walk"). Measured 2026-11-08
-        # on the Nextcloud pilot: without them the job walked the tree's appdata folder —
-        # 1,470,439 preview files — while estimate (which had them) reported 131,972.
-        # The engine's shared parser accepts --exclude/--exclude-ext on index-service.
-        if self.excluded:
-            argv += sum([["--exclude", p] for p in self.excluded], [])
-        if self.excluded_extensions:
-            argv += ["--exclude-ext", ",".join(self.excluded_extensions)]
+        argv = self._with_excludes(argv)
         if backfill:
             argv.append("--backfill")
         if prune:
@@ -79,9 +94,15 @@ class EngineConfig:
     def find_argv(self, reference: str, flags: tuple[str, ...] = ()) -> list[str]:
         # `digup find <photo> [--in DIR]... [--ext EXT] [--strong] [--json]` (#162/#121):
         # the roots ride --in (the shared parser's list flag), the reference is positional.
-        return [self.binary, "find", reference,
-                *sum([["--in", r] for r in self.roots], []),
-                "--index", self.index, *flags]
+        return [
+            self.binary,
+            "find",
+            reference,
+            *sum([["--in", r] for r in self.roots], []),
+            "--index",
+            self.index,
+            *flags,
+        ]
 
     def estimate_argv(self) -> list[str]:
         # `estimate --json` is a ParentWatch helper: it exits at once when its parent is
@@ -89,16 +110,20 @@ class EngineConfig:
         # children, never through a PID-1 shell wrapper — so the JSON path is the right one
         # here. (The Stage-2 "silent estimate --json" report was exactly this: a script
         # running as PID 1. ParentWatch working as designed; reconnaissance §15 item 8.)
-        # The excludes ride along (stage-12 §11.3, measured on the Nextcloud pilot): the
-        # forecast must describe the tree the indexer WOULD walk — an estimate counting the
-        # folders the job will exclude is a forecast of work nobody will do.
         argv = [self.binary, "estimate", *self.roots, "--index", self.index]
-        if self.excluded:
-            argv += sum([["--exclude", p] for p in self.excluded], [])
-        if self.excluded_extensions:
-            argv += ["--exclude-ext", ",".join(self.excluded_extensions)]
+        argv = self._with_excludes(argv)
         return argv + ["--json"]
 
     def speed_argv(self, *, when_quiet_s: float = 5.0, tries: int = 3) -> list[str]:
-        return [self.binary, "speed", "--model", "--json", "--when-quiet", f"{when_quiet_s:g}",
-                "--tries", str(tries), "--index", self.index]
+        return [
+            self.binary,
+            "speed",
+            "--model",
+            "--json",
+            "--when-quiet",
+            f"{when_quiet_s:g}",
+            "--tries",
+            str(tries),
+            "--index",
+            self.index,
+        ]

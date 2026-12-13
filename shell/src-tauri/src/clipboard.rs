@@ -22,14 +22,19 @@ pub fn copy_file(window: &tauri::WebviewWindow, path: &Path) -> Result<(), Strin
     let names: Vec<u16> = native.as_os_str().encode_wide().chain([0, 0]).collect();
     let header = std::mem::size_of::<DROPFILES>();
     let owner = window.hwnd().map_err(|error| error.to_string())?.0 as _;
-    // SAFETY: the memory is allocated for the header and the names and written within that; once the clipboard has it,
-    // it's the clipboard's (freed here only when it didn't take it).
+    // SAFETY: the memory is allocated for the header and the names and written within that, and the lock's result is
+    // null-checked before it is written through; once the clipboard has it, it's the clipboard's (freed here only when
+    // it didn't take it).
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, header + names.len() * 2);
         if memory.is_null() {
             return Err("no memory for the clipboard".into());
         }
         let start = GlobalLock(memory) as *mut u8;
+        if start.is_null() {
+            GlobalFree(memory);
+            return Err("the clipboard memory could not be locked".into());
+        }
         start.cast::<DROPFILES>().write(DROPFILES {
             pFiles: header as u32,
             pt: POINT { x: 0, y: 0 },
@@ -111,18 +116,20 @@ pub fn copy_text(window: &tauri::WebviewWindow, text: &str) -> Result<(), String
         .chain([0])
         .collect();
     let owner = window.hwnd().map_err(|error| error.to_string())?.0 as _;
-    // SAFETY: the block is sized for the text and its NUL and written within that; once the
-    // clipboard takes it, it owns it (freed here only when it didn't).
+    // SAFETY: the block is sized for the text and its NUL and written within that, and the lock's result is
+    // null-checked before it is written through; once the clipboard takes it, it owns it (freed here only when it
+    // didn't).
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
         if memory.is_null() {
             return Err("no memory for the clipboard".into());
         }
-        std::ptr::copy_nonoverlapping(
-            wide.as_ptr().cast::<u8>(),
-            GlobalLock(memory) as *mut u8,
-            wide.len() * 2,
-        );
+        let start = GlobalLock(memory) as *mut u8;
+        if start.is_null() {
+            GlobalFree(memory);
+            return Err("the clipboard memory could not be locked".into());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), start, wide.len() * 2);
         GlobalUnlock(memory);
         // The window owns the clipboard: without an owner, Windows won't take the data.
         if OpenClipboard(owner) == 0 {

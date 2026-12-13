@@ -937,7 +937,7 @@ fn engine_answers_match_core() {
 /// BLANK pages byte-identical to the pinned bytes (`bb8e8290…`) and its page carrying text
 /// differently (`8f6b1f90…` against the pinned `4160539…`) — the outlines are what the host
 /// provides, not what the engine decides. The macOS engine path renders pages through PDFKit, the
-/// Apple stack `crates/platform` carries, so the rendered picture bytes are deferred with it.
+/// Apple stack, so the rendered picture bytes are deferred with it.
 ///
 /// Deferred means THAT fact only, and only the `sha` fields: every `sha` in these answers is a
 /// rendered page PNG or a preview JPEG (see `page_row`, `run_scenario`). Page text, `garbled`,

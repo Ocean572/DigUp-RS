@@ -42,7 +42,11 @@ services:
       args:
         BASE_IMAGE: ${CUDA_BASE:-nvidia/cuda:12.4.1-devel-ubuntu22.04}
         CUDA_RUNTIME_IMAGE: ${CUDA_RUNTIME_IMAGE:-nvidia/cuda:12.4.1-runtime-ubuntu22.04}
-        CUDA_ARCHS: ${CUDA_ARCHS:-native}
+        # Fat-list default (61…90, the published image's own list): the builder's apt
+        # cmake 3.22.1 rejects `native` and dotted forms alike (header, measured
+        # 2026-11-04) — a `native` default died at CMake configure. Override with a
+        # plain card number for one card.
+        CUDA_ARCHS: ${CUDA_ARCHS:-61,70,75,80,86,89,90}
         RUST_VERSION: ${RUST_VERSION:-1.99.1}
     environment:
       NVIDIA_VISIBLE_DEVICES: ${DIGUP_NVIDIA_GPU:-all}

@@ -429,11 +429,11 @@ impl Indexer {
         {
             // The honest base: full crawl, then fill the snapshot from the prefilter —
             // the same law, so the pairs the gate compares are pairs the walk produced.
-            let mut summary = self.sync_scoped(roots, roots, progress)?;
+            let summary = self.sync_scoped(roots, roots, progress)?;
             let facts = digup_core::crawler::dir_facts(roots, &self.options);
             self.record_snapshot(&facts)?;
             self.store.set_dirs_rules(Some(&fingerprint))?;
-            summary.unchanged += 0; // the fill is plumbing; the summary stays the crawl's
+            // The fill is plumbing: the summary stays the crawl's.
             return Ok(summary);
         }
         let facts = digup_core::crawler::dir_facts(roots, &self.options);

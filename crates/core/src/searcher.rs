@@ -269,8 +269,6 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 
-use serde_json::Value;
-
 use crate::code_lookup;
 use crate::db::Sql;
 use crate::index_store::{IndexStore, StoreMode, CODE_FILE};
@@ -626,25 +624,9 @@ impl<'a> Searcher<'a> {
         );
         self.store.db.query(&sql, [Sql::Int(id)], |row| {
             // Swift casts the info JSON to [String: String]; any non-string value fails
-            // the cast, and the whole map falls back to empty (the hit loop's rule).
-            let mut info: HashMap<String, String> = HashMap::new();
-            if let Some(json) = row.text(9) {
-                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&json) {
-                    let mut all_strings = true;
-                    let mut entries: HashMap<String, String> = HashMap::new();
-                    for (key, value) in map {
-                        match value {
-                            Value::String(text) => {
-                                entries.insert(key, text);
-                            }
-                            _ => all_strings = false,
-                        }
-                    }
-                    if all_strings {
-                        info = entries;
-                    }
-                }
-            }
+            // the cast, and the whole map falls back to empty (the hit loop's rule — the
+            // one parse law is `IndexStore::parse_info`).
+            let info = IndexStore::parse_info(row.text(9));
             detail = Some(SegmentDetail {
                 segment_id: row.int(0),
                 path: row.text(1).unwrap_or_default(),
@@ -1327,25 +1309,9 @@ impl<'a> Searcher<'a> {
                 Ok(())
             })?;
             // Swift casts the info JSON to [String: String]; any non-string value fails
-            // the cast, and the whole map falls back to empty.
-            let mut info: HashMap<String, String> = HashMap::new();
-            if let Some(json) = &info_json {
-                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json) {
-                    let mut all_strings = true;
-                    let mut entries: HashMap<String, String> = HashMap::new();
-                    for (key, value) in map {
-                        match value {
-                            Value::String(text) => {
-                                entries.insert(key, text);
-                            }
-                            _ => all_strings = false,
-                        }
-                    }
-                    if all_strings {
-                        info = entries;
-                    }
-                }
-            }
+            // the cast, and the whole map falls back to empty (the one parse law is
+            // `IndexStore::parse_info`).
+            let info = IndexStore::parse_info(info_json);
             let mut segment = SegmentKind::Name;
             let mut loc: Option<f64> = None;
             let mut loc_end: Option<f64> = None;
@@ -2040,7 +2006,7 @@ mod tests {
     /// environment on the same fixture, with a coarse absolute ceiling beside it. An absolute
     /// floor alone is not a runner-grade pin (measured 2026-11-30, ci.yml run 46367111707):
     /// the streamed child cost 36,916 kB on the GitHub runner against the 36,864 kB floor
-    /// measured on ai-ubuntu-computer — 52 kB over, and the same shape on this box the same
+    /// measured on the dev box — 52 kB over, and the same shape on this box the same
     /// day measured **36,460 kB**, 404 kB under the floor it had been passing by 3.6 MB. The
     /// floor is box state, not code: the vectors are read through the 1 GiB mmap so touching
     /// the file's pages lands in RSS (page-cache state), and kernels report RSS in coarser

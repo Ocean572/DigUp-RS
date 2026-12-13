@@ -118,16 +118,15 @@ Combine modular Compose files to tailor your runtime environment:
 | :--- | :--- |
 | `docker-compose.yml` | Base configuration (builds the server image from source) |
 | `docker-compose.ghcr.yml` | Pulls the prebuilt GHCR image (`ghcr.io/ocean572/digup-server`) without local compilation |
-| `docker-compose.rust.yml` | Pure-Rust runtime (`digup-server` binary serving engine + API + UI with zero Python) |
 | `docker-compose.nvidia.yml` | Enables CUDA build and GPU runtime (`--profile nvidia`) |
 | `docker-compose.lan.yml` | Exposes the server on your local network via `DIGUP_LAN_BIND` |
 
 **Example Deployments:**
 
 ```bash
-# Pure-Rust server exposed on a local LAN IP:
+# Server exposed on a local LAN IP (the base file IS the pure-Rust runtime):
 DIGUP_LAN_BIND=192.168.1.20 docker compose \
-  -f docker-compose.yml -f docker-compose.rust.yml -f docker-compose.lan.yml up -d --build
+  -f docker-compose.yml -f docker-compose.lan.yml up -d --build
 
 # NVIDIA CUDA-accelerated build and runtime:
 docker compose -f docker-compose.yml -f docker-compose.nvidia.yml --profile nvidia up -d --build

@@ -487,21 +487,7 @@ impl JsonLinesProcess {
                     .replies
                     .remove(&rid.to_string());
                 // Python: `f"{name}: no reply to {fields.get('op', fields)} within {timeout:g} s"`.
-                let op = fields
-                    .get("op")
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| value.to_string())
-                    })
-                    .unwrap_or_else(|| Value::Object(fields.clone()).to_string());
-                return Err(ProtocolError::Timeout(format!(
-                    "{}: no reply to {} within {} s",
-                    self.name,
-                    op,
-                    format_gf64(timeout.as_secs_f64())
-                )));
+                return Err(self.timeout_error(fields, timeout));
             }
             let (next, outcome) = self
                 .inner
@@ -517,23 +503,31 @@ impl JsonLinesProcess {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .replies
                     .remove(&rid.to_string());
-                let op = fields
-                    .get("op")
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| value.to_string())
-                    })
-                    .unwrap_or_else(|| Value::Object(fields.clone()).to_string());
-                return Err(ProtocolError::Timeout(format!(
-                    "{}: no reply to {} within {} s",
-                    self.name,
-                    op,
-                    format_gf64(timeout.as_secs_f64())
-                )));
+                return Err(self.timeout_error(fields, timeout));
             }
         }
+    }
+
+    /// The timeout refusal (Python's `f"{name}: no reply to {fields.get('op', fields)}
+    /// within {timeout:g} s"`), built once for both exits of `request` — the
+    /// pre-wait deadline check and the post-wait timeout. The message bytes are
+    /// pinned (the Python suite reads them), so the two sites must stay identical.
+    fn timeout_error(&self, fields: &Map<String, Value>, timeout: Duration) -> ProtocolError {
+        let op = fields
+            .get("op")
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| value.to_string())
+            })
+            .unwrap_or_else(|| Value::Object(fields.clone()).to_string());
+        ProtocolError::Timeout(format!(
+            "{}: no reply to {} within {} s",
+            self.name,
+            op,
+            format_gf64(timeout.as_secs_f64())
+        ))
     }
 
     /// A plain-text command (`index-service`: "sync", "stop", "backfill on", …).

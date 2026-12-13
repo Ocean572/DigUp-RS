@@ -89,7 +89,7 @@ use cli::CliError;
 use config::{format_gf64, EngineConfig, ServerConfig};
 use jobs::{JobBusy, JobRunner};
 use media::{HitCache, HitEntry, INLINE_KINDS};
-use security::{Auth, AuthState};
+use security::{read_auth, write_auth, Auth, AuthState};
 use service::{CallError, SearchService};
 use targets::{Target, MAIN_TARGET};
 
@@ -101,6 +101,14 @@ use targets::{Target, MAIN_TARGET};
 pub struct StatusCache {
     ttl: Duration,
     inner: Mutex<HashMap<String, (Instant, Value)>>,
+    /// Single-flight (the review's §2.2): ONE fetcher per key. The cache lock
+    /// is never held across the 60 s `cli::status` subprocess — a wedged
+    /// engine used to serialize every /status, /health and /targets caller
+    /// behind it (plus a double clone per miss). Late arrivals on the same key
+    /// block on the filler's per-key lock, then serve the entry it inserted
+    /// (or fetch themselves if it failed). Keys are deployment configs —
+    /// bounded like the cache itself.
+    flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl StatusCache {
@@ -108,6 +116,7 @@ impl StatusCache {
         Self {
             ttl,
             inner: Mutex::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
         }
     }
 
@@ -127,23 +136,48 @@ impl StatusCache {
                 .unwrap_or("None".into()),
             format_gf64(cfg.encoder_idle)
         );
-        let mut map = self
+        if let Some(data) = self.cached(&key) {
+            return Ok(data);
+        }
+        // Single-flight the miss OUTSIDE the cache lock: claim the key's
+        // flight, re-check under it (another filler may have just inserted),
+        // then fetch. The flights lock is released before the subprocess.
+        let flight = {
+            let mut flights = self
+                .flights
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            flights.entry(key.clone()).or_default().clone()
+        };
+        let _guard = flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(data) = self.cached(&key) {
+            return Ok(data);
+        }
+        let data = cli::status(cfg, Duration::from_secs(60))?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, (Instant::now(), data.clone()));
+        Ok(data)
+    }
+
+    /// The fresh entry for a key, if any — the cache lock is held for the
+    /// lookup and the clone only, never across a fetch. The TTL law is
+    /// unchanged: `now - stamp > ttl` refreshes; equality serves the cache
+    /// (Python's `>`).
+    fn cached(&self, key: &str) -> Option<Value> {
+        let map = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
-        if let Some((stamp, data)) = map.get(&key) {
-            // `now - stamp > ttl` refreshes; equality serves the cache (Python's `>`).
-            if now
-                .checked_duration_since(*stamp)
+        map.get(key).and_then(|(stamp, data)| {
+            now.checked_duration_since(*stamp)
                 .is_none_or(|age| age <= self.ttl)
-            {
-                return Ok(data.clone());
-            }
-        }
-        let data = cli::status(cfg, Duration::from_secs(60))?;
-        map.insert(key, (Instant::now(), data.clone()));
-        Ok(data.clone())
+                .then(|| data.clone())
+        })
     }
 }
 
@@ -878,7 +912,7 @@ struct FileOptions {
     mount: bool,
 }
 
-fn file_response(
+async fn file_response(
     path: &Path,
     media_type: &str,
     headers: Vec<(HeaderName, HeaderValue)>,
@@ -891,7 +925,11 @@ fn file_response(
         live_size,
         mount,
     } = opts;
-    let meta = match std::fs::metadata(path) {
+    // The stat rides tokio's fs (the review's §2.2): a blocking `std::fs`
+    // metadata on a tokio worker stalls the pool on a slow mount; the answer's
+    // bytes and headers are unchanged (tokio::fs::metadata IS std::fs::metadata,
+    // off the worker).
+    let meta = match tokio::fs::metadata(path).await {
         Ok(meta) => meta,
         Err(_) => {
             return (
@@ -1020,11 +1058,14 @@ fn file_response(
 
     if let media::Span::Range(start, end) = app_span {
         // 206 chunked (no content-length) — a 20 GB clip streams.
-        use std::io::Seek;
-        let Ok(mut file) = std::fs::File::open(path) else {
+        // The open + seek + reads ride tokio's fs (the review's §2.2: the
+        // blocking std::fs pair stalled tokio workers; `span_stream` now reads
+        // through AsyncRead, so the 206 path matches the 200 path's tokio::fs).
+        use tokio::io::{AsyncSeekExt, SeekFrom};
+        let Ok(mut file) = tokio::fs::File::open(path).await else {
             return ApiError::Internal.into_response();
         };
-        if file.seek(std::io::SeekFrom::Start(start as u64)).is_err() {
+        if file.seek(SeekFrom::Start(start as u64)).await.is_err() {
             return ApiError::Internal.into_response();
         }
         // Chunked at 1 MiB pieces: a media element's seek answer must not carry a
@@ -1104,11 +1145,11 @@ fn file_response(
             // the wrapper never has: FileResponse seeks and iterates). With
             // content-length riding, the piece sizes are wire-invisible; the span is
             // read piece by piece, the answer bytes identical.
-            use std::io::Seek;
-            let Ok(mut file) = std::fs::File::open(path) else {
+            use tokio::io::{AsyncSeekExt, SeekFrom};
+            let Ok(mut file) = tokio::fs::File::open(path).await else {
                 return ApiError::Internal.into_response();
             };
-            if file.seek(std::io::SeekFrom::Start(start as u64)).is_err() {
+            if file.seek(SeekFrom::Start(start as u64)).await.is_err() {
                 return ApiError::Internal.into_response();
             }
             let span = (end - start + 1) as usize;
@@ -1134,10 +1175,9 @@ fn file_response(
             let body = if head {
                 Body::empty()
             } else {
-                match std::fs::File::open(path) {
+                match tokio::fs::File::open(path).await {
                     Ok(file) => Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
-                        tokio::fs::File::from_std(file),
-                        1 << 16,
+                        file, 1 << 16,
                     )),
                     Err(_) => {
                         return (
@@ -1361,11 +1401,7 @@ async fn api_gate(State(app): State<Shared>, req: Request, next: Next) -> Respon
     // target and nothing else; mutating routes (index/estimate) accept an
     // app token only for its own target.
     if guarded {
-        let auth = app
-            .auth
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let auth = read_auth(&app.auth).clone();
         if auth.enabled() {
             let admin_route = security::ADMIN_ROUTES
                 .iter()
@@ -3059,6 +3095,7 @@ async fn preview(
             mount: false,    // no conditional 304 on a FileResponse answer
         },
     )
+    .await
 }
 
 /// `GET /api/v1/media/{media_id}/text` — the segment's text, the engine's
@@ -3127,7 +3164,7 @@ async fn media_file(
     let inside = roots
         .iter()
         .map(|root| targets::resolve(root))
-        .any(|root| resolved == root || resolved.starts_with(&format!("{root}/")));
+        .any(|root| targets::contains(&root, &resolved));
     // The cover-card seam (round eleven, 2026-11-27): the People grid's pre-rendered
     // cards are the faces home's files (`<config>/faces/<home-hash>/covers/<person>.jpg`),
     // beside face.sqlite — faces data, not crawl data. They ride the CONSENT wall (only
@@ -3138,13 +3175,10 @@ async fn media_file(
     // that already reads the whole face store.
     let faces_cover = {
         let home = targets::resolve(&app.cfg.config.join("faces").to_string_lossy());
-        match resolved.strip_prefix(&format!("{home}/")) {
-            Some(relative) => {
-                let segments: Vec<&str> = relative.split('/').collect();
-                segments.len() == 3 && segments[1] == "covers"
-            }
-            None => false,
-        }
+        targets::relative_to(&home, &resolved).is_some_and(|relative| {
+            let segments: Vec<&str> = relative.split(std::path::MAIN_SEPARATOR).collect();
+            segments.len() == 3 && segments[1] == "covers"
+        })
     };
     if !(inside || faces_cover) {
         return ApiError::http(
@@ -3156,9 +3190,10 @@ async fn media_file(
     // The type, the size, the span — from one open (fstat of the live
     // handle: a replacement mid-request cannot make the headers lie about
     // the bytes). FileNotFoundError/IsADirectoryError/PermissionError all
-    // become the same honest 404.
-    let live_size = match std::fs::File::open(&resolved) {
-        Ok(handle) => match handle.metadata() {
+    // become the same honest 404. The open rides tokio's fs (the review's
+    // §2.2: no blocking std::fs on a tokio worker).
+    let live_size = match tokio::fs::File::open(&resolved).await {
+        Ok(handle) => match handle.metadata().await {
             Ok(meta) if meta.is_file() => meta.len() as i64,
             _ => {
                 return ApiError::http(
@@ -3222,6 +3257,7 @@ async fn media_file(
             mount: false, // FileResponse/StreamingResponse: NO conditional 304
         },
     )
+    .await
 }
 
 /// The first occurrence of a query param (FastAPI's `Query` on
@@ -3258,10 +3294,7 @@ fn admin_scope(app: &App, ctx: &Ctx, bearer: Option<&str>) -> Result<(), ApiErro
     if ctx.principal == "admin" || ctx.principal == "admin (read scope)" {
         return Ok(());
     }
-    let auth = app
-        .auth
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let auth = read_auth(&app.auth);
     if let (Some(admin), Some(supplied)) = (auth.admin.as_deref(), bearer) {
         if !admin.is_empty() && security::tokens_match(admin, supplied) {
             return Ok(());
@@ -3421,10 +3454,7 @@ async fn register_target(
     // targets keep their env token; minted keys persist 0600.
     let key = format!("app:{}", target.name);
     let token = {
-        let mut auth = app
-            .auth
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut auth = write_auth(&app.auth);
         let existing = auth
             .readers
             .iter()
@@ -3509,11 +3539,7 @@ async fn tokens_endpoint(
     headers: HeaderMap,
 ) -> Response {
     let principal = ctx.principal.clone();
-    let auth = app
-        .auth
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+    let auth = read_auth(&app.auth).clone();
     if (principal.is_empty() || principal == "none") && !security::env_secrets(&auth) {
         return Json(tokens_payload(&auth)).into_response();
     }
@@ -3536,11 +3562,7 @@ async fn rotate_tokens(
     if let Err(error) = admin_scope(&app, &ctx, security::bearer_of(&headers).as_deref()) {
         return error.into_response();
     }
-    let auth = app
-        .auth
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+    let auth = read_auth(&app.auth).clone();
     let rotated = match security::rotate_minted(&auth, &app.cfg.config) {
         Ok(Some(rotated)) => rotated,
         Ok(None) => {
@@ -3552,9 +3574,7 @@ async fn rotate_tokens(
         }
         Err(_) => return ApiError::Internal.into_response(),
     };
-    *app.auth
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = rotated.clone();
+    *write_auth(&app.auth) = rotated.clone();
     let mut payload = match tokens_payload(&rotated) {
         Value::Object(payload) => payload,
         _ => Map::new(),
@@ -3601,7 +3621,7 @@ async fn fallback(State(app): State<Shared>, req: Request) -> Response {
     let head = method == Method::HEAD;
     if method == Method::GET || head {
         if let Some(root) = &app.ui {
-            if let Some(response) = static_file(root, &path, req.headers(), head) {
+            if let Some(response) = static_file(root, &path, req.headers(), head).await {
                 return response;
             }
         }
@@ -3615,7 +3635,12 @@ async fn fallback(State(app): State<Shared>, req: Request) -> Response {
 // measured Chrome lesson: without the header, reloads served a stylesheet
 // the server no longer had; revalidation on every load is what makes an
 // upgrade land).
-fn static_file(root: &Path, url_path: &str, headers: &HeaderMap, head: bool) -> Option<Response> {
+async fn static_file(
+    root: &Path,
+    url_path: &str,
+    headers: &HeaderMap,
+    head: bool,
+) -> Option<Response> {
     let decoded = percent_decode(url_path);
     let mut target = root.to_path_buf();
     for part in decoded.split('/') {
@@ -3641,18 +3666,21 @@ fn static_file(root: &Path, url_path: &str, headers: &HeaderMap, head: bool) -> 
         return None;
     }
     let media_type = static_type(&file);
-    Some(file_response(
-        &file,
-        media_type,
-        vec![(CACHE_CONTROL, HeaderValue::from_static("no-cache"))],
-        headers,
-        FileOptions {
-            head,
-            cap_span: false,
-            live_size: None, // StaticFiles stats its own
-            mount: true,     // the mount is where the conditional 304 lives
-        },
-    ))
+    Some(
+        file_response(
+            &file,
+            media_type,
+            vec![(CACHE_CONTROL, HeaderValue::from_static("no-cache"))],
+            headers,
+            FileOptions {
+                head,
+                cap_span: false,
+                live_size: None, // StaticFiles stats its own
+                mount: true,     // the mount is where the conditional 304 lives
+            },
+        )
+        .await,
+    )
 }
 // ── startup / shutdown (uvicorn's exact sequence) ────────────────────────────
 
@@ -4200,8 +4228,8 @@ mod tests {
     /// 416) rides the LIVE HANDLE's fstat (api.py:739); the starlette layer
     /// (FileResponse) stats the path itself. The audit-base ran one number
     /// (its own stat) through both.
-    #[test]
-    fn the_app_span_answers_print_the_live_handle_size() {
+    #[tokio::test]
+    async fn the_app_span_answers_print_the_live_handle_size() {
         use super::media::{parse_range, Span};
         use super::{file_response, header, FileOptions};
         use axum::http::HeaderMap;
@@ -4237,7 +4265,8 @@ mod tests {
             owned(),
             &range("bytes=0-9"),
             opts(false, true, Some(15), false),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 206);
         assert_eq!(resp.headers().get("content-range").unwrap(), "bytes 0-9/15");
         assert_eq!(
@@ -4253,7 +4282,8 @@ mod tests {
             owned(),
             &range("bytes=10-20"),
             opts(false, true, Some(15), false),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 206);
         assert_eq!(
             resp.headers().get("content-range").unwrap(),
@@ -4273,7 +4303,8 @@ mod tests {
             owned(),
             &range("bytes=15-18"),
             opts(false, true, Some(15), false),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 416);
         assert_eq!(resp.headers().get("content-range").unwrap(), "bytes */15");
         assert_eq!(resp.headers().get("accept-ranges").unwrap(), "bytes");
@@ -4287,7 +4318,8 @@ mod tests {
             owned(),
             &HeaderMap::new(),
             opts(false, true, Some(15), false),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 200);
         assert_eq!(resp.headers().get("content-length").unwrap(), "20");
         let _ = std::fs::remove_dir_all(&dir);
@@ -4299,8 +4331,8 @@ mod tests {
     /// keeps ONLY NOT_MODIFIED_HEADERS. The audit-base 304'd every
     /// `file_response` call — media `/file` and `/preview` included — with
     /// the full header set.
-    #[test]
-    fn the_conditional_304_lives_only_in_the_mount_and_keeps_only_not_modified_headers() {
+    #[tokio::test]
+    async fn the_conditional_304_lives_only_in_the_mount_and_keeps_only_not_modified_headers() {
         use super::{etag_of, file_response, header, FileOptions};
         use axum::http::HeaderMap;
         let opts = |head: bool, cap_span: bool, live_size: Option<i64>, mount: bool| FileOptions {
@@ -4338,7 +4370,8 @@ mod tests {
             mount(),
             &inm(&etag),
             opts(false, false, None, true),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 304);
         let headers = resp.headers();
         // NOT_MODIFIED_HEADERS (staticfiles.py:24-31): of the mount answer's
@@ -4363,7 +4396,8 @@ mod tests {
                 mount(),
                 &inm(probe),
                 opts(false, false, None, true),
-            );
+            )
+            .await;
             assert_eq!(resp.status(), 304, "the probe {probe} must 304");
         }
         assert_eq!(
@@ -4374,6 +4408,7 @@ mod tests {
                 &inm("foo"),
                 opts(false, false, None, true),
             )
+            .await
             .status(),
             200
         );
@@ -4394,6 +4429,7 @@ mod tests {
                 &hm,
                 opts(false, false, None, true),
             )
+            .await
             .status(),
             200
         );
@@ -4410,6 +4446,7 @@ mod tests {
                 &hm,
                 opts(false, false, None, true),
             )
+            .await
             .status(),
             304
         );
@@ -4427,6 +4464,7 @@ mod tests {
                 &hm,
                 opts(false, false, None, true),
             )
+            .await
             .status(),
             200
         );
@@ -4448,7 +4486,8 @@ mod tests {
             media(),
             &inm(&etag),
             opts(false, true, None, false),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 200);
         assert_eq!(resp.headers().get("etag").unwrap(), etag.as_str());
         let mut hm = inm(&etag);
@@ -4460,7 +4499,8 @@ mod tests {
             media(),
             &hm,
             opts(false, true, Some(17), false),
-        );
+        )
+        .await;
         assert_eq!(resp.status(), 206);
         assert_eq!(resp.headers().get("content-range").unwrap(), "bytes 0-9/17");
         let _ = std::fs::remove_dir_all(&dir);

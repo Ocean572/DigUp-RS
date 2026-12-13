@@ -31,6 +31,11 @@ pub struct CrawlReport {
     /// for "deleted" and dropped rows whose files were on disk. The paths ride to the sync,
     /// which keeps rows under them like the vanished roots; they are NOT relayed on the wire.
     pub scan_failures: HashSet<String>,
+    /// Git was not found (`paths::find_program` answered None) although a code crawl consulted
+    /// it: the git-kept-files filter could not apply, so everything in a repo counts. The
+    /// index-shape change the filter's absence makes is reported ONCE here, not silent (review
+    /// 2026-12-13 §2.1 — the Windows case the old hardcoded `/usr/bin:/bin` PATH hid).
+    pub git_missing: bool,
 }
 
 impl CrawlReport {
@@ -134,13 +139,29 @@ struct GitRepos {
     files: HashMap<String, Option<HashSet<String>>>,
     /// Folder → the repo it's in, as the walk found them.
     repo_of: HashMap<String, Option<String>>,
+    /// Git was not found (`paths::find_program` answered None): the git-kept-files filter
+    /// cannot apply — the crawl report carries this once so the shape change is not silent.
+    git_missing: bool,
 }
+
+/// The config-neutralization values, spelled per platform (review 2026-12-13 §2.1): `/dev/null`
+/// on unix, `NUL` on Windows — git reads the global config from it as an empty file, and a hooks
+/// path there finds no hooks, so the neutralization holds on both.
+#[cfg(not(windows))]
+const HOOKS_PATH_ARG: &str = "core.hooksPath=/dev/null";
+#[cfg(not(windows))]
+const GLOBAL_CONFIG: &str = "/dev/null";
+#[cfg(windows)]
+const HOOKS_PATH_ARG: &str = "core.hooksPath=NUL";
+#[cfg(windows)]
+const GLOBAL_CONFIG: &str = "NUL";
 
 impl GitRepos {
     fn new() -> Self {
         Self {
             files: HashMap::new(),
             repo_of: HashMap::new(),
+            git_missing: false,
         }
     }
 
@@ -149,7 +170,8 @@ impl GitRepos {
         let mut folder = path.to_string();
         loop {
             if Path::new(&folder).join(".git").exists() {
-                self.files.insert(folder.clone(), git_files(&folder));
+                let kept = self.git_files(&folder);
+                self.files.insert(folder.clone(), kept);
                 self.repo_of.insert(path.to_string(), Some(folder));
                 return;
             }
@@ -169,7 +191,8 @@ impl GitRepos {
             .map(|meta| meta.is_dir())
             .unwrap_or(false)
         {
-            self.files.insert(path.to_string(), git_files(path));
+            let kept = self.git_files(path);
+            self.files.insert(path.to_string(), kept);
             self.repo_of
                 .insert(path.to_string(), Some(path.to_string()));
         }
@@ -201,47 +224,54 @@ impl GitRepos {
         };
         !kept.contains(&path[repo.len() + 1..])
     }
-}
 
-/// `GitFiles.list`: paths relative to the repo that git keeps (tracked plus untracked not
-/// ignored), or None when git can't say. A repo that arrived unzipped can name programs in
-/// its config (core.fsmonitor runs for ls-files): those settings are overridden and the
-/// system's and user's config files are left out, so no config git reads here runs anything.
-fn git_files(repo: &str) -> Option<HashSet<String>> {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-            repo,
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("PATH", "/usr/bin:/bin")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    /// `GitFiles.list`: paths relative to the repo that git keeps (tracked plus untracked not
+    /// ignored), or None when git can't say. A repo that arrived unzipped can name programs in
+    /// its config (core.fsmonitor runs for ls-files): those settings are overridden and the
+    /// system's and user's config files are left out, so no config git reads here runs anything.
+    /// Git is resolved with the workspace's program lookup (`paths::find_program` — the
+    /// Windows-correct `.exe` spelling and PATH separator); the old hardcoded `/usr/bin:/bin`
+    /// found nothing on Windows and stopped the filter with no signal — `git_missing` records
+    /// that case once, and the crawl report carries it (the index-shape change is not silent).
+    fn git_files(&mut self, repo: &str) -> Option<HashSet<String>> {
+        let Some(git) = paths::find_program("git") else {
+            self.git_missing = true;
+            return None;
+        };
+        let output = Command::new(&git)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                HOOKS_PATH_ARG,
+                "-C",
+                repo,
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", GLOBAL_CONFIG)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(
+            output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .collect(),
+        )
     }
-    Some(
-        output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|name| !name.is_empty())
-            .map(|name| String::from_utf8_lossy(name).into_owned())
-            .collect(),
-    )
 }
 
 /// `Crawler.crawl`: walk the roots, apply the rules, report what was found and left out.
@@ -316,7 +346,12 @@ pub struct DirFacts {
 /// folder yields no facts — same law: gate descends, the walk reports the failure, the
 /// sync keeps the rows.
 pub fn dir_facts(roots: &[PathBuf], options: &IndexOptions) -> HashMap<String, DirFacts> {
-    let home = paths::home().to_string_lossy().into_owned();
+    // The home-based exclusions need a home; without one (neither HOME nor
+    // USERPROFILE set) they exclude nothing — the old `/root` fallback excluded
+    // nothing on any normal system either.
+    let home = paths::home()
+        .map(|home| home.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let root_paths: Vec<String> = {
         let mut v: Vec<String> = roots
             .iter()
@@ -399,7 +434,12 @@ fn crawl_with(
     progress: &mut dyn FnMut(&CrawlProgress),
     gate: Option<&HashSet<String>>,
 ) -> CrawlReport {
-    let home = paths::home().to_string_lossy().into_owned();
+    // The home-based exclusions need a home; without one (neither HOME nor
+    // USERPROFILE set) they exclude nothing — the old `/root` fallback excluded
+    // nothing on any normal system either.
+    let home = paths::home()
+        .map(|home| home.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut report = CrawlReport::default();
     let mut project_roots: HashSet<String> = HashSet::new();
     let mut repos = GitRepos::new();
@@ -630,10 +670,6 @@ fn crawl_with(
                 }
                 continue;
             }
-            // Foundation skips hidden *files* by not enumerating them; the same filter here.
-            if name.starts_with('.') {
-                continue;
-            }
             // Issue #3: a nested chosen root reaches the same files again; each file is
             // classified and reported once, by the first walk to it.
             if !seen_files.insert(path.clone()) {
@@ -757,6 +793,7 @@ fn crawl_with(
         }
     }
     report.candidates = kept;
+    report.git_missing = repos.git_missing;
     progress(&CrawlProgress {
         checked,
         root: None,

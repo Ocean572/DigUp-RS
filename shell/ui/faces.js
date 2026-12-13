@@ -60,6 +60,8 @@ function cropGeometry(row) {
 
 // MARK: previews (the results.js render seam, its own cache: the settings page loads no results.js)
 
+// Bounded LRU (200 entries), results.js's `renders` law: the keys carry the requested pixel
+// size, which churns on window resize / DPR change.
 const faceRenders = new Map();
 
 /// The helper's own JPEG for a photo, as an asset URL (`ask op:"render"` → reply.image →
@@ -71,10 +73,16 @@ function renderedFace(path, pixels, preset) {
   // the render seam answers, as it always did.
   if (preset) return Promise.resolve(fURL(preset));
   const key = `${path}|${pixels}`;
-  if (!faceRenders.has(key)) {
-    faceRenders.set(key, fAsk({ op: "render", path, kind: "image", loc: null, pixels }).then((reply) => fURL(reply.image)));
+  let entry = faceRenders.get(key);
+  if (!entry) {
+    if (faceRenders.size >= 200) faceRenders.delete(faceRenders.keys().next().value);
+    entry = fAsk({ op: "render", path, kind: "image", loc: null, pixels }).then((reply) => fURL(reply.image));
+    faceRenders.set(key, entry);
+  } else {
+    faceRenders.delete(key);
+    faceRenders.set(key, entry);
   }
-  return faceRenders.get(key);
+  return entry;
 }
 
 /// The face crop: a cw/ch window over the enlarged photo (the server's faceCrop law, DOM-built).

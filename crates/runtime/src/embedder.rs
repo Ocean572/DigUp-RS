@@ -16,13 +16,9 @@ use std::time::Instant;
 
 use crate::backend::{self, threads};
 use crate::ffi;
+use crate::worker::VECTOR_VERSION;
 use crate::worker::{Embedder, Embedding, WorkerInfo};
 use crate::{Error, LlamaModels, Result};
-
-/// `LlamaEmbedder.vectorVersion`: what this pipeline's vectors are (the model files, llama.cpp,
-/// the resizing, the prompts). Indexes record this, not the llama.cpp build, so an update that
-/// leaves the vectors alone keeps them (b11461 made version 1).
-pub const VECTOR_VERSION: i32 = 1;
 
 /// `LlamaEmbedder.budgets`: the vision soft-token budgets an image may be embedded at.
 pub const BUDGETS: [i32; 5] = [70, 140, 280, 560, 1120];

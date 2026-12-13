@@ -6,9 +6,10 @@
 #   DIGUP_LAN_BIND=192.168.1.20 \
 #   docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
 #
-# READ THIS BEFORE USING IT: the server has NO authentication (server/README §7 —
-# localhost-only by design). With this file every device on your network can read the
-# WHOLE indexed library through the UI and the API — searches, previews, paths. Bind a
+# READ THIS BEFORE USING IT: the server has no auth by default — set the token vars
+# (DIGUP_SERVER_TOKEN / DIGUP_SERVER_ADMIN_TOKEN, base file's environment block) before
+# exposing to a LAN. Without them every device on your network can read the WHOLE indexed
+# library through the UI and the API — searches, previews, paths. Bind a
 # single LAN address (the host's own, from `ip -4 route get 8.8.8.8`); do NOT put a
 # wildcard there, and do not use this on a network you do not own — on untrusted
 # networks the §7 shape is an authenticating reverse proxy in front of the loopback
@@ -20,4 +21,4 @@
 services:
   server:
     ports:
-      - "${DIGUP_LAN_BIND:?this file is opt-in by design — set DIGUP_LAN_BIND to the host's own LAN address (e.g. 192.168.1.20); the server has no auth, see the header comment}:${DIGUP_PUBLISH_PORT:-8787}:8787"
+      - "${DIGUP_LAN_BIND:?this file is opt-in by design — set DIGUP_LAN_BIND to the host's own LAN address (e.g. 192.168.1.20); the server has no auth by default — set the token vars first, see the header comment}:${DIGUP_PUBLISH_PORT:-8787}:8787"

@@ -5,7 +5,7 @@ files conftest mounts at /corpus/photos): the server's own roots, the engine's o
 no mocks. The numbers below are measured rows, not expectations — 12 photos → 3 faces
 (`wakeboard-logan.jpg`, `fishing-from-dock-oregon.jpg`, `man-on-dock-with-fish-1900.jpg`),
 each its own person at the default merge threshold 0.5 (measured 2026-11-22 on
-ai-ubuntu-computer, w600k_mbf, the same gate numerics FACES.md pins). A face model is a
+the measured box, w600k_mbf, the same gate numerics FACES.md pins). A face model is a
 **user-supplied, consent-gated** weight (FaceModelFiles pins): the suite needs the pinned
 packs in the models folder — a missing pin fails the scan loudly (503, the daemon's words),
 it never skips quietly.
@@ -46,9 +46,13 @@ import pytest
 from conftest import _cfg, _cli_index
 from support import LiveApp, NO_KEEP_ALIVE_REUSE
 
-# The fixture-measured face rows (measured 2026-11-22, ai-ubuntu-computer, w600k_mbf, merge
+# The fixture-measured face rows (measured 2026-11-22 on the measured box, w600k_mbf, merge
 # 0.5 — the numbers the engine's gate numerics make reproducible on any platform).
-FACE_PHOTOS = {"wakeboard-logan.jpg", "fishing-from-dock-oregon.jpg", "man-on-dock-with-fish-1900.jpg"}
+FACE_PHOTOS = {
+    "wakeboard-logan.jpg",
+    "fishing-from-dock-oregon.jpg",
+    "man-on-dock-with-fish-1900.jpg",
+}
 PHOTO_COUNT = 12
 FACE_COUNT = 3
 CONSENT_SENTENCE = "face recognition is not consented for target 'media'"
@@ -95,7 +99,9 @@ class Faces:
         return self.config_dir / "faces" / digest
 
     def scan(self, body: dict | None = None):
-        return self.client.post("/api/v1/faces/scan", json=body if body is not None else {})
+        return self.client.post(
+            "/api/v1/faces/scan", json=body if body is not None else {}
+        )
 
     def persons(self) -> list[dict]:
         reply = self.client.get("/api/v1/faces/persons")
@@ -114,8 +120,14 @@ def faces_corpus(corpus, tmp_path_factory) -> Path:
     busy-window test adds its 3 new files to (the scan is a reader, the corpus must be
     the deployment's own tree — a copy is how every other module builds its roots)."""
     root = tmp_path_factory.mktemp("faces-corpus")
-    photos = [p for p in sorted((corpus / "photos").iterdir()) if p.suffix.lower() in IMAGE_SUFFIXES]
-    assert len(photos) == PHOTO_COUNT, f"the faces rows pin {PHOTO_COUNT} corpus photos, found {len(photos)}"
+    photos = [
+        p
+        for p in sorted((corpus / "photos").iterdir())
+        if p.suffix.lower() in IMAGE_SUFFIXES
+    ]
+    assert len(photos) == PHOTO_COUNT, (
+        f"the faces rows pin {PHOTO_COUNT} corpus photos, found {len(photos)}"
+    )
     for photo in photos:
         shutil.copy(photo, root / photo.name)
     return root
@@ -136,14 +148,16 @@ def faces(faces_corpus, tmp_path_factory):
     # gives them nothing to relay. Indexing is not a faces verb — the consent wall,
     # the scan's fresh-file counts and the store's face.sqlite are untouched by it.
     _cli_index(cfg, 1800.0)
-    app = LiveApp(cfg,
-                  config_dir=str(tmp_path_factory.mktemp("faces-config")),
-                  # The core law is the engine's default now (FACES.md 2026-11-23: a person
-                  # exists from 3 faces up — the daemon gates pin it). This suite pins the
-                  # SERVER's relay on the law-off shape (the corpus yields singleton
-                  # clusters), and by setting the knob it live-tests the argv chain:
-                  # env → faces.rs → faces-service `--faces-min-faces 1`.
-                  env_extra={"DIGUP_SERVER_FACE_MIN_FACES": "1"}).start()
+    app = LiveApp(
+        cfg,
+        config_dir=str(tmp_path_factory.mktemp("faces-config")),
+        # The core law is the engine's default now (FACES.md 2026-11-23: a person
+        # exists from 3 faces up — the daemon gates pin it). This suite pins the
+        # SERVER's relay on the law-off shape (the corpus yields singleton
+        # clusters), and by setting the knob it live-tests the argv chain:
+        # env → faces.rs → faces-service `--faces-min-faces 1`.
+        env_extra={"DIGUP_SERVER_FACE_MIN_FACES": "1"},
+    ).start()
     handle = Faces(app)
     try:
         yield handle
@@ -153,6 +167,7 @@ def faces(faces_corpus, tmp_path_factory):
 
 # ── the consent wall ──────────────────────────────────────────────────────────
 
+
 def test_status_reports_the_faces_state_before_any_consent(faces):
     reply = faces.client.get("/api/v1/faces/status")
     assert reply.status_code == 200, reply.text
@@ -160,33 +175,53 @@ def test_status_reports_the_faces_state_before_any_consent(faces):
     assert body["ok"] is True
     assert body["consented"] is False
     assert body["record"] is None
-    assert body["counts"] == {"faces": 0, "assigned": 0, "persons": 0, "named": 0, "pending": 0}
+    assert body["counts"] == {
+        "faces": 0,
+        "assigned": 0,
+        "persons": 0,
+        "named": 0,
+        "pending": 0,
+    }
     # The pinned user-supplied packs (FaceModelFiles), presence read off the models folder:
     # the People tab offers the consent-gated download only against this list.
     names = [m["name"] for m in body["models"]]
-    assert names == ["scrfd_10g_bnkps.onnx", "w600k_mbf.onnx", "w600k_r50.onnx",
-                     "adaface_ir_18.onnx", "adaface_ir_50.onnx", "adaface_ir_101.onnx"], names
+    assert names == [
+        "scrfd_10g_bnkps.onnx",
+        "w600k_mbf.onnx",
+        "w600k_r50.onnx",
+        "adaface_ir_18.onnx",
+        "adaface_ir_50.onnx",
+        "adaface_ir_101.onnx",
+    ], names
     missing = [m["name"] for m in body["models"] if not m["present"]]
-    assert not missing, f"the suite needs the pinned face packs in the models folder, absent: {missing}"
+    assert not missing, (
+        f"the suite needs the pinned face packs in the models folder, absent: {missing}"
+    )
 
 
-@pytest.mark.parametrize("method,path,body", [
-    ("post", "/api/v1/faces/scan", {}),
-    ("get", "/api/v1/faces/persons", None),
-    ("get", "/api/v1/faces/person/1", None),
-    ("get", "/api/v1/faces/pending", None),
-    ("get", "/api/v1/faces/similar?face=1", None),
-    ("post", "/api/v1/faces/name", {"person": 1, "name": "x"}),
-    ("post", "/api/v1/faces/merge", {"into": 1, "from": 2}),
-    ("post", "/api/v1/faces/delete", {"person": 1}),
-    ("post", "/api/v1/faces/unload", {}),
-    ("post", "/api/v1/faces/confirm", {"face": 1, "person": 1}),
-])
+@pytest.mark.parametrize(
+    "method,path,body",
+    [
+        ("post", "/api/v1/faces/scan", {}),
+        ("get", "/api/v1/faces/persons", None),
+        ("get", "/api/v1/faces/person/1", None),
+        ("get", "/api/v1/faces/pending", None),
+        ("get", "/api/v1/faces/similar?face=1", None),
+        ("post", "/api/v1/faces/name", {"person": 1, "name": "x"}),
+        ("post", "/api/v1/faces/merge", {"into": 1, "from": 2}),
+        ("post", "/api/v1/faces/delete", {"person": 1}),
+        ("post", "/api/v1/faces/unload", {}),
+        ("post", "/api/v1/faces/confirm", {"face": 1, "person": 1}),
+    ],
+)
 def test_every_faces_verb_refuses_before_consent(faces, method, path, body):
     # The wall is in front of EVERY faces surface — reads included — and in front of any
     # daemon spawn: 400 with the engine's sentence, naming the target and the way to open it.
-    reply = getattr(faces.client, method)(path, json=body) if body is not None \
+    reply = (
+        getattr(faces.client, method)(path, json=body)
+        if body is not None
         else getattr(faces.client, method)(path)
+    )
     assert reply.status_code == 400, reply.text
     detail = reply.json()["detail"]
     assert CONSENT_SENTENCE in detail, detail
@@ -230,7 +265,9 @@ def test_consent_is_a_durable_0600_record(faces):
     path = faces.consent_path()
     assert path.is_file()
     assert os.stat(path).st_mode & 0o777 == 0o600, oct(os.stat(path).st_mode & 0o777)
-    assert faces.client.get("/api/v1/faces/consent").json()["record"]["consented"] is True
+    assert (
+        faces.client.get("/api/v1/faces/consent").json()["record"]["consented"] is True
+    )
     # `accepted_at` is an f64, and the file round trip is not value-exact: serde_json's
     # float PARSER is mantissa×10^exp, not correctly rounded (measured 2026-1795337956.9
     # — the POST echo carries the exact f64, the re-read lands 1 ulp off, and its shortest
@@ -240,12 +277,14 @@ def test_consent_is_a_durable_0600_record(faces):
     # tolerance. A suite demanding bit-exact f64 across a JSON round trip passes by luck.
     read = faces.client.get("/api/v1/faces/consent").json()["record"]
     assert abs(read["accepted_at"] - record["accepted_at"]) < 1e-6, (read, record)
-    assert {k: v for k, v in read.items() if k != "accepted_at"} == \
-           {k: v for k, v in record.items() if k != "accepted_at"}, (read, record)
+    assert {k: v for k, v in read.items() if k != "accepted_at"} == {
+        k: v for k, v in record.items() if k != "accepted_at"
+    }, (read, record)
     assert faces.client.get("/api/v1/faces/status").json()["consented"] is True
 
 
 # ── the scan: the engine's counts, relayed ────────────────────────────────────
+
 
 def test_scan_relays_the_engines_counts(faces, faces_corpus):
     reply = faces.scan()
@@ -288,7 +327,7 @@ def test_status_after_a_scan_names_the_engines_counts(faces):
     assert body["consented"] is True
     counts = body["counts"]
     assert counts["faces"] == FACE_COUNT, counts
-    assert counts["persons"] == FACE_COUNT, counts   # the measured singletons
+    assert counts["persons"] == FACE_COUNT, counts  # the measured singletons
     assert counts["pending"] == 0, counts
     assert counts["named"] == 0, counts
     assert counts["models"]["emb"] == "w600k_mbf.onnx", counts
@@ -296,19 +335,22 @@ def test_status_after_a_scan_names_the_engines_counts(faces):
 
 # ── the People tab's cards: rows, handles, previews ───────────────────────────
 
+
 def test_person_cards_carry_cover_faces_with_media_handles(faces):
     persons = faces.persons()
     assert len(persons) == FACE_COUNT, persons
     for person in persons:
         assert person["id"] > 0
-        assert person["name"] is None            # unnamed cluster: the UI shows "Person NN"
-        assert person["count"] == 1              # the measured fixture: 3 singletons
+        assert person["name"] is None  # unnamed cluster: the UI shows "Person NN"
+        assert person["count"] == 1  # the measured fixture: 3 singletons
         cover = person["cover_face"]
         assert cover is not None, person
         assert Path(cover["path"]).name in FACE_PHOTOS, cover
         assert len(cover["box"]) == 4 and cover["box"][2] > cover["box"][0], cover
-        assert len(cover["kps"]) == 5, cover     # the engine's landmarks, for the crop
-        assert cover["width"] > 0 and cover["height"] > 0, cover   # the crop map (schema 3)
+        assert len(cover["kps"]) == 5, cover  # the engine's landmarks, for the crop
+        assert cover["width"] > 0 and cover["height"] > 0, (
+            cover
+        )  # the crop map (schema 3)
         assert 0.0 < cover["score"] <= 1.0, cover
         assert cover["media_id"], cover
     ids = {p["cover_face"]["media_id"] for p in persons}
@@ -318,13 +360,20 @@ def test_person_cards_carry_cover_faces_with_media_handles(faces):
 def test_cover_faces_preview_through_the_existing_media_handle(faces):
     for person in faces.persons():
         media_id = person["cover_face"]["media_id"]
-        reply = faces.client.get(f"/api/v1/media/{media_id}/preview", params={"pixels": 256})
+        reply = faces.client.get(
+            f"/api/v1/media/{media_id}/preview", params={"pixels": 256}
+        )
         assert reply.status_code == 200, reply.text
         assert reply.headers["content-type"] == "image/jpeg", reply.headers
         assert len(reply.content) > 1000, len(reply.content)
     # The handle is the PHOTO — the frontend crops with the row's box/kps (zero crop verbs).
     # A handle the store never minted is 404, the media surface's own law.
-    assert faces.client.get("/api/v1/media/deadbeefcafe/preview", params={"pixels": 256}).status_code == 404
+    assert (
+        faces.client.get(
+            "/api/v1/media/deadbeefcafe/preview", params={"pixels": 256}
+        ).status_code
+        == 404
+    )
 
 
 def test_persons_limit_answers_the_paintable_window(faces):
@@ -343,9 +392,13 @@ def test_persons_limit_answers_the_paintable_window(faces):
         assert [r["id"] for r in rows] == [r["id"] for r in ordered[:n]], rows
         assert all(r["cover_face"] for r in rows), rows
     # No params = the full list, id order — the shape every persons() pin above reads.
-    assert [p["id"] for p in faces.persons()] == [p["id"] for p in sorted(persons, key=lambda p: p["id"])]
+    assert [p["id"] for p in faces.persons()] == [
+        p["id"] for p in sorted(persons, key=lambda p: p["id"])
+    ]
     for params in ({"limit": 0}, {"limit": -1}, {"limit": 1_000_001}, {"limit": "abc"}):
-        assert faces.client.get("/api/v1/faces/persons", params=params).status_code == 422, params
+        assert (
+            faces.client.get("/api/v1/faces/persons", params=params).status_code == 422
+        ), params
 
 
 def test_person_show_lists_its_faces_with_handles(faces):
@@ -367,7 +420,9 @@ def test_person_show_lists_its_faces_with_handles(faces):
 
 def test_similar_ranks_the_stores_faces_by_the_engines_cosine(faces):
     face_id = faces.persons()[0]["cover_face"]["id"]
-    reply = faces.client.get("/api/v1/faces/similar", params={"face": face_id, "limit": 3})
+    reply = faces.client.get(
+        "/api/v1/faces/similar", params={"face": face_id, "limit": 3}
+    )
     assert reply.status_code == 200, reply.text
     rows = reply.json()["faces"]
     # The engine's brute-force cosine, the store's other faces only (the face itself is
@@ -387,7 +442,12 @@ def test_faces_validation_refuses_bad_ids_bodies_and_limits(faces):
         (post, "/api/v1/faces/name", {"person": 0, "name": "x"}, ["body", "person"]),
         (post, "/api/v1/faces/name", {"person": 1}, ["body", "name"]),
         (post, "/api/v1/faces/name", {"person": 1, "name": "   "}, ["body", "name"]),
-        (post, "/api/v1/faces/name", {"person": 1, "name": "n" * 121}, ["body", "name"]),
+        (
+            post,
+            "/api/v1/faces/name",
+            {"person": 1, "name": "n" * 121},
+            ["body", "name"],
+        ),
         (post, "/api/v1/faces/merge", {"into": 1}, ["body", "from"]),
         (post, "/api/v1/faces/merge", {"into": 0, "from": 1}, ["body", "into"]),
         (post, "/api/v1/faces/delete", {}, ["body", "person"]),
@@ -402,14 +462,19 @@ def test_faces_validation_refuses_bad_ids_bodies_and_limits(faces):
     assert faces.client.get("/api/v1/faces/person/0").status_code == 422
     assert faces.client.get("/api/v1/faces/person/not-a-number").status_code == 422
     for params in ({"face": 0}, {"limit": 0}, {"face": 1, "limit": 999}, {}):
-        assert faces.client.get("/api/v1/faces/similar", params=params).status_code == 422, params
+        assert (
+            faces.client.get("/api/v1/faces/similar", params=params).status_code == 422
+        ), params
 
 
 # ── the people verbs: name, merge, delete, confirm ────────────────────────────
 
+
 def test_name_labels_a_person(faces):
     pid = faces.persons()[0]["id"]
-    reply = faces.client.post("/api/v1/faces/name", json={"person": pid, "name": "Angela"})
+    reply = faces.client.post(
+        "/api/v1/faces/name", json={"person": pid, "name": "Angela"}
+    )
     assert reply.status_code == 200, reply.text
     assert reply.json()["ok"] is True
     named = {p["id"]: p["name"] for p in faces.persons()}
@@ -428,17 +493,23 @@ def test_pending_queue_is_empty_on_a_clean_cluster(faces):
 def test_persons_named_answers_the_merge_targets(faces):
     # `?named=1` (the autocomplete list, 2026-11-23): the named people only, photo
     # count first — the names the user has given are the merge targets.
-    named = faces.client.get("/api/v1/faces/persons", params={"named": 1}).json()["persons"]
+    named = faces.client.get("/api/v1/faces/persons", params={"named": 1}).json()[
+        "persons"
+    ]
     assert len(named) == 1, named
     assert named[0]["name"] == "Angela", named
     assert all(p["name"] for p in named), named
     assert len(named) == faces.counts()["named"], faces.counts()
     # named=0 answers the full list (the flag filters, it never invents), and a
     # present non-bool is a 422 the faces query law.
-    full = faces.client.get("/api/v1/faces/persons", params={"named": 0}).json()["persons"]
+    full = faces.client.get("/api/v1/faces/persons", params={"named": 0}).json()[
+        "persons"
+    ]
     assert len(full) == len(faces.persons()), full
     for params in ({"named": "abc"}, {"named": "2"}):
-        assert faces.client.get("/api/v1/faces/persons", params=params).status_code == 422, params
+        assert (
+            faces.client.get("/api/v1/faces/persons", params=params).status_code == 422
+        ), params
 
 
 def test_merge_joins_two_clusters(faces):
@@ -457,7 +528,9 @@ def test_merge_refuses_an_identity_and_missing_fields(faces):
     pid = faces.persons()[0]["id"]
     reply = faces.client.post("/api/v1/faces/merge", json={"into": pid, "from": pid})
     assert reply.status_code == 422, reply.text
-    assert any(e["loc"] == ["body", "into"] for e in reply.json()["detail"]), reply.json()
+    assert any(e["loc"] == ["body", "into"] for e in reply.json()["detail"]), (
+        reply.json()
+    )
 
 
 def test_person_show_pages_the_gallery(faces):
@@ -470,14 +543,19 @@ def test_person_show_pages_the_gallery(faces):
     assert len(full) == 2, full
     assert all(f["media_id"] for f in full), "every page mints its handles"
     page0 = faces.client.get(
-        f"/api/v1/faces/person/{target}", params={"limit": 1, "offset": 0, "order": "photo"}
+        f"/api/v1/faces/person/{target}",
+        params={"limit": 1, "offset": 0, "order": "photo"},
     ).json()["faces"]
     assert len(page0) == 1, page0
     assert page0[0]["mtime"] == max(f["mtime"] for f in full), "the newest photo leads"
     page1 = faces.client.get(
-        f"/api/v1/faces/person/{target}", params={"limit": 1, "offset": 1, "order": "photo"}
+        f"/api/v1/faces/person/{target}",
+        params={"limit": 1, "offset": 1, "order": "photo"},
     ).json()["faces"]
-    assert len(page1) == 1 and page1[0]["id"] != page0[0]["id"], "the pages are disjoint"
+    assert len(page1) == 1 and page1[0]["id"] != page0[0]["id"], (
+        "the pages are disjoint"
+    )
+
     # The window over the whole store answers every row, scan order intact — the
     # MINTED handle is the only difference: each call mints its own media ids
     # (measured 2026-11-25, the suite's own mint law — an `==` over the rows as they
@@ -485,10 +563,25 @@ def test_person_show_pages_the_gallery(faces):
     # Compare everything the store carries; the handles are pinned present above.
     def strip_handles(rows):
         return [{k: v for k, v in f.items() if k != "media_id"} for f in rows]
-    assert strip_handles(faces.client.get(
-        f"/api/v1/faces/person/{target}", params={"limit": 9}).json()["faces"]) == strip_handles(full)
-    for params in ({"limit": 0}, {"limit": 10001}, {"offset": -1}, {"offset": "x"}, {"order": "date"}):
-        assert faces.client.get(f"/api/v1/faces/person/{target}", params=params).status_code == 422, params
+
+    assert strip_handles(
+        faces.client.get(f"/api/v1/faces/person/{target}", params={"limit": 9}).json()[
+            "faces"
+        ]
+    ) == strip_handles(full)
+    for params in (
+        {"limit": 0},
+        {"limit": 10001},
+        {"offset": -1},
+        {"offset": "x"},
+        {"order": "date"},
+    ):
+        assert (
+            faces.client.get(
+                f"/api/v1/faces/person/{target}", params=params
+            ).status_code
+            == 422
+        ), params
 
 
 def test_delete_dissolves_a_person_into_the_pending_queue(faces):
@@ -516,7 +609,9 @@ def test_confirm_answers_a_queued_face(faces):
     assert len(queue) == 1, queue
     face_id = queue[0]["face"]["id"]
     target = faces.persons()[0]["id"]
-    reply = faces.client.post("/api/v1/faces/confirm", json={"face": face_id, "person": target})
+    reply = faces.client.post(
+        "/api/v1/faces/confirm", json={"face": face_id, "person": target}
+    )
     assert reply.status_code == 200, reply.text
     persons = {p["id"]: p for p in faces.persons()}
     assert persons[target]["count"] == FACE_COUNT, persons
@@ -526,6 +621,7 @@ def test_confirm_answers_a_queued_face(faces):
 
 
 # ── the search window's People filter (round six, 2026-11-23, the user's design) ─
+
 
 def test_search_person_scope_pools_the_answer_into_the_faces_membership(faces):
     # The pool law (round twelve, 2026-11-27, the user's People search): `person` rides
@@ -547,31 +643,38 @@ def test_search_person_scope_pools_the_answer_into_the_faces_membership(faces):
     assert len(plain_paths) == PHOTO_COUNT, plain["hits"]
     assert plain_paths > owned, "the face photos are a proper subset of the hits"
 
-    filtered = faces.client.post("/api/v1/search", json={"q": q, "person": target}).json()
+    filtered = faces.client.post(
+        "/api/v1/search", json={"q": q, "person": target}
+    ).json()
     kept = {h["path"] for h in filtered["hits"]}
     assert kept == plain_paths & owned, filtered["hits"]  # exactly the face-photo rows
     # The rows ride verbatim (thin-client law), `keyword_rank` aside: the rank is the
     # row's position in the ANSWER's keyword order (the engine's own per-answer
     # artifact — the canonicalization law pins it as an order, never as a per-row
     # value). The pool re-ranks its restricted list; the bm25 order must be preserved.
-    plain_rows = {h["path"]: {k: v for k, v in h.items()
-                              if k not in ("media_id", "keyword_rank")}
-                  for h in plain["hits"]}
+    plain_rows = {
+        h["path"]: {k: v for k, v in h.items() if k not in ("media_id", "keyword_rank")}
+        for h in plain["hits"]
+    }
     plain_rank = {h["path"]: h["keyword_rank"] for h in plain["hits"]}
     for h in filtered["hits"]:
         row = {k: v for k, v in h.items() if k not in ("media_id", "keyword_rank")}
         assert row == plain_rows[h["path"]], (row, plain_rows[h["path"]])
     pool_order = sorted(filtered["hits"], key=lambda h: h["keyword_rank"])
-    assert [h["keyword_rank"] for h in pool_order] == list(range(1, len(pool_order) + 1)), pool_order
+    assert [h["keyword_rank"] for h in pool_order] == list(
+        range(1, len(pool_order) + 1)
+    ), pool_order
     assert [plain_rank[h["path"]] for h in pool_order] == sorted(
-        plain_rank[h["path"]] for h in pool_order), "the pool preserves the bm25 order"
+        plain_rank[h["path"]] for h in pool_order
+    ), "the pool preserves the bm25 order"
 
     # The meaning leg rides the pool too: candidates are the person's photos, so a
     # pooled answer can never carry a crowd file the global field ranks in.
     meaning = faces.client.post("/api/v1/search", json={"q": "wakeboarding"}).json()
     crowd_only = {h["path"] for h in meaning["hits"]} - owned
-    pooled = faces.client.post("/api/v1/search",
-                               json={"q": "wakeboarding", "person": target}).json()
+    pooled = faces.client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "person": target}
+    ).json()
     pooled_paths = {h["path"] for h in pooled["hits"]}
     assert pooled_paths <= owned, (pooled["hits"], owned)
     assert pooled_paths.isdisjoint(crowd_only), (pooled["hits"], crowd_only)
@@ -583,8 +686,9 @@ def test_search_person_scope_pools_the_answer_into_the_faces_membership(faces):
 
     # Faces live on photos, never on code rows: the daemon refuses a code search
     # pooled into a person, and the server relays the refusal (503, the words verbatim).
-    refused = faces.client.post("/api/v1/search",
-                                json={"q": "wakeboarding", "code": True, "person": target})
+    refused = faces.client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "code": True, "person": target}
+    )
     assert refused.status_code == 503, refused.text
     assert "never a code one" in refused.json()["detail"], refused.json()
 
@@ -603,6 +707,7 @@ def test_search_person_scope_pools_the_answer_into_the_faces_membership(faces):
 
 # ── one writer, answered busy (the index writer's flock law) ──────────────────
 
+
 def test_a_second_scan_is_answered_busy(faces, faces_corpus):
     # Nine new files arrive (3 copies of each face photo); the first scan is in the
     # model for seconds-per-photo on every runner. The second request lands inside
@@ -612,7 +717,7 @@ def test_a_second_scan_is_answered_busy(faces, faces_corpus):
     # landed after the lock released and answered an honest 200 with
     # {"files":0,"fresh":15} (main-tip module-scope repro). The window is the
     # FILES' scan cost, so it is sized in files: nine copies run ≥ 4 s warm
-    # (~0.5 s/photo measured on ai-ubuntu-computer) and tens of seconds on CI
+    # (~0.5 s/photo measured on the measured box) and tens of seconds on CI
     # (~4-5 s/photo) — the sleep fits on every machine, with 3× margin.
     for name in sorted(FACE_PHOTOS):
         for n in (1, 2, 3):
@@ -626,8 +731,8 @@ def test_a_second_scan_is_answered_busy(faces, faces_corpus):
     assert "a faces scan is already running" in busy.json()["detail"], busy.json()
     assert reply.status_code == 200, reply.text
     scan = reply.json()["scan"]
-    assert scan["files"] == 9, scan               # only the nine new files were decoded
-    assert scan["fresh"] == PHOTO_COUNT, scan     # the 12 recorded files skipped as fresh
+    assert scan["files"] == 9, scan  # only the nine new files were decoded
+    assert scan["fresh"] == PHOTO_COUNT, scan  # the 12 recorded files skipped as fresh
     # the copies embed identically to their originals: one face each, joining their person
     assert scan["faces"] == 3 * FACE_COUNT, scan
     assert scan["skipped"] == 0, scan
@@ -657,20 +762,26 @@ def test_a_second_scan_is_answered_busy(faces, faces_corpus):
 
 # ── opting out ────────────────────────────────────────────────────────────────
 
+
 def test_withdrawing_consent_closes_every_verb(faces):
     reply = faces.client.delete("/api/v1/faces/consent")
     assert reply.status_code == 200, reply.text
     body = reply.json()
     assert body["consented"] is False and body["removed"] is True, body
     assert faces.consent_path().exists() is False
-    for method, path in (("get", "/api/v1/faces/persons"), ("get", "/api/v1/faces/pending")):
+    for method, path in (
+        ("get", "/api/v1/faces/persons"),
+        ("get", "/api/v1/faces/pending"),
+    ):
         refused = getattr(faces.client, method)(path)
         assert refused.status_code == 400, refused.text
         assert CONSENT_SENTENCE in refused.json()["detail"], refused.json()
     assert faces.scan().status_code == 400
     # The search's People filter rides the SAME consent wall (round six): the search
     # answers 400 with the faces-wall body — never a silent unfiltered pass.
-    refused = faces.client.post("/api/v1/search", json={"q": "name: faces", "person": 1})
+    refused = faces.client.post(
+        "/api/v1/search", json={"q": "name: faces", "person": 1}
+    )
     assert refused.status_code == 400, refused.text
     assert CONSENT_SENTENCE in refused.json()["detail"], refused.json()
     # Opting out is not deleting the faces: the store stays on disk at the device home,
@@ -684,6 +795,7 @@ def test_withdrawing_consent_closes_every_verb(faces):
 
 # ── the bulk unload (the user's law 2026-11-27, the "Unload unnamed" button) ──
 
+
 def test_unload_dissolves_the_unnamed_group_and_keeps_the_named(faces):
     # The named people are the anchors: the unnamed clusters dissolve, their faces
     # requeue for the next clustering pass, no photo is deleted. The reply relays
@@ -691,21 +803,22 @@ def test_unload_dissolves_the_unnamed_group_and_keeps_the_named(faces):
     persons = faces.persons()
     assert persons, persons
     anchor = max(persons, key=lambda p: p["count"])
-    named = faces.client.post("/api/v1/faces/name",
-                              json={"person": anchor["id"], "name": "Anchor Person"})
+    named = faces.client.post(
+        "/api/v1/faces/name", json={"person": anchor["id"], "name": "Anchor Person"}
+    )
     assert named.status_code == 200, named.text
     before = faces.counts()
     reply = faces.client.post("/api/v1/faces/unload", json={})
     assert reply.status_code == 200, reply.text
     body = reply.json()
     assert body["ok"] is True, body
-    assert body["persons"] == before["persons"] - 1, body      # exactly the unnamed group
+    assert body["persons"] == before["persons"] - 1, body  # exactly the unnamed group
     assert body["faces"] == before["assigned"] - anchor["count"], body
     after = faces.counts()
     assert after["faces"] == before["faces"], "no photo was deleted"
     assert (after["persons"], after["named"]) == (1, 1), after
     assert after["assigned"] == anchor["count"], after
-    assert after["pending"] == body["faces"], after            # the requeued evidence
+    assert after["pending"] == body["faces"], after  # the requeued evidence
     # Idempotent: with nothing unnamed left, nothing moves.
     again = faces.client.post("/api/v1/faces/unload", json={})
     assert again.status_code == 200, again.text
@@ -713,6 +826,7 @@ def test_unload_dissolves_the_unnamed_group_and_keeps_the_named(faces):
 
 
 # ── the pre-rendered cover cards (round eleven, 2026-11-27) ───────────────────
+
 
 def test_persons_rows_carry_the_pre_rendered_cover_cards(faces):
     # The scan fills the cards as a byproduct (the photos it decodes are the same
@@ -740,8 +854,9 @@ def test_unload_takes_the_unnamed_covers_with_it(faces):
     persons = faces.persons()
     assert persons, persons
     anchor = max(persons, key=lambda p: p["count"])
-    named = faces.client.post("/api/v1/faces/name",
-                              json={"person": anchor["id"], "name": "Anchor Person"})
+    named = faces.client.post(
+        "/api/v1/faces/name", json={"person": anchor["id"], "name": "Anchor Person"}
+    )
     assert named.status_code == 200, named.text
     scanned = faces.scan()
     assert scanned.status_code == 200, scanned.text

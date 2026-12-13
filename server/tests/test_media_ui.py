@@ -4,7 +4,7 @@ same-origin frontend, server-issued handles, and the file itself with ranges hon
 The rules this pins (README §6, §7, §10.4's 2026-11-08 amendment): the UI is the
 **built Lit + Vite frontend** served same-origin (no external URLs; Node exists at
 build time only, the runtime ships static files); the stable asset names (`app.js`,
-`style.css`, `embed.js`, `embed.css`) are the pinned contract FastAPI serves from
+`style.css`, `embed.js`, `embed.css`) are the pinned contract `digup-server` serves from
 `server/ui/dist`; the media endpoints accept **only ids the server issued from
 published hits**, never client paths; previews are the engine's own JPEGs from
 `render`, served only from `<index>/previews`; the text endpoint quotes the passage
@@ -30,8 +30,10 @@ from support import live_server
 
 @pytest.fixture(scope="module")
 def media_client(corpus, index, tmp_path_factory):
-    with live_server(_cfg(index, (corpus,)),
-                     config_dir=str(tmp_path_factory.mktemp("media-ui-config"))) as c:
+    with live_server(
+        _cfg(index, (corpus,)),
+        config_dir=str(tmp_path_factory.mktemp("media-ui-config")),
+    ) as c:
         yield c
 
 
@@ -64,7 +66,9 @@ def _styles(client) -> str:
     them there, not from a static file); the static files carry tokens + the frame."""
     html = _page(client)
     css_paths = re.findall(r'href="\./(assets/[^"]+\.css)"', html)
-    parts = [client.get("/style.css").text] + [client.get("/" + p).text for p in css_paths]
+    parts = [client.get("/style.css").text] + [
+        client.get("/" + p).text for p in css_paths
+    ]
     return "\n".join(parts) + "\n" + _bundle(client)
 
 
@@ -75,13 +79,15 @@ def test_root_serves_the_lit_ui(media_client):
     bundle = _bundle(media_client)
     assert "DigUp" in html and "app.js" in html and "style.css" in html
     # Same-origin discipline (README §10.4): no external scripts/styles, ever.
-    assert not re.search(r'(src|href)="(https?:)?//', html), "UI must not load external URLs"
+    assert not re.search(r'(src|href)="(https?:)?//', html), (
+        "UI must not load external URLs"
+    )
     # ES-module entry: the built bundle (the migration's served shape; vanilla was a
     # plain classic script — the flip is pinned here so it can never silently regress).
     assert re.search(r'type="module"', html)
     appjs = media_client.get("/app.js")
     assert appjs.status_code == 200 and "fetch(" in bundle
-    assert "media_id" in bundle                             # it uses the server's handles
+    assert "media_id" in bundle  # it uses the server's handles
     assert media_client.get("/style.css").status_code == 200
     # Stage-10 parity with the desktop panel: appearance choice, kind filters, code mode,
     # keyword-first typing (prefix_last then the meaning upgrade), the keys footer.
@@ -90,7 +96,7 @@ def test_root_serves_the_lit_ui(media_client):
     # prefixes stay ("code: …", "name: …" in the field), and the ONLY extra control
     # right of the kind chips is the People dropdown. The retired ids must stay OUT
     # of the bundle: their return is the bar growing controls back.
-    assert 'data-theme="system"' in html                    # the thin shell carries it
+    assert 'data-theme="system"' in html  # the thin shell carries it
     assert 'id="theme"' in bundle and "system" in bundle
     assert '"screenshot","Screenshots"' in bundle and 'id="code"' in bundle
     assert 'id="names"' not in bundle and 'id="names-label"' not in bundle
@@ -107,13 +113,18 @@ def test_root_serves_the_lit_ui(media_client):
     # no date and no label of its own).
     assert 'id="calendar-filter"' in bundle and 'id="taken-after"' in bundle
     assert 'id="taken-before"' in bundle and 'type="date"' in bundle
-    assert 'aria-label="Taken on or after"' in bundle and 'aria-label="Taken on or before"' in bundle
-    assert "after:" in bundle and "before:" in bundle          # the query-change detail's fields
+    assert (
+        'aria-label="Taken on or after"' in bundle
+        and 'aria-label="Taken on or before"' in bundle
+    )
+    assert (
+        "after:" in bundle and "before:" in bundle
+    )  # the query-change detail's fields
     assert "taken_from.from_day" in bundle and "taken_from.to_day" in bundle
-    assert "Taken ${" in bundle                                # the footer's window line
+    assert "Taken ${" in bundle  # the footer's window line
     assert 'id="taken-clear"' in bundle and "any time" in bundle
     assert "prefix_last" in bundle and "embed_ahead" in bundle
-    assert "localStorage" in bundle                          # the theme is kept in the browser
+    assert "localStorage" in bundle  # the theme is kept in the browser
     assert "↑↓" in bundle and "Space" in bundle
     # API key lives in Settings (2026-11-08 UX brief, round 2): the section is ONLY the
     # minted-key rows with Copy and the Regenerate button — no paste field, no Save,
@@ -124,7 +135,7 @@ def test_root_serves_the_lit_ui(media_client):
     assert 'id="api-key"' not in html and 'id="api-key"' not in bundle
     assert 'id="api-key-save"' not in bundle and 'id="api-key-clear"' not in bundle
     assert "digupBearer" in bundle
-    assert "window.prompt" not in appjs.text                # main UI: no load-time prompt
+    assert "window.prompt" not in appjs.text  # main UI: no load-time prompt
     # Stage 13 (reworked) + the 2026-11-08 round-3 brief: the minted keys render as
     # ONE label + the key in a field + icon actions (⧉ copy, ↻ regenerate). The round-4
     # brief put the index counts into the status card; the round-5 brief took the
@@ -135,29 +146,37 @@ def test_root_serves_the_lit_ui(media_client):
     # icon INSIDE the title span — so the order pin rides the heading ids plus the
     # heading text. Rows keep one row height, equal padding and borders (the user's
     # "clean and orderly, equal size rows").
-    assert 'id="appkeys"' in bundle and "Total files" in bundle   # keys rows; the card's tiles
+    assert (
+        'id="appkeys"' in bundle and "Total files" in bundle
+    )  # keys rows; the card's tiles
     assert 'id="api-key-sec"' in bundle
-    assert "Set in the server's environment" in bundle      # env-keyed shape says so
+    assert "Set in the server's environment" in bundle  # env-keyed shape says so
     assert "Regenerate" in bundle and "/api/v1/tokens" in bundle
     assert "/api/v1/targets" in bundle
     css = _styles(media_client)
-    row = css[css.index(".appkey-line"):]
+    row = css[css.index(".appkey-line") :]
     assert "grid-template-columns" in row and "min-height" in row
     # One row height for every gear control (round-3 styling ask): the panel's controls
     # and key rows share the token-defined 2rem row (`--row-height: 2rem`).
     assert "--row-height: 2rem" in css
     assert "min-height: var(--row-height)" in css
-    pos = [bundle.index(f'id="{s}"') for s in
-           ("set-appearance", "set-indexing", "set-status", "set-apikey")]
+    pos = [
+        bundle.index(f'id="{s}"')
+        for s in ("set-appearance", "set-indexing", "set-status", "set-apikey")
+    ]
     assert pos == sorted(pos)
-    for h in (" Appearance</span>", " Indexing</span>", " Index status</span>",
-              " API access</span>"):
+    for h in (
+        " Appearance</span>",
+        " Indexing</span>",
+        " Index status</span>",
+        " API access</span>",
+    ):
         assert h in bundle
     # Round-4 layout brief: ONE distinct card (the index status — directory, the two
     # counts side by side, wrapping badges); the estimates row is text + right-aligned
     # switch; the sections ride 1 px dividers, not boxes.
     assert 'class="status-card"' in bundle and 'class="stats"' in bundle
-    assert 'class="set-state"' in bundle                                   # heading state (round-6)
+    assert 'class="set-state"' in bundle  # heading state (round-6)
     assert "border-top: 1px solid var(--line)" in css
     # The main page keeps no status nag (2026-11-08 UX ask): counts live in the panel.
     assert 'id="statusline"' not in html and 'id="statusline"' not in appjs.text
@@ -169,21 +188,31 @@ def test_root_serves_the_lit_ui(media_client):
     # No main-page estimate popup, as always.
     assert 'id="estimate-spin"' in bundle and ".estimate-spin" in css
     assert "estimating — the engine is walking the folders…" not in bundle
-    assert appjs.text.count('id="estimate"') == 0          # the forecast box is gone
+    assert appjs.text.count('id="estimate"') == 0  # the forecast box is gone
     assert 'class="set-head-row"' in bundle and "state-done" in bundle
-    assert "digup-settings" in bundle and "digup-big" in bundle   # panel-side, never the main page
+    assert (
+        "digup-settings" in bundle and "digup-big" in bundle
+    )  # panel-side, never the main page
     assert css.index(".estimate-spin") < css.index("@keyframes spin")
-    assert "border-radius: 50%" in css[css.index(".estimate-spin"):css.index("@keyframes spin")]
-    assert "flex-wrap: wrap" in css[css.index(".set-facts"):]   # badges wrap naturally (round-4 brief)
+    assert (
+        "border-radius: 50%"
+        in css[css.index(".estimate-spin") : css.index("@keyframes spin")]
+    )
+    assert (
+        "flex-wrap: wrap" in css[css.index(".set-facts") :]
+    )  # badges wrap naturally (round-4 brief)
     # Round 7 (the layout brief): the panel NEVER scrolls — `overflow-y: auto` made a
     # clipping box (controls cut at the edges, a scrollbar stealing width, the modal
     # able to leave the viewport). The API-key row's grid is minmax()-bounded: the old
     # `9rem ... auto auto` minimum (~24.6 rem) sat ABOVE the ~21 rem control column —
     # a ~120 px overflow past the panel's right edge, growing on narrow windows.
     assert "overflow-x: clip" in css and "overflow-y: auto" not in css
-    row_grid = css[css.index(".appkey-line { display: grid"):]
+    row_grid = css[css.index(".appkey-line { display: grid") :]
     assert "grid-template-columns: minmax(4rem, 6rem) minmax(0, 1fr)" in row_grid
-    assert "min-content min-content" in row_grid[:220] and ".appkey-line > * { min-width: 0; }" in row_grid
+    assert (
+        "min-content min-content" in row_grid[:220]
+        and ".appkey-line > * { min-width: 0; }" in row_grid
+    )
     # Round 6 (the user's brief): the API-key section is the key ITSELF with Copy —
     # the keyless gear is shown the minted ticket (`GET /tokens` key-free in a minted
     # deployment) — and Regenerate rides the key row's right edge (not a loose button
@@ -217,7 +246,7 @@ def test_the_space_key_keeps_buttons_and_links_activated(media_client):
     over the activation targets, kept pinned here — in shadow DOM it runs over the
     event's composed path, the selector string verbatim."""
     bundle = _bundle(media_client)
-    assert 'closest("button, a, [role=\'button\'], input, select, textarea")' in bundle
+    assert "closest(\"button, a, [role='button'], input, select, textarea\")" in bundle
 
 
 def test_the_layout_is_gated_on_the_pages_own_state(media_client):
@@ -235,18 +264,33 @@ def test_the_layout_is_gated_on_the_pages_own_state(media_client):
     css = _styles(media_client)
     bundle = _bundle(media_client)
     appjs = media_client.get("/app.js").text
-    for panel in ('id="idle"', 'id="idle-note"', 'id="no-results"', 'id="no-results-why"',
-                  'id="suggest"', 'id="engine-says"'):
+    for panel in (
+        'id="idle"',
+        'id="idle-note"',
+        'id="no-results"',
+        'id="no-results-why"',
+        'id="suggest"',
+        'id="engine-says"',
+    ):
         assert panel in bundle, f"the state panel {panel} is gone from the templates"
-    assert 'id="no-results" hidden' not in html        # CSS gates it: one mechanism, not two
+    assert 'id="no-results" hidden' not in html  # CSS gates it: one mechanism, not two
     assert ':host([data-page="results"]) #results' in css
-    assert ':host([data-page="idle"]) #idle' in css and ':host([data-page="none"]) #no-results' in css
-    assert ':host([data-page="busy"]) #suggest' in css                # busy is not a shopping list
+    assert (
+        ':host([data-page="idle"]) #idle' in css
+        and ':host([data-page="none"]) #no-results' in css
+    )
+    assert ':host([data-page="busy"]) #suggest' in css  # busy is not a shopping list
     assert "document.body.dataset.page" in appjs
-    assert "grid-template-columns: minmax(0, 2fr) minmax(0, 3fr)" in css    # 40 % list, 60 % preview
-    assert "grid-template-columns: minmax(0, 1fr)" in css                   # narrow screens: one column
-    assert "#preview { position: static; }" in css   # a sticky pane on one column covers the list
-    assert "@media (prefers-reduced-motion: no-preference)" in css          # the state fade is guarded
+    assert (
+        "grid-template-columns: minmax(0, 2fr) minmax(0, 3fr)" in css
+    )  # 40 % list, 60 % preview
+    assert "grid-template-columns: minmax(0, 1fr)" in css  # narrow screens: one column
+    assert (
+        "#preview { position: static; }" in css
+    )  # a sticky pane on one column covers the list
+    assert (
+        "@media (prefers-reduced-motion: no-preference)" in css
+    )  # the state fade is guarded
 
 
 def test_the_first_paint_is_a_state_and_a_missing_preview_says_so(media_client):
@@ -261,22 +305,39 @@ def test_the_first_paint_is_a_state_and_a_missing_preview_says_so(media_client):
     appjs = media_client.get("/app.js").text
     bundle = _bundle(media_client)
     html = _page(media_client)
-    assert "firstUpdated" in appjs, "the shell must paint at startup: the first paint is a state"
+    assert "firstUpdated" in appjs, (
+        "the shell must paint at startup: the first paint is a state"
+    )
     # The served shape: the html DECLARES the shell element, and the entry wires THAT
     # element. A second `createElement` mount is the double page a browser shows (an
     # unwired twin renders its bare template above the working one — measured 2026-11-08):
     # exactly one declaration in the page, one wiring line in the entry, append only as
     # the fallback branch.
-    assert html.count("<digup-app></digup-app>") == 1, "the shell is declared once in the page"
-    assert 'document.querySelector("digup-app")' in appjs, "the entry wires the DECLARED element"
-    assert "document.body.append(" in appjs, "the createElement path survives as the fallback mount"
-    assert re.search(r"groups:\s*\[\]", appjs), "the initial state needs groups: the first render iterates it"
+    assert html.count("<digup-app></digup-app>") == 1, (
+        "the shell is declared once in the page"
+    )
+    assert 'document.querySelector("digup-app")' in appjs, (
+        "the entry wires the DECLARED element"
+    )
+    assert "document.body.append(" in appjs, (
+        "the createElement path survives as the fallback mount"
+    )
+    assert re.search(r"groups:\s*\[\]", appjs), (
+        "the initial state needs groups: the first render iterates it"
+    )
     assert "No preview of this file" in bundle
-    assert bundle.count("@error=") >= 5, "photo, PDF, video and thumbnail previews must announce a missing render"
-    assert 'class="facts"' in bundle, "the metadata sits beside the preview, not behind it"
+    assert bundle.count("@error=") >= 5, (
+        "photo, PDF, video and thumbnail previews must announce a missing render"
+    )
+    assert 'class="facts"' in bundle, (
+        "the metadata sits beside the preview, not behind it"
+    )
     # the centered "no results" panel quotes the engine's own sentence, the same string
     # the counter line uses — both publishers carry it verbatim
-    assert bundle.count("the engine found no good matches for this and refused to guess") >= 2
+    assert (
+        bundle.count("the engine found no good matches for this and refused to guess")
+        >= 2
+    )
     # suggestions take the ONE search route: they only ever emit `digup:set-query`, the
     # shell hands the phrase to digup-search, which emits the query-change the
     # controller runs — no second route to the engine exists (AGENTS.md).
@@ -284,7 +345,9 @@ def test_the_first_paint_is_a_state_and_a_missing_preview_says_so(media_client):
     assert appjs.count("digup:set-query") >= 1
     # Exactly two appearances of the route name in the shell graph: the emitter template
     # (digup-search) and the shell's listener — the controller is the only consumer.
-    assert appjs.count("digup:query-change") == 2, "the ONE search route: one emitter, one listener"
+    assert appjs.count("digup:query-change") == 2, (
+        "the ONE search route: one emitter, one listener"
+    )
 
 
 def test_the_ui_survives_a_failed_job_poll(media_client):
@@ -295,7 +358,7 @@ def test_the_ui_survives_a_failed_job_poll(media_client):
     and every settings-close path keeps aria-expanded true to the panel's state."""
     bundle = _bundle(media_client)
     assert "job poll failed" in bundle
-    assert "jobPoll" in bundle                              # one poll loop per live job
+    assert "jobPoll" in bundle  # one poll loop per live job
     assert "aria-expanded" in bundle
     html = _page(media_client)
     assert 'id="settings-close"' in bundle
@@ -312,8 +375,12 @@ def test_ui_files_revalidate_never_go_stale(media_client):
     what the built page links and decorates EVERY byte: html, entry, chunks, styles."""
     html = _page(media_client)
     assets = ["/", "/style.css", "/app.js"]
-    assets += ["/" + p for p in re.findall(r'href="\./((?:chunks|assets)/[^"]+)"', html)]
-    assert len(assets) >= 5, "the built page must link its chunks/styles (the stable-name contract)"
+    assets += [
+        "/" + p for p in re.findall(r'href="\./((?:chunks|assets)/[^"]+)"', html)
+    ]
+    assert len(assets) >= 5, (
+        "the built page must link its chunks/styles (the stable-name contract)"
+    )
     for path in assets:
         reply = media_client.get(path)
         assert reply.status_code == 200, path
@@ -322,37 +389,44 @@ def test_ui_files_revalidate_never_go_stale(media_client):
 
 
 def test_search_issues_media_handles(media_client):
-    reply = media_client.post("/api/v1/search", json={"q": "wakeboarding", "limit": 3}).json()
+    reply = media_client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "limit": 3}
+    ).json()
     ids = [h["media_id"] for h in reply["hits"]]
     assert len(ids) == len(reply["hits"]) == len(set(ids))
     assert all(len(i) == 12 for i in ids)
 
 
 def test_preview_serves_the_engines_jpeg(media_client):
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "wakeboard photo", "kinds": ["image"], "limit": 1}
-                            ).json()["hits"][0]
+    hit = media_client.post(
+        "/api/v1/search", json={"q": "wakeboard photo", "kinds": ["image"], "limit": 1}
+    ).json()["hits"][0]
     reply = media_client.get(f"/api/v1/media/{hit['media_id']}/preview?pixels=256")
     assert reply.status_code == 200
     assert reply.headers["content-type"] == "image/jpeg"
-    assert reply.content[:2] == b"\xff\xd8"                  # a real JPEG, from render
+    assert reply.content[:2] == b"\xff\xd8"  # a real JPEG, from render
 
 
 def test_video_preview_is_a_frame_at_the_moment(media_client):
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "hiking", "kinds": ["video"], "limit": 1}
-                            ).json()["hits"][0]
-    assert hit["loc"] is not None                            # the engine's seconds
+    hit = media_client.post(
+        "/api/v1/search", json={"q": "hiking", "kinds": ["video"], "limit": 1}
+    ).json()["hits"][0]
+    assert hit["loc"] is not None  # the engine's seconds
     reply = media_client.get(f"/api/v1/media/{hit['media_id']}/preview?pixels=256")
     assert reply.status_code == 200 and reply.content[:2] == b"\xff\xd8"
 
 
 def test_the_passage_a_doc_hit_points_at(doc_client):
-    hit = doc_client.post("/api/v1/search",
-                          json={"q": "the stories continued after midnight marshmallows",
-                                "kinds": ["doc"], "limit": 1}).json()["hits"][0]
+    hit = doc_client.post(
+        "/api/v1/search",
+        json={
+            "q": "the stories continued after midnight marshmallows",
+            "kinds": ["doc"],
+            "limit": 1,
+        },
+    ).json()["hits"][0]
     body = doc_client.get(f"/api/v1/media/{hit['media_id']}/text").json()
-    assert "campfire stories" in body["text"]                # the engine's text, verbatim
+    assert "campfire stories" in body["text"]  # the engine's text, verbatim
 
 
 def test_media_ids_the_server_never_issued_are_404(media_client):
@@ -361,7 +435,10 @@ def test_media_ids_the_server_never_issued_are_404(media_client):
 
 
 def test_embed_ahead_answers_ok(media_client):
-    assert media_client.post("/api/v1/embed_ahead", json={"q": "wake"}).json()["ok"] is True
+    assert (
+        media_client.post("/api/v1/embed_ahead", json={"q": "wake"}).json()["ok"]
+        is True
+    )
 
 
 # ── Stage 10: GET /media/{id}/file — the desktop's "Open", over HTTP ───────────────────
@@ -369,48 +446,64 @@ def test_embed_ahead_answers_ok(media_client):
 # bytes; ranges honored (that is what makes <video …#t=loc> seek); code/doc content is
 # text/plain and an attachment — markup the user's own files carry never runs here.
 
+
 def test_file_streams_the_photo_itself(media_client):
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "wakeboard photo", "kinds": ["image"], "limit": 1}
-                            ).json()["hits"][0]
+    hit = media_client.post(
+        "/api/v1/search", json={"q": "wakeboard photo", "kinds": ["image"], "limit": 1}
+    ).json()["hits"][0]
     reply = media_client.get(f"/api/v1/media/{hit['media_id']}/file")
     assert reply.status_code == 200
-    assert reply.headers["content-type"] == "image/jpeg"     # sniffed from the bytes
-    assert reply.content[:3] == b"\xff\xd8\xff"              # the real file, not a render
+    assert reply.headers["content-type"] == "image/jpeg"  # sniffed from the bytes
+    assert reply.content[:3] == b"\xff\xd8\xff"  # the real file, not a render
     assert reply.headers["accept-ranges"] == "bytes"
     assert reply.headers["content-disposition"].startswith("inline;")
     assert "filename*=UTF-8''" in reply.headers["content-disposition"]
 
 
 def test_ranges_are_honored_for_video_seeking(media_client):
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "hiking", "kinds": ["video"], "limit": 1}
-                            ).json()["hits"][0]
+    hit = media_client.post(
+        "/api/v1/search", json={"q": "hiking", "kinds": ["video"], "limit": 1}
+    ).json()["hits"][0]
     whole = media_client.get(f"/api/v1/media/{hit['media_id']}/file")
     size = int(whole.headers["content-length"])
-    head = media_client.get(f"/api/v1/media/{hit['media_id']}/file", headers={"range": "bytes=0-99"})
+    head = media_client.get(
+        f"/api/v1/media/{hit['media_id']}/file", headers={"range": "bytes=0-99"}
+    )
     assert head.status_code == 206
     assert head.content == whole.content[:100]
     assert head.headers["content-range"] == f"bytes 0-99/{size}"
-    tail = media_client.get(f"/api/v1/media/{hit['media_id']}/file", headers={"range": "bytes=-40"})
+    tail = media_client.get(
+        f"/api/v1/media/{hit['media_id']}/file", headers={"range": "bytes=-40"}
+    )
     assert tail.status_code == 206 and tail.content == whole.content[-40:]
     assert tail.headers["content-range"] == f"bytes {size - 40}-{size - 1}/{size}"
-    open_end = media_client.get(f"/api/v1/media/{hit['media_id']}/file",
-                                headers={"range": f"bytes={size - 10}-"})
+    open_end = media_client.get(
+        f"/api/v1/media/{hit['media_id']}/file",
+        headers={"range": f"bytes={size - 10}-"},
+    )
     assert open_end.status_code == 206 and len(open_end.content) == 10
-    unsatisfiable = media_client.get(f"/api/v1/media/{hit['media_id']}/file",
-                                     headers={"range": f"bytes={size}-{size + 99}"})
+    unsatisfiable = media_client.get(
+        f"/api/v1/media/{hit['media_id']}/file",
+        headers={"range": f"bytes={size}-{size + 99}"},
+    )
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{size}"
 
 
 def test_open_serves_a_documents_text_as_plain_text(doc_client):
-    hit = doc_client.post("/api/v1/search",
-                          json={"q": "the stories continued after midnight marshmallows",
-                                "kinds": ["doc"], "limit": 1}).json()["hits"][0]
+    hit = doc_client.post(
+        "/api/v1/search",
+        json={
+            "q": "the stories continued after midnight marshmallows",
+            "kinds": ["doc"],
+            "limit": 1,
+        },
+    ).json()["hits"][0]
     reply = doc_client.get(f"/api/v1/media/{hit['media_id']}/file")
     assert reply.status_code == 200
-    assert reply.headers["content-type"].startswith("text/plain")   # never markup, never script
+    assert reply.headers["content-type"].startswith(
+        "text/plain"
+    )  # never markup, never script
     assert reply.headers["content-disposition"].startswith("attachment;")
     assert "campfire stories" in reply.text
 
@@ -423,9 +516,10 @@ def test_video_file_arrives_with_a_playable_media_type(media_client):
     """scenes.mp4 (H.264, browser-streamable): the magic sniff reads `ftyp` at offset 4
     and the brand at 8-12. Measured lesson: reading the brand at 8 against `ftyp` sent
     every real MP4 to octet-stream — Chrome sniffs past that, Safari is not obliged to."""
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "color bars test pattern", "kinds": ["video"],
-                                  "limit": 3}).json()["hits"][0]
+    hit = media_client.post(
+        "/api/v1/search",
+        json={"q": "color bars test pattern", "kinds": ["video"], "limit": 3},
+    ).json()["hits"][0]
     reply = media_client.get(f"/api/v1/media/{hit['media_id']}/file")
     assert reply.status_code == 200
     assert reply.headers["content-type"] in {"video/mp4", "video/x-matroska"}
@@ -438,29 +532,31 @@ def test_open_range_streams_the_video_rather_than_buffering_it(media_client):
     clip asked for a 20 GB read) — and answered 206 with the ENTIRE file, so seeking
     never streamed. Now: open ranges are capped at MAX_RANGE_SPAN and the span is
     streamed in chunks from its own file handle."""
-    MAX_RANGE_SPAN = 8 << 20                       # media.rs:MAX_RANGE_SPAN, the shipped cap
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "wakeboarding", "kinds": ["video"], "limit": 1}
-                            ).json()["hits"][0]
+    MAX_RANGE_SPAN = 8 << 20  # media.rs:MAX_RANGE_SPAN, the shipped cap
+    hit = media_client.post(
+        "/api/v1/search", json={"q": "wakeboarding", "kinds": ["video"], "limit": 1}
+    ).json()["hits"][0]
     full = media_client.get(f"/api/v1/media/{hit['media_id']}/file")
     size = len(full.content)
-    open_range = media_client.get(f"/api/v1/media/{hit['media_id']}/file",
-                                  headers={"range": "bytes=0-"})
+    open_range = media_client.get(
+        f"/api/v1/media/{hit['media_id']}/file", headers={"range": "bytes=0-"}
+    )
     assert open_range.status_code == 206
     expected_end = min(size - 1, MAX_RANGE_SPAN - 1)
     assert open_range.headers["content-range"] == f"bytes 0-{expected_end}/{size}"
-    assert len(open_range.content) == expected_end + 1     # the span, streamed, complete
+    assert len(open_range.content) == expected_end + 1  # the span, streamed, complete
 
 
 def test_file_carries_nosniff(media_client):
     """The magic-bytes typing above refuses to call script script; `nosniff` is the
     cheap belt that says the browser must not guess a type on its own — including
     for the text/plain path used by code/doc hits."""
-    hit = media_client.post("/api/v1/search",
-                            json={"q": "wakeboard photo", "kinds": ["image"], "limit": 1}
-                            ).json()["hits"][0]
+    hit = media_client.post(
+        "/api/v1/search", json={"q": "wakeboard photo", "kinds": ["image"], "limit": 1}
+    ).json()["hits"][0]
     reply = media_client.get(f"/api/v1/media/{hit['media_id']}/file")
     assert reply.headers["x-content-type-options"] == "nosniff"
-    ranged = media_client.get(f"/api/v1/media/{hit['media_id']}/file",
-                              headers={"range": "bytes=0-2"})
+    ranged = media_client.get(
+        f"/api/v1/media/{hit['media_id']}/file", headers={"range": "bytes=0-2"}
+    )
     assert ranged.headers["x-content-type-options"] == "nosniff"

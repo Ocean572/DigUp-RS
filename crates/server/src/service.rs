@@ -180,10 +180,6 @@ impl SearchService {
         self.set_proc(None);
     }
 
-    pub fn running(&self) -> bool {
-        self.proc_of().map(|proc| proc.alive()).unwrap_or(false)
-    }
-
     // ── the protocol, one method per op ──────────────────────────────────────────────
 
     pub fn search(&self, params: &SearchParams<'_>) -> Result<Value, CallError> {

@@ -67,7 +67,8 @@ docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 CUDA_BASE=nvidia/cuda:12.4.1-devel-ubuntu22.04 CUDA_ARCHS=89 \
 docker compose -f docker-compose.yml -f docker-compose.nvidia.yml --profile nvidia up -d --build
 
-# home LAN (no auth — home-LAN trust model, see the overlay's header)
+# home LAN (no auth by default — set the token vars first; home-LAN trust model,
+# see the overlay's header)
 DIGUP_LAN_BIND=192.0.2.1 \
 docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
 
@@ -98,7 +99,7 @@ docker compose -f docker-compose.all-in-one.yml --profile nvidia --profile dav u
 | `DIGUP_INDEX_DIR` `DIGUP_MODELS_DIR` `DIGUP_CONFIG_DIR` `DIGUP_MEDIA_DIR` | move the bind targets off `deploy/data/` (defaults are inside the tree) |
 | `DIGUP_PUBLISH_PORT` | host port for the server (container binds 8787) |
 | `DIGUP_LAN_BIND` | the host's LAN address; adds the LAN port mapping (opt-in files) |
-| `DIGUP_IMAGE_TAG` / `DIGUP_REGISTRY` | registry image selection (`ghcr` overlay) |
+| `DIGUP_IMAGE_TAG` / `DIGUP_REGISTRY` | `ghcr` overlay image selection: the published build's tag; `DIGUP_REGISTRY` overrides the full image path (default `ghcr.io/ocean572/digup-server`) |
 | `CUDA_BASE` `CUDA_RUNTIME_IMAGE` `CUDA_ARCHS` | CUDA build flavor — base matched to the host driver, plain arch numbers (see the GPU section) |
 | `DIGUP_NVIDIA_GPU` | pin one card by UUID on multi-GPU hosts (`NVIDIA_VISIBLE_DEVICES` passthrough) |
 | `DIGUP_SERVER_ROOTS` | colon-separated roots the searcher answers for (default `/media/photos`; per-user list on the WebDAV shape: `/media/dav/<uid>:…`) |

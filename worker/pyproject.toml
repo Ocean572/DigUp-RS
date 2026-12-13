@@ -3,6 +3,9 @@ name = "digup-worker"
 version = "0.1.0"
 description = "DigUp's embedding worker: EmbeddingGemma 2 on MLX (mlx-vlm), spoken to over stdin/stdout"
 requires-python = ">=3.12,<3.13"
+# macOS only (MLX): `mlx`/`mlx-vlm` ship Apple-silicon wheels only, and the pins are
+# deliberately unguarded — `uv sync` on Linux/Windows fails HERE by design (the
+# worker is the Mac-side embedder; there is no fallback platform to resolve to).
 dependencies = [
     # EmbeddingGemma 2 support landed on mlx-vlm main on 2026-10-06 and isn't on PyPI yet; at this commit it matches
     # the float32 reference (parity >= 0.9997). Move to a PyPI release when one ships.

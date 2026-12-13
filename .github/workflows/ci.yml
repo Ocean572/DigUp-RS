@@ -84,6 +84,17 @@ jobs:
           rm -f rustup.sh
           chmod -R a+rX /opt/cargo /opt/rustup
           echo "/opt/cargo/bin" >> "$GITHUB_PATH"
+      # The shell job's cache shape, for the workspace: registry + git + target keyed on
+      # Cargo.lock (review 2026-12 §3.7 — the engine job ran the whole suite with no cargo
+      # cache). /opt/cargo is the root build legs' CARGO_HOME (fmt + clippy); the Test
+      # step's own CARGO_HOME stays the ci user's, the shared target/ carries the builds.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/cargo/registry
+            /opt/cargo/git
+            target
+          key: cargo-engine-${{ hashFiles('Cargo.lock') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: Vendor/ffmpeg

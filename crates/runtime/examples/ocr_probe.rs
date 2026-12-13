@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! LD_LIBRARY_PATH=Vendor/llama/lib DIGUP_MODELS=$HOME/digup-data/models \
-//!   cargo run -q --release -p digup-runtime --features ocr --example ocr_probe -- /tmp/opencode/fa-test
+//!   cargo run -q --release -p digup-runtime --features ocr --example ocr_probe -- <probe-folder>
 //! ```
 //!
 //! It writes the sample the speed check measures (`ocr::sample_screen`), times the producer as
@@ -22,7 +22,7 @@ fn main() {
     let folder = args
         .first()
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp/opencode/fa-test"));
+        .unwrap_or_else(|| std::env::temp_dir().join("digup-ocr-probe"));
     std::fs::create_dir_all(&folder).expect("the probe folder");
 
     println!("available: {}", ocr::available());

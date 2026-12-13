@@ -1067,8 +1067,8 @@ mod tests {
     /// `FileReader.read(at:into:count:)`): the EOCD windows, the central directory, and ONE
     /// entry's bytes at extract. The audit-base read the WHOLE FILE into memory at open
     /// (`std::fs::read`) — opening a 200 MB .pptx with embedded video made all 200 MB
-    /// resident, and every extraction copied it again. Measured here (this box
-    /// ai-ubuntu-computer): open()'s VmSize delta on a 200 MiB zip — the streamed reader
+    /// resident, and every extraction copied it again. Measured here (this box, the dev
+    /// box): open()'s VmSize delta on a 200 MiB zip — the streamed reader
     /// pays its windows (kB), the whole-file reader pays the file (≥ 200 MB, fails-before,
     /// recorded in the commit note). The gate threshold is 25 MB: eight times the
     /// streamed reader's real delta, eight times under the whole-file one.

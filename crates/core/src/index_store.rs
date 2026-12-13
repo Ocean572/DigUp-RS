@@ -236,7 +236,6 @@ impl IndexStore {
         Ok(plan)
     }
 
-    /// Phase 1 of `migrate_portable`, spelled out for the harness (the resume pin runs it
     /// The migration's row plan (spec law (a)): clusters from the STORED rows (bucket
     /// prefixes with no stored ancestor), validated against the argv roots. Modes:
     /// ROOT (the cluster is exact-in/contained-by/contains a root — rows anchor AT the
@@ -1172,22 +1171,27 @@ PRAGMA user_version = 5;"
     }
 
     /// The SELECT list for `FileRecord`, per mode: v6's stored absolute path, v7's assembly at
-    /// the row edge (every client answer keeps the byte-identical absolute shape).
-    fn select_cols(&self) -> &'static str {
+    /// the row edge (every client answer keeps the byte-identical absolute shape). The v7 CASE
+    /// rides `abs_path_sql()` — the byte-identical copy was the drift risk (review 2026-12-13
+    /// §3.1), so the string is composed, not restated.
+    fn select_cols(&self) -> String {
         if self.is_portable() {
-            "f.id, CASE WHEN substr(a.abs, -1, 1) = '/' THEN a.abs || f.path ELSE a.abs || '/' || f.path END, f.kind, f.size, f.mtime, f.inode, f.device, f.state, f.detail"
+            format!(
+                "f.id, {}, f.kind, f.size, f.mtime, f.inode, f.device, f.state, f.detail",
+                self.abs_path_sql()
+            )
         } else {
-            Self::FILE_COLUMNS
+            Self::FILE_COLUMNS.to_string()
         }
     }
 
     /// The assembled-path SELECT for id+path scans (`files_under`'s v7 form, `prune`): v6 reads
-    /// the stored path, v7 assembles.
-    fn select_abs(&self) -> &'static str {
+    /// the stored path, v7 assembles (the CASE via `abs_path_sql()`, as in `select_cols`).
+    fn select_abs(&self) -> String {
         if self.is_portable() {
-            "f.id, CASE WHEN substr(a.abs, -1, 1) = '/' THEN a.abs || f.path ELSE a.abs || '/' || f.path END"
+            format!("f.id, {}", self.abs_path_sql())
         } else {
-            "id, path"
+            "id, path".to_string()
         }
     }
 
@@ -1829,9 +1833,11 @@ PRAGMA user_version = 5;"
         Ok(info)
     }
 
-    /// The `info(of:)` parse law, shared with `unfinished()`'s ridden column (PA-20): the
-    /// JSON object's values all cast to strings, or the whole info reads empty.
-    fn parse_info(json: Option<String>) -> std::collections::HashMap<String, String> {
+    /// The `info(of:)` parse law — the ONE home (review 2026-12-13 §2.4): shared with
+    /// `unfinished()`'s ridden column (PA-20) and the searcher's `segment`/`show` info reads,
+    /// which carried byte-identical inline copies. The JSON object's values all cast to
+    /// strings, or the whole info reads empty.
+    pub(crate) fn parse_info(json: Option<String>) -> std::collections::HashMap<String, String> {
         let mut info = std::collections::HashMap::new();
         if let Some(json) = json {
             if let Ok(serde_json::Value::Object(map)) =
@@ -2416,6 +2422,11 @@ PRAGMA user_version = 5;"
     /// that is the backfill wave, and it fires once (the `scans_ocr` stamp).
     pub fn read_again_once(&self, ocr_available: bool) -> Result<i64> {
         self.write_guard()?;
+        // Provisionally off, not dead (review 2026-12-13 §3.1): the enabling condition is the
+        // picture-drawing capability this doc's "once the system can draw it" names — the
+        // counterpart of the `ocr` seam. When a build draws small vector pictures, this flag
+        // rides its availability like `ocr_available` does, and the `pictures_drawn` stamp
+        // below starts firing. Until then the branch never runs and the stamp is never set.
         let draws_pictures = false;
         let mut files: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let mut flags: Vec<&str> = Vec::new();
@@ -2583,14 +2594,13 @@ PRAGMA user_version = 5;"
 /// `keywordText` (IndexStore.swift:862): the normalized text, and the text as written if that differs.
 fn keyword_text(text: &str) -> (String, Option<String>) {
     let norm = normalized(text);
-    (
-        norm.clone(),
-        if norm == text {
-            None
-        } else {
-            Some(text.to_string())
-        },
-    )
+    // Compare-then-move (review 2026-12-13 §3.1): the clone rode every FTS insert even when
+    // normalization was the identity — the common case. Same bytes out, one allocation less.
+    if norm == text {
+        (norm, None)
+    } else {
+        (norm, Some(text.to_string()))
+    }
 }
 
 /// The `info` JSON, sorted keys (IndexStore.swift's `JSONSerialization([.sortedKeys])`): the shape

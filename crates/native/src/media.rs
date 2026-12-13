@@ -283,28 +283,21 @@ pub fn windows(
     ))
 }
 
-/// `VideoExtractor.keyframes` (`Media+Portable.swift:137-176`): sample a frame every
-/// `interval` seconds through ffmpeg (`fps=…:round=up` gives each slot the last frame at or
-/// before it) and keep one per shot — a frame whose 8×8 average hash is within 4 bits of the
-/// last kept one only extends it, and its file goes. Slots past the end go too. Each kept
-/// frame ends where the next kept frame starts.
-pub fn keyframes(
+/// The decode-and-list step both samplers share: one ffmpeg pass writing the grid to
+/// `{prefix}%06d.jpg` in `folder` through the `fps`/`scale` filter, then the folder's
+/// own names for that prefix, sorted (the grid index is the frame's slot). Every frame
+/// is decoded anyway: reading from the start costs nothing over seeking, and an MPEG-TS
+/// has no index for a seek. The KEEP rules stay in the callers — `keyframes` is the
+/// pinned Swift relay's answer, `sample_moments` the engine's own (#102 + #118) — and
+/// each carries its own decode-cap guard, spelled as it is.
+fn decode_frame_grid(
     url: &Path,
-    interval: f64,
-    max_pixel: usize,
-    max_frames: usize,
     folder: &Path,
-) -> Result<(Vec<MediaPiece>, f64, bool), ExtractError> {
-    let streams = streams_of(url);
-    let duration = duration_of(url).unwrap_or(0.0);
-    if !(duration > 0.0 && streams.1) {
-        return Ok((Vec::new(), duration, streams.0));
-    }
-    let step = interval.max(duration / max_frames as f64);
-    let first = 0.5f64.min(duration / 2.0);
-    let prefix = format!("frame-{}-", uuid_string());
-    // Every frame is decoded anyway: reading from the start costs nothing over seeking, and
-    // an MPEG-TS has no index for a seek.
+    step: f64,
+    first: f64,
+    max_pixel: usize,
+    prefix: &str,
+) -> Result<Vec<String>, ExtractError> {
     let filter = format!(
         "fps=fps={}:start_time={}:round=up,scale={}:{}:force_original_aspect_ratio=decrease",
         swift_interpolated(1.0 / step),
@@ -339,9 +332,33 @@ pub fn keyframes(
         })?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(&prefix))
+        .filter(|name| name.starts_with(prefix))
         .collect();
     names.sort();
+    Ok(names)
+}
+
+/// `VideoExtractor.keyframes` (`Media+Portable.swift:137-176`): sample a frame every
+/// `interval` seconds through ffmpeg (`fps=…:round=up` gives each slot the last frame at or
+/// before it) and keep one per shot — a frame whose 8×8 average hash is within 4 bits of the
+/// last kept one only extends it, and its file goes. Slots past the end go too. Each kept
+/// frame ends where the next kept frame starts.
+pub fn keyframes(
+    url: &Path,
+    interval: f64,
+    max_pixel: usize,
+    max_frames: usize,
+    folder: &Path,
+) -> Result<(Vec<MediaPiece>, f64, bool), ExtractError> {
+    let streams = streams_of(url);
+    let duration = duration_of(url).unwrap_or(0.0);
+    if !(duration > 0.0 && streams.1) {
+        return Ok((Vec::new(), duration, streams.0));
+    }
+    let step = interval.max(duration / max_frames as f64);
+    let first = 0.5f64.min(duration / 2.0);
+    let prefix = format!("frame-{}-", uuid_string());
+    let names = decode_frame_grid(url, folder, step, first, max_pixel, &prefix)?;
     let mut frames: Vec<MediaPiece> = Vec::new();
     let mut last_hash: Option<u64> = None;
     for (index, name) in names.iter().enumerate() {
@@ -413,43 +430,7 @@ pub fn sample_moments(
     let first = 0.5f64.min(duration / 2.0);
     let anchor_gap = 4.0 * interval;
     let prefix = format!("frame-{}-", uuid_string());
-    let filter = format!(
-        "fps=fps={}:start_time={}:round=up,scale={}:{}:force_original_aspect_ratio=decrease",
-        swift_interpolated(1.0 / step),
-        swift_interpolated(first),
-        max_pixel,
-        max_pixel
-    );
-    let arguments: Vec<String> = [
-        "-v".to_string(),
-        "error".into(),
-        "-nostdin".into(),
-        "-i".into(),
-        url.to_string_lossy().into_owned(),
-        "-an".into(),
-        "-vf".into(),
-        filter,
-        "-q:v".into(),
-        "3".into(),
-        "-f".into(),
-        "image2".into(),
-        folder
-            .join(format!("{prefix}%06d.jpg"))
-            .to_string_lossy()
-            .into_owned(),
-    ]
-    .to_vec();
-    ffmpeg::run(ffmpeg::ffmpeg().as_deref(), &arguments, &mut |_| Ok(()))
-        .map_err(|error| error.extract())?;
-    let mut names: Vec<String> = std::fs::read_dir(folder)
-        .map_err(|_| ExtractError::Unreadable {
-            why: "can't list the frame folder".into(),
-        })?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(&prefix))
-        .collect();
-    names.sort();
+    let names = decode_frame_grid(url, folder, step, first, max_pixel, &prefix)?;
     let mut slots: Vec<(f64, PathBuf, Option<u64>)> = Vec::new();
     let mut stale: Vec<PathBuf> = Vec::new();
     for (index, name) in names.iter().enumerate() {
@@ -593,7 +574,6 @@ pub fn frame_at(seconds: f64, url: &Path, pixels: usize, out: &Path) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::Windows;
-    use std::path::Path;
 
     /// The engine's `windows` callback keeps ONE window in memory: every consumed hop
     /// leaves the buffer (`buffer.removeFirst(hopSamples)`, Media+Portable.swift:116), so a
@@ -750,6 +730,5 @@ mod tests {
         );
         assert_eq!(state.offset, 2 * 15 * 16_000, "offset counts the hops");
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = Path::new(&dir);
     }
 }
