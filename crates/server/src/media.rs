@@ -274,7 +274,9 @@ pub fn parse_range(header: Option<&str>, size: i64) -> Span {
     // `saturating`: a network-supplied `start` near i64::MAX used to overflow
     // the cap arithmetic (debug panic, release wrap) — the wire answer stays
     // Unsatisfiable for absurd starts either way (start >= size refuses above).
-    let end = end.min(size - 1).min(start.saturating_add(MAX_RANGE_SPAN - 1)); // open + huge ranges capped
+    let end = end
+        .min(size - 1)
+        .min(start.saturating_add(MAX_RANGE_SPAN - 1)); // open + huge ranges capped
     if start >= size || start > end {
         return Span::Unsatisfiable;
     }

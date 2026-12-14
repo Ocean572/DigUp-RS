@@ -1177,7 +1177,8 @@ async fn file_response(
             } else {
                 match tokio::fs::File::open(path).await {
                     Ok(file) => Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
-                        file, 1 << 16,
+                        file,
+                        1 << 16,
                     )),
                     Err(_) => {
                         return (
