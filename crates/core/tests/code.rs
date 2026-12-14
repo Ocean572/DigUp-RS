@@ -212,12 +212,18 @@ fn a_repo_doc_is_titled_by_its_path_in_the_repo() {
     let repo = folder.join("billing");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     let path = write(&repo, "payments/retry.py", b"def retry():\n    pass\n");
-    let (repo_name, title) = code::place(&path.to_string_lossy());
-    assert_eq!(repo_name.as_deref(), Some(repo.to_string_lossy().as_ref()));
+    // The engine's ONE path form is slashes (`to_slashes`, the identity on unix).
+    let (repo_name, title) =
+        code::place(&digup_core::paths::to_slashes(&path.to_string_lossy()));
+    assert_eq!(
+        repo_name.as_deref(),
+        Some(digup_core::paths::to_slashes(&repo.to_string_lossy()).as_str())
+    );
     assert_eq!(title, "billing/payments/retry.py");
 
     let loose = write(&folder, "loose.c", b"int loose(void) { return 0; }\n");
-    let (repo_name, title) = code::place(&loose.to_string_lossy());
+    let (repo_name, title) =
+        code::place(&digup_core::paths::to_slashes(&loose.to_string_lossy()));
     assert_eq!(repo_name, None);
     assert_eq!(
         title,

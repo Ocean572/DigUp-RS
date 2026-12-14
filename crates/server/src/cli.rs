@@ -232,12 +232,36 @@ mod tests {
     /// every real media tree.
     #[test]
     fn a_child_writing_past_the_pipe_buffer_completes() {
+        // The engine's own size class (100 KiB past the 64 KiB pipe buffer). unix rides
+        // `dd`; Windows has no dd and no /dev/zero, so the same bytes ride a PowerShell
+        // write of a 102400-byte buffer.
+        #[cfg(unix)]
         let argv: Vec<String> = ["dd", "if=/dev/zero", "bs=1024", "count=100"]
             .iter()
             .map(|arg| arg.to_string())
             .collect();
+        #[cfg(windows)]
+        let argv: Vec<String> = [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "$s=[Console]::OpenStandardOutput(); $b=[byte[]]::new(102400); $s.Write($b, 0, $b.Length); $s.Flush()",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        // The child rides the parent's env cleared (run()'s law); unix children need
+        // nothing of it, Windows' PowerShell cannot load its managed runtime without
+        // SystemRoot (measured: "Loading managed WindowsPowerShell failed", 0x8009001d).
+        #[cfg(windows)]
+        let env = vec![(
+            "SystemRoot".to_string(),
+            std::env::var_os("SystemRoot").unwrap_or_default(),
+        )];
+        #[cfg(not(windows))]
+        let env: Vec<(String, std::ffi::OsString)> = Vec::new();
         let started = Instant::now();
-        let out = run(&argv, &[], Duration::from_secs(30)).expect("the child completes");
+        let out = run(&argv, &env, Duration::from_secs(30)).expect("the child completes");
         let elapsed = started.elapsed();
         assert_eq!(
             out.len(),

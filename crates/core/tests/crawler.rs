@@ -25,6 +25,7 @@ fn touch(root: &Path, name: &str, body: &[u8]) {
     std::fs::write(file, body).unwrap();
 }
 
+#[cfg(unix)]
 fn symlink(target: &str, link: &Path) {
     let _ = std::fs::remove_file(link);
     std::os::unix::fs::symlink(target, link).unwrap();
@@ -73,7 +74,8 @@ fn a_messy_root_is_reported_canonical_everywhere() {
     }
     touch(&root, "thing.xyz", b"x");
     let messy = PathBuf::from(format!("{}/./", root.display()));
-    let canonical = root.to_string_lossy().to_string();
+    // The crawl reports the engine's ONE path form (slashes on Windows, identity on unix).
+    let canonical = digup_core::paths::to_slashes(&root.to_string_lossy());
 
     let mut seen_roots: Vec<String> = Vec::new();
     let report = crawler::crawl(&[messy], &IndexOptions::default(), &mut |progress| {
@@ -127,7 +129,11 @@ fn crawl(root: &Path, options: &IndexOptions) -> digup_core::crawler::CrawlRepor
     crawler::crawl(&[root.to_path_buf()], options, &mut |_: &CrawlProgress| {})
 }
 
+// The walk's symlink rows (a link is not a regular file, a symlinked folder does not
+// descend) are the unix stat semantics the counts pin — the same law the mode-000 suites
+// (sync_scoped, sync_failures) record: the suite measures the unix engine box.
 #[test]
+#[cfg(unix)]
 fn the_crawl_applies_the_rules_and_reports_what_it_leaves_out() {
     let root = temp_tree("digup-crawler-walk");
     touch(&root, "notes.txt", b"hello");
@@ -292,7 +298,7 @@ fn dataset_filtering_stops_at_the_media_kind_that_triggered_it() {
     touch(&root, "collection/party.mp4", b"x");
 
     let report = crawl(&root, &IndexOptions::default());
-    let collection = root.join("collection").to_string_lossy().into_owned();
+    let collection = digup_core::paths::to_slashes(&root.join("collection").to_string_lossy());
     assert_eq!(report.datasets.get(&collection), Some(&300));
     assert_eq!(count(&report, "skipped", "dataset"), 300);
     let kept = names(&report.candidates);
@@ -425,7 +431,7 @@ fn an_explicitly_selected_project_root_is_read_whole_inside_another_root() {
         );
         let under_proj = report
             .left_out
-            .get(&proj.to_string_lossy().into_owned())
+            .get(&digup_core::paths::to_slashes(&proj.to_string_lossy()))
             .unwrap_or_else(|| panic!("the project root reports its own leftovers, {order:?}"));
         assert_eq!(
             under_proj.get("code or data file"),
@@ -433,9 +439,7 @@ fn an_explicitly_selected_project_root_is_read_whole_inside_another_root() {
             "package.json is attributed to the project root, order {order:?}"
         );
         assert!(
-            !report
-                .left_out
-                .contains_key(&root.to_string_lossy().into_owned()),
+            !report.left_out.contains_key(&digup_core::paths::to_slashes(&root.to_string_lossy())),
             "the parent has nothing left out in this tree, order {order:?}"
         );
     }
@@ -463,7 +467,9 @@ fn excluded_folders_apply_inside_a_root() {
     touch(&root, "a/keep.txt", b"x");
     touch(&root, "b/drop.txt", b"x");
     let options = IndexOptions {
-        excluded_folders: vec![root.join("b").to_string_lossy().into_owned()],
+        // The options carry the engine's ONE path form (the CLI's `folder_url` rides
+        // `standardize`; the native spelling never matches the walked paths).
+        excluded_folders: vec![digup_core::paths::to_slashes(&root.join("b").to_string_lossy())],
         ..IndexOptions::default()
     };
     let report = crawl(&root, &options);
@@ -612,7 +618,7 @@ fn code_outside_a_repo_counts_and_progress_counts_entries() {
     // count only ever grows.
     assert_eq!(
         seen.first().and_then(|line| line.root.as_deref()),
-        Some(root.to_str().unwrap())
+        Some(digup_core::paths::to_slashes(root.to_str().unwrap()).as_str())
     );
     assert_eq!(seen.last().and_then(|line| line.root.as_ref()), None);
     assert!(seen

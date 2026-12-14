@@ -6,9 +6,9 @@
 // The `fixture!`/`media_fixture!` macros read through `CARGO_MANIFEST_DIR`, so the module
 // compiles from `crates/runtime/tests` (the suite) and from a folder that carries the
 // same relative layout (`tests/fixtures`, `../native/tests/fixtures`) — the ⑩c harness.
-// Unix-only (utimes for the pinned mtimes).
+// The pinned mtimes ride `File::set_modified`, the cross-platform stamp (utimes on unix,
+// SetFileTime on Windows): the manifest's mtime pins answer the same on every platform.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -170,22 +170,14 @@ pub fn generated_repo_files() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 pub fn set_mtime(path: &Path, when: i64) {
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("utf-8 path");
-    let times = [
-        libc::timeval {
-            tv_sec: when,
-            tv_usec: 0,
-        },
-        libc::timeval {
-            tv_sec: when,
-            tv_usec: 0,
-        },
-    ];
-    assert_eq!(
-        unsafe { libc::utimes(c.as_ptr(), times.as_ptr()) },
-        0,
-        "utimes({path:?})"
-    );
+    let when = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::new(u64::try_from(when).expect("the corpus stamp is positive"), 0);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open the corpus file to stamp it");
+    file.set_modified(when)
+        .expect("stamp the corpus file's mtime");
 }
 
 pub fn sha256(path: &Path) -> String {
@@ -356,8 +348,13 @@ pub fn canonical_numbers(value: &mut ::serde_json::Value) {
 
 /// The machine-bound root: answers carry the corpus root they measured at; the suite
 /// indexes a temp folder — both sides print it `C` (the ⑨ normalization, shared).
+/// The engine's answers keep the engine's ONE path form (slashes, `to_slashes`); the
+/// root rides the host's separators, so on Windows the native spelling never meets
+/// the slash answer (measured: the pinned suite's `path`/`info.repo` fields differed
+/// on every hit — the slash form rides as the second offer; the identity on unix).
 #[allow(dead_code)] // shared helpers: live in the sibling targets of `mod corpus`
 pub fn normalize_root(value: &mut ::serde_json::Value, root: &str) {
+    let slashed = ::digup_core::paths::to_slashes(root);
     match value {
         ::serde_json::Value::Object(map) => {
             for (_key, item) in map.iter_mut() {
@@ -369,7 +366,27 @@ pub fn normalize_root(value: &mut ::serde_json::Value, root: &str) {
                 normalize_root(item, root);
             }
         }
-        ::serde_json::Value::String(text) if text.contains(root) => *text = text.replace(root, "C"),
+        ::serde_json::Value::String(text) => {
+            if text.contains(root) {
+                *text = text.replace(root, "C");
+            } else if text.contains(&slashed) {
+                *text = text.replace(&slashed, "C");
+            }
+        }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod normalize_root_tests {
+    /// The Windows spelling gap: the root rides backslashes, the answer's path the
+    /// engine's slashes — the second offer must still print `C` (the unix arm rides
+    /// the first offer; both spellings are the same string there).
+    #[test]
+    #[cfg(windows)]
+    fn the_slash_answer_meets_the_native_root() {
+        let mut value = ::serde_json::json!({"path": "C:/tmp/corp/repo/blocks.c"});
+        super::normalize_root(&mut value, r"C:\tmp\corp");
+        assert_eq!(value["path"], ::serde_json::json!("C/repo/blocks.c"));
     }
 }

@@ -544,8 +544,9 @@ fn repo_of_folder(folder: &str, home: &str) -> Option<String> {
     let mut visited: Vec<String> = Vec::new();
     let mut walk = folder.to_string();
     let mut found: Option<String> = None;
-    // `folder.count > 1` (CodeExtractor.swift:205): Swift counts grapheme clusters.
-    while crate::xmlscan::grapheme_len(&walk) > 1 && walk != home {
+    // `folder.count > 1` (CodeExtractor.swift:205): Swift counts grapheme clusters. The
+    // Windows drive-letter root is the terminus "/" is on unix (see `is_walk_terminus`).
+    while crate::xmlscan::grapheme_len(&walk) > 1 && walk != home && !is_walk_terminus(&walk) {
         // A memoized ancestor ends the walk: its answer IS this walk's answer (the chain
         // below it was just stat-ed fresh and holds no repo-ish folder, so the first
         // repo-ish folder at-or-above it is the one its own walk stopped at).
@@ -588,8 +589,32 @@ fn clear_repo_memo() {
 
 /// `FileManager.default.homeDirectoryForCurrentUser.path`. Foundation reads it from the password
 /// entry; HOME is what the login sets from the same entry, and is what the engine's own helpers see.
+/// The value rides the engine's ONE path form (`paths::home`'s law: slashes on Windows, and the
+/// USERPROFILE arm a native Windows session — no HOME — needs), or the `walk != home` stop never
+/// matches and the walk climbs past the home folder.
 fn home_folder() -> String {
-    std::env::var("HOME").unwrap_or_default()
+    crate::paths::home()
+        .map(|home| home.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The Windows drive-letter root ("C:") ends the repo walk the way "/" does on unix: it has no
+/// parent to climb to (`parent_of` answers ""), and the bare spelling joins ".git" CWD-RELATIVE —
+/// measured on the Windows leg: the CWD's own repository answered for a file in no repository at
+/// all ("C:.git" resolved against the process's folder). One grapheme-pair — an alphabetic letter
+/// and a colon, nothing after: no folder lives above it.
+#[cfg(windows)]
+fn is_walk_terminus(folder: &str) -> bool {
+    let mut chars = folder.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(letter), Some(':'), None) if letter.is_ascii_alphabetic()
+    )
+}
+
+#[cfg(not(windows))]
+fn is_walk_terminus(_folder: &str) -> bool {
+    false
 }
 
 fn parent_of(path: &str) -> String {
@@ -1010,22 +1035,27 @@ mod tests {
 
         // Cold: the first walk for each file's folder, memo cleared.
         clear_repo_memo();
+        // The engine's ONE path form is slashes (`to_slashes`, the identity on unix): the
+        // native spelling rides the conversion here, as the crawl's paths do in production.
         let cold: Vec<_> = files
             .iter()
-            .map(|file| place(&file.to_string_lossy()))
+            .map(|file| place(&crate::paths::to_slashes(&file.to_string_lossy())))
             .collect();
         // The fixture's meaning, pinned: the repo file finds the repo, the nested file finds
         // the INNER repo, and the no-repo branch finds none.
-        assert_eq!(cold[0].0.as_deref(), Some(repo.to_string_lossy().as_ref()));
+        assert_eq!(
+            cold[0].0.as_deref(),
+            Some(crate::paths::to_slashes(&repo.to_string_lossy()).as_str())
+        );
         assert_eq!(
             cold[3].0.as_deref(),
-            Some(nested.to_string_lossy().as_ref())
+            Some(crate::paths::to_slashes(&nested.to_string_lossy()).as_str())
         );
         assert_eq!(cold[4].0, None);
         // Warm: the same answers out of the cache (the memo never changed one).
         let warm: Vec<_> = files
             .iter()
-            .map(|file| place(&file.to_string_lossy()))
+            .map(|file| place(&crate::paths::to_slashes(&file.to_string_lossy())))
             .collect();
         assert_eq!(cold, warm, "the memo changed an answer");
 
@@ -1037,14 +1067,16 @@ mod tests {
         let fresh_file = fresh.join("g.rs");
         std::fs::write(&fresh_file, "x").expect("file");
         clear_repo_memo();
-        let fresh_cold = place(&fresh_file.to_string_lossy());
+        let fresh_cold = place(&crate::paths::to_slashes(&fresh_file.to_string_lossy()));
         assert_eq!(
             fresh_cold.0.as_deref(),
-            Some(repo.to_string_lossy().as_ref())
+            Some(crate::paths::to_slashes(&repo.to_string_lossy()).as_str())
         );
         clear_repo_memo();
-        let _ = place(&repo.join("main.rs").to_string_lossy()); // fills repo -> repo only
-        let fresh_warm = place(&fresh_file.to_string_lossy());
+        let _ = place(&crate::paths::to_slashes(
+            &repo.join("main.rs").to_string_lossy(),
+        )); // fills repo -> repo only
+        let fresh_warm = place(&crate::paths::to_slashes(&fresh_file.to_string_lossy()));
         assert_eq!(
             fresh_cold, fresh_warm,
             "the intermediate fill-in changed an answer"
@@ -1065,10 +1097,10 @@ mod tests {
         let file = repo.join("main.rs");
         std::fs::write(&file, "fn main() {}").expect("the file");
 
-        let (repo_found, title) = place(&file.to_string_lossy());
+        let (repo_found, title) = place(&crate::paths::to_slashes(&file.to_string_lossy()));
         assert_eq!(
             repo_found.as_deref(),
-            Some(repo.to_string_lossy().as_ref()),
+            Some(crate::paths::to_slashes(&repo.to_string_lossy()).as_str()),
             "the .git folder marks the repo"
         );
         assert_eq!(
@@ -1097,10 +1129,10 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).expect("the repo");
         let file = repo.join("a.rs");
         std::fs::write(&file, "a").expect("the file");
-        let (repo_found, title) = place(&file.to_string_lossy());
+        let (repo_found, title) = place(&crate::paths::to_slashes(&file.to_string_lossy()));
         assert_eq!(
             repo_found.as_deref(),
-            Some(repo.to_string_lossy().as_ref()),
+            Some(crate::paths::to_slashes(&repo.to_string_lossy()).as_str()),
             "the repo with a one-cluster name is found"
         );
         assert_eq!(

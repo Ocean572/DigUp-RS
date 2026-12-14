@@ -874,8 +874,8 @@ fn fixture_bytes_match_the_factory() {
 
 /// The engine's answers, every (fixture, scenario): pages/total/title, refusal texts, the meta
 /// tags, `Estimator.pages` counts, and the SHA-256 of every rendered page PNG / preview JPEG.
-/// Every field compares digit-for-digit; on macOS the rendered pictures alone are the host's
-/// fonts' output and ride the deferral in `defer_native_pixels`.
+/// Every field compares digit-for-digit; the rendered pictures alone are the host's fonts' output
+/// and ride the deferral in `defer_native_pixels` (every platform — see its doc).
 ///
 /// The replay runs in a FRESH CHILD PROCESS (`--ignored --exact`), serially, exactly as the
 /// cross-check driver measured the table: a live PDFium keeps a PROCESS-GLOBAL fallback-font
@@ -921,8 +921,9 @@ fn engine_answers_match_core() {
         let scenario = want["scenario"].as_str().expect("scenario").to_string();
         let mut got = run_scenario(&fixtures, &out, &fixture, &scenario);
         // The one fact in these answers the host decides — the fonts a page's glyphs render with
-        // — comes out of BOTH sides on macOS only, where the engine's own render path is PDFKit.
-        // Every other field, on every platform, is compared digit-for-digit: `defer_native_pixels`.
+        // (the text fixtures name a free xref slot; the fallback is the host's) — rides the
+        // deferral on every platform. Every other field is compared digit-for-digit:
+        // `defer_native_pixels`.
         defer_native_pixels(&mut want, &format!("{fixture} / {scenario} (pinned)"));
         defer_native_pixels(&mut got, &format!("{fixture} / {scenario} (rust)"));
         assert_eq!(got, want, "{fixture} / {scenario}");
@@ -933,11 +934,15 @@ fn engine_answers_match_core() {
 
 /// The pixels a rendered page carries are the host's fonts' as much as the engine's: PDFium
 /// rasterizes a page's glyphs with the fonts the OS hands it, and these pins were measured on the
-/// Linux build's bundled fallbacks. Measured on this Mac (2026-11-15): `blank.pdf` renders its two
-/// BLANK pages byte-identical to the pinned bytes (`bb8e8290…`) and its page carrying text
-/// differently (`8f6b1f90…` against the pinned `4160539…`) — the outlines are what the host
-/// provides, not what the engine decides. The macOS engine path renders pages through PDFKit, the
-/// Apple stack, so the rendered picture bytes are deferred with it.
+/// Linux build's bundled fallbacks. The text fixtures name `/F1 9 0 R` — a FREE xref slot, no font
+/// resource — so every text page renders through PDFium's fallback, whose outlines are the host's.
+/// Measured on this Mac (2026-11-15): `blank.pdf` renders its two BLANK pages byte-identical to the
+/// pinned bytes (`bb8e8290…`) and its page carrying text differently (`8f6b1f90…` against the
+/// pinned `4160539…`). Measured on this Windows box (2026-12-13): the same page answers `4dab461c…`
+/// — a Windows host's fallback fonts are neither the Linux pins' nor each other's, and no Windows
+/// leg of CI ever ran this suite (the payload leg builds, it does not test), so the pins never met
+/// a Windows box until now. The rendered picture bytes are deferred on BOTH platforms; the macOS
+/// engine path renders pages through PDFKit, the Apple stack, and rides the same deferral.
 ///
 /// Deferred means THAT fact only, and only the `sha` fields: every `sha` in these answers is a
 /// rendered page PNG or a preview JPEG (see `page_row`, `run_scenario`). Page text, `garbled`,
@@ -945,7 +950,6 @@ fn engine_answers_match_core() {
 /// digit-for-digit on every platform, and a page the seam failed to render still fails the
 /// comparison: the gate collapses a digest to one token on BOTH sides, so an answer that lost a
 /// rendered picture, or carries something that is not a digest, fails here.
-#[cfg(target_os = "macos")]
 fn defer_native_pixels(value: &mut Value, at: &str) {
     match value {
         Value::Object(map) => {
@@ -971,13 +975,7 @@ fn defer_native_pixels(value: &mut Value, at: &str) {
     }
 }
 
-/// The Linux and Windows path renders with the pinned PDFium against the pinned fonts: there the
-/// picture bytes are the contract, byte-exact, unchanged.
-#[cfg(not(target_os = "macos"))]
-fn defer_native_pixels(_value: &mut Value, _at: &str) {}
-
-/// The token both sides' rendered-picture hashes collapse to on macOS.
-#[cfg(target_os = "macos")]
+/// The token both sides' rendered-picture hashes collapse to.
 const NATIVE_RENDER: &str = "native-render";
 
 /// `PageTextProblem::check` over the sweep's shared strings: the glyph-order thresholds

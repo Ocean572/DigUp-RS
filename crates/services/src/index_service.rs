@@ -1102,7 +1102,7 @@ pub(crate) fn is_gone(pid: i32) -> bool {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
         if handle.is_null() {
-            std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER)
+            std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32)
         } else {
             CloseHandle(handle);
             false

@@ -620,13 +620,34 @@ mod protocol_tests {
     /// timeout with a completed crawl in hand. A parked waiter must wake.
     #[test]
     fn a_parked_waiter_wakes_for_a_line_written_after_it_parks() {
-        let proc = Arc::new(JsonLinesProcess::new(
-            vec!["cat".to_string()],
-            "echo",
-            Vec::new(),
-        ));
+        // The echo child: unix rides `cat`; Windows has no cat, so a PowerShell line
+        // echo stands in (the mechanics under test — reader → queue → waiter — are the
+        // child's, not the program's).
+        #[cfg(unix)]
+        let argv = vec!["cat".to_string()];
+        #[cfg(windows)]
+        let argv = [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "$l=[Console]::In.ReadLine(); while($null -ne $l){[Console]::Out.WriteLine($l); $l=[Console]::In.ReadLine()}",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        // The child rides the parent's env cleared (start()'s law); PowerShell cannot
+        // load its managed runtime without SystemRoot (measured: 0x8009001d), the
+        // unix `cat` needs nothing.
+        #[cfg(windows)]
+        let env = vec![(
+            "SystemRoot".to_string(),
+            std::env::var_os("SystemRoot").unwrap_or_default(),
+        )];
+        #[cfg(not(windows))]
+        let env: Vec<(String, std::ffi::OsString)> = Vec::new();
+        let proc = Arc::new(JsonLinesProcess::new(argv, "echo", env));
         proc.start(None, Duration::from_secs(5))
-            .expect("cat spawns");
+            .expect("the echo child spawns");
         let feeder = {
             let writer = proc.clone();
             std::thread::spawn(move || {
@@ -645,16 +666,22 @@ mod protocol_tests {
     /// EOF wakes every waiter with EngineExited (`exited` set, notify fired).
     #[test]
     fn the_exit_of_a_child_wakes_the_waiter() {
-        let proc = JsonLinesProcess::new(
-            vec![
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                "exit 3".to_string(),
-            ],
-            "quick",
-            Vec::new(),
-        );
-        proc.start(None, Duration::from_secs(5)).expect("sh spawns");
+        // A child that exits at once with a non-zero code: unix rides /bin/sh, Windows
+        // rides cmd (the mechanics under test are the exit wake, not the shell).
+        #[cfg(windows)]
+        let argv = vec![
+            "cmd".to_string(),
+            "/C".to_string(),
+            "exit 3".to_string(),
+        ];
+        #[cfg(not(windows))]
+        let argv = vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "exit 3".to_string(),
+        ];
+        let proc = JsonLinesProcess::new(argv, "quick", Vec::new());
+        proc.start(None, Duration::from_secs(5)).expect("the child spawns");
         match proc.next_event(Duration::from_secs(5)) {
             Err(ProtocolError::Exited(exited)) => {
                 assert!(

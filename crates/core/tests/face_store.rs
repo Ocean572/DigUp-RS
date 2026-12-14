@@ -70,7 +70,10 @@ fn schema_lands_at_version_three_with_the_faces_layout() {
     // face.sqlite, never beside the index.
     let cover = s.cover_file(7);
     assert!(cover.starts_with(s.directory.join("covers")));
-    assert!(cover.to_str().unwrap().ends_with("/7.jpg"));
+    // The cover is a real file path (the platform's own separator), named by the person id:
+    // the FILE NAME is the pin (the separator rides the platform), so the last component
+    // is exactly "7.jpg" — not "x7.jpg", not "covers7.jpg".
+    assert_eq!(cover.file_name(), Some(std::ffi::OsStr::new("7.jpg")));
 }
 
 #[test]

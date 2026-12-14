@@ -558,25 +558,36 @@ mod faces_port_tests {
     /// The daemon's argv, pinned: the consent file and the record's tier are the gate's whole
     /// contract; the packs' folder rides only when one is named; the Folders-tab skips ride
     /// `--exclude`, one pair per skipped folder (2026-11-22 — the face scan must not open them).
+    /// The folders ride the platform's own shape and the expectations are derived from the same
+    /// joins the product makes (a unix-only spelling would not survive Windows' `join`).
     #[test]
     fn faces_arguments_carry_the_consent_and_the_tier() {
+        let home = std::env::temp_dir().join("digup-faces-argv-test");
+        let index = home.join("digup-index");
+        let config = home.join(".config").join("DigUp");
+        let consent = config.join("faces-consent.json");
+        let models = home.join("digup-models");
+        let skipped = home.join("photos").join("appdata_secret");
         let args = faces_arguments(
-            Some(Path::new("/home/me/digup-index")),
-            Path::new("/home/me/.config/DigUp/faces-consent.json"),
+            Some(&index),
+            &consent,
             &record(),
-            Some(Path::new("/home/me/digup-models")),
-            Path::new("/home/me/.config/DigUp"),
-            &["/home/me/photos/appdata_secret".to_string()],
+            Some(&models),
+            &config,
+            &[skipped.to_string_lossy().into_owned()],
         );
         let joined = args.join("|");
         assert_eq!(args.first().unwrap(), "faces-service");
-        assert!(joined.contains("--index|/home/me/digup-index"), "{joined}");
         assert!(
-            joined.contains("--faces-dir|/home/me/.config/DigUp/faces"),
+            joined.contains(&format!("--index|{}", index.display())),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!("--faces-dir|{}", config.join("faces").display())),
             "the #195 privacy move: faces ride the device config folder: {joined}"
         );
         assert!(
-            joined.contains("--faces-consent|/home/me/.config/DigUp/faces-consent.json"),
+            joined.contains(&format!("--faces-consent|{}", consent.display())),
             "{joined}"
         );
         assert!(
@@ -585,13 +596,11 @@ mod faces_port_tests {
         );
         assert!(joined.contains("--emb-model|w600k_mbf.onnx"), "{joined}");
         assert!(
-            joined.contains("--exclude|/home/me/photos/appdata_secret"),
+            joined.contains(&format!("--exclude|{}", skipped.display())),
             "{joined}"
         );
-        assert_eq!(
-            &args[args.len() - 2..],
-            ["--faces-models", "/home/me/digup-models"]
-        );
+        let tail: Vec<String> = vec!["--faces-models".to_string(), models.display().to_string()];
+        assert_eq!(&args[args.len() - 2..], tail.as_slice());
     }
 
     #[test]

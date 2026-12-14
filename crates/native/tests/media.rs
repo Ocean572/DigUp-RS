@@ -84,10 +84,15 @@ fn seam_ffmpeg_version() -> Option<String> {
 /// outcome, so with a tool that is not the pinned build the sentence rides out with it — while
 /// `ok` (the engine's own answer: this read failed) is compared byte-exact on every line. The
 /// wording is only normalized for a refusal the media tool caused; any other refusal text is the
-/// engine's own and stays digit-for-digit.
+/// engine's own and stays digit-for-digit. The tool's name in the sentence is its FILE name —
+/// `ffmpeg` on unix, `ffmpeg.exe` on Windows (the seam names `Path::file_name`), so both
+/// spellings match (measured on the Windows leg: `ffmpeg.exe failed (-22)` rode past the
+/// unix-only spelling and failed the comparison as if the engine had answered something else).
 fn is_media_refusal(text: &str) -> bool {
     text.starts_with("unreadable: ")
-        && (text.contains("ffmpeg failed (") || text.contains("no frame at "))
+        && (text.contains("ffmpeg failed (")
+            || text.contains("ffmpeg.exe failed (")
+            || text.contains("no frame at "))
 }
 
 /// The fields the recorded build decides, out of one answer, with each class counted: the audio
