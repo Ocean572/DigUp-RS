@@ -28,7 +28,11 @@ fn temp_folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("digup-cli-scope-{name}"));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    folder
+    // The engine's walk reports REAL paths, and the fixtures below pin that shape
+    // (the .git gitdir spelling, the real_path lookups) — on macOS the tempdir sits
+    // under /var, a symlink to /private/var, so the fixture folder must be the
+    // canonical spelling or the two disagree (measured on macOS 26). No-op on Linux.
+    folder.canonicalize().unwrap()
 }
 
 fn write(folder: &Path, name: &str, body: &str) -> PathBuf {

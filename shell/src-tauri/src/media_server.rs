@@ -426,9 +426,12 @@ mod tests {
     fn a_path_outside_the_roots_is_refused() {
         let (dir, server) = fixture();
         // ".." walks out of the root to a real file: the scope gate, not the lookup.
+        // /etc/hosts, not /etc/hostname — the latter is Linux-only, and a missing
+        // target answers 404 (the lookup) where the gate's 403 is the point
+        // (measured on macOS 26).
         let (head, _) = get(
             server.port,
-            &format!("/{}/../etc/hostname", server.token),
+            &format!("/{}/../etc/hosts", server.token),
             None,
         );
         assert!(head.contains("403 Forbidden"), "{head}");

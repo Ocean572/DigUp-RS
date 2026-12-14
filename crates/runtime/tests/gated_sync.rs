@@ -75,14 +75,17 @@ fn restore_mtime(path: &Path, mtime: f64) {
     let sec = mtime.floor() as i64;
     let usec = ((mtime - sec as f64) * 1e6).floor().clamp(0.0, 999_999.0) as i64;
     let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    // tv_usec's width is the platform's: i64 on Linux, i32 on macOS — `as _`
+    // lets each field's own type decide (measured: hardcoded i64 fails to
+    // compile on macOS 26).
     let times = [
         libc::timeval {
             tv_sec: sec,
-            tv_usec: usec,
+            tv_usec: usec as _,
         },
         libc::timeval {
             tv_sec: sec,
-            tv_usec: usec,
+            tv_usec: usec as _,
         },
     ];
     let rc = unsafe { libc::utimes(c.as_ptr(), times.as_ptr()) };

@@ -273,9 +273,14 @@ fn root_level_files_get_the_prefix_bucket_and_scope_sees_them() {
 #[test]
 fn a_symlinked_root_stores_rows_for_the_walk_spelling_and_answers_the_registered_one() {
     let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().join("real");
+    // The fixture's "realpath" must be the TRUE one: on macOS the tempdir sits
+    // under /var, a symlink to /private/var, and the anchor's real spelling (the
+    // walk's, canonicalized) is /private/var/... — comparing against the raw
+    // tempdir spelling fails there (measured on macOS 26). No-op on Linux.
+    let base = tmp.path().canonicalize().unwrap();
+    let real = base.join("real");
     std::fs::create_dir_all(real.join("photos")).unwrap();
-    let link = tmp.path().join("link");
+    let link = base.join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let link = digup_core::paths::to_slashes(&link.to_string_lossy()).to_string();
     let real = digup_core::paths::to_slashes(&real.to_string_lossy()).to_string();
@@ -724,9 +729,13 @@ fn migration_heals_tampered_counters_before_stamping() {
 #[test]
 fn migration_splits_a_walk_spelling_row_at_the_registered_root() {
     let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().join("real");
+    // Same rule as the rel-space test above: the fixture's rows must spell the WALK
+    // form, and on macOS the walk reports /private/var/... (the tempdir's /var is a
+    // symlink) — the raw tempdir spelling would not be the walk's (macOS 26).
+    let base = tmp.path().canonicalize().unwrap();
+    let real = base.join("real");
     std::fs::create_dir_all(real.join("photos")).unwrap();
-    let link = tmp.path().join("link");
+    let link = base.join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let link = digup_core::paths::to_slashes(&link.to_string_lossy()).to_string();
     let real = digup_core::paths::to_slashes(&real.to_string_lossy()).to_string();
