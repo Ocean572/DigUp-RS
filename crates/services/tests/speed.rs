@@ -156,7 +156,13 @@ impl Embedder for StubEmbedder {
 
 #[test]
 fn measure_keeps_three_vectors_and_stops_when_the_best_matches() {
-    let stub = StubEmbedder { seconds: 0.01 };
+    // The stub's 0.2 s is a MARGIN, not a flavor: the agreement check tolerates 1.15x
+    // between two tries, so the window a try's wall clock must land in is ~15% of the
+    // try — a 0.01 s stub (0.03 s window) left 4.5 ms, which a hosted macOS runner's
+    // sleep overshoot broke even ISOLATED (measured 2026-12-15, PR #61 run 3: five
+    // tries, none within 1.15x). At 0.2 s the window is 90 ms — the sibling test's
+    // proven time — ~10-45x the isolated resumption jitter.
+    let stub = StubEmbedder { seconds: 0.2 };
     let made = measure(&stub, 5, None).expect("the check runs");
     for name in ["text", "picture", "sound"] {
         assert_eq!(made.vectors[name].len(), 3, "the {name} vector");
