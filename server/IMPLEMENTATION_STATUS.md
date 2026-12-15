@@ -3849,3 +3849,75 @@ desktop login — the deployment below the window is complete and proven.
 
 **Schema: stays v7 — no migration in this release.** The MCP surface adds no storage; the
 engine's schema, counters, and vector layout are untouched.
+
+# 2026-12-15 — v1.0.0 released: the stability line — Windows joins the app, every platform gates every PR
+
+**v1.0.0 is the stability round**: the engine and its suite build, run, and pass on all three
+platforms, and every PR is gated on all three. The round: PR #58 (the Windows port — the engine,
+server, and desktop app build, run, and pass on Windows; product fixes measured on the leg),
+#60 (the perceptual render pins), #61 (the full workspace suite rides the Windows and macOS CI
+legs), #62 (the path-spelling fix the Windows leg measured), #63 (the speed pins read the host's
+timers), #54 (indexer #46/#48 guards), #52 (the eleven UI fixes), and the 2026-12-13 review
+round (84 fixes: 3 HIGH, 20 MED, 61 LOW). The release page declares it: "What you install is the
+engine the tests ran on."
+
+**The tag sits at `212a3e6`** (tag object `23d83a2`, peel == tip): stamp commit `1c4f765`
+(Cargo.toml + server/pyproject.toml + tauri.conf.json + Cargo.lock, mirrored from v0.9.6's
+`6195352`) then PR #63's fix `212a3e6` — the stamp commit's own CI went RED on the macOS leg
+(both `measure_*` speed pins failed in the ISOLATED re-run; three margin configurations had now
+broken on hosted runners — the 4.5 ms window under contention and the 90 ms window isolated,
+the overshoot running past the agreement window, not near it). The fix follows the seams' own
+law: `timers_are_faithful()` calibrates the host at test time (six 0.2 s sleeps, worst overshoot
+under 30 ms = a third of the window); jittery hosts skip with the reason printed, quiet hosts
+(Linux CI, the user's Mac) run the full pin; `measure_stops` drops its incidental `steady` read
+for the wall-clock-independent rival-stop contract (runs on every host). Tip CI green before the
+tag (CI success + the server gate; the Server publish — the ghcr image push — followed the tip).
+
+**Chain 49512962628 at the tag tip: all seven jobs green** — gates (Ubuntu 22.04 container),
+contract suite (Rust payload) **210 passed / 0 failed / 2 deselected in 698.40 s**, all four
+payload tiles, publish. The release carries the four tiles:
+`digup-1.0.0-linux-aarch64.tar.gz` 42,841,952, `digup-1.0.0-linux-x86_64.tar.gz` 49,466,529,
+`digup-1.0.0-macos-universal.tar.gz` 71,211,615, `digup-1.0.0-win-x64.zip` 67,652,420.
+
+**Packages run 49530512137** (REST dispatch, raw JSON body via `--input -` — both `ref` fields =
+`v1.0.0`; the `-F inputs=…` forms die 422): windows, macos, linux green, `Update feeds (tag)`
+green — no macOS acquisition failure. **linux-check red on all three distro arms**, measured and
+reproduced locally in bare ubuntu:22.04 with the released AppImage (rc=1, `GStreamer element
+fakevideosink not found`, panel `loaded:true` — the check's missing-plugin grep is fatal by
+design): the v1.0.0 media path (`media_server.rs`'s loopback HTTP src) primes WebKit's media
+pipeline for the first time — v0.9.6's `asset://` src never left networkState 2, so the pipeline
+never primed and the check passed without any plugins. WebKit's pipeline asks for
+`fakevideosink` (debugutilsbad, plugins-bad): the AppImage's explicit bundle list doesn't carry
+it, and its AppRun hook pins GST_PLUGIN_PATH to the bundle — system plugins never reach it
+(measured: installing the stack in the check container changed nothing). The deb arm would fail
+identically: `libwebkit2gtk-4.1-0` Depends base+good, Suggests bad. Fix-forward PR #64: the
+AppImage carries debugutilsbad conditionally (the openh264/faad/videoparsersbad/deinterlace
+shape — a build host without plugins-bad ships as before), bad's copyright file joins the docs
+loop (closes the pre-existing gap for the bad plugins already carried), and the deb declares
+`gstreamer1.0-plugins-bad` in depends. **Validated by a `ref=main` dispatch (run 49548368865):
+linux-check green on all three distro arms** (ubuntu:22.04, ubuntu:24.04, debian:12 — the
+AppImage and .deb arms both pass; the bare check container is the proof the bundle carries the
+plugin: the AppRun hook excludes system plugins and the check's missing-plugin grep is fatal),
+linux + windows green, `Update feeds` skipped by design (non-`v` ref). The run's macos job
+**cancelled on the known hosted-runner acquisition failure** (zero runner, "not acquired … even
+after multiple attempts") — infra, not code; the v1.0.0 macOS artifact already shipped on the
+tag run and this dispatch's macOS leg gates nothing, so no rerun was spent on it.
+
+**Attached raw updater artifacts** (v0.9.6's shape, six + sigs): `DigUp_1.0.0_x64-setup.exe`
+32,779,328 + `.sig`, `DigUp_1.0.0_amd64.AppImage` 135,617,016 + `.sig`,
+`DigUp_1.0.0_universal.app.tar.gz` 148,685,565 + `.sig`. **Feeds verified:** `update feeds:
+v1.0.0` = `6504178` on main; all six `updates/*.json` answer 200 with `version 1.0.0`
+(windows-x86_64, linux-x86_64, macos-aarch64, macos-x86_64, macos-universal, latest), and every
+download URL they name serves (206 on range). Release total: **10 assets**.
+
+**Homebrew inert again** (the v0.9.1/v0.9.2 correction holds): no `HOMEBREW_TAP_TOKEN` — the
+formula step prints inert and exits 0; the release's asset list is the evidence.
+
+**Server chain 49499617200 green** at the stamp tip: `server` + `publish` — ghcr `:latest` and
+`:latest-cuda` advanced to the v1.0.0 stamp.
+
+**The v1.0.0 artifacts carry the plugin gap**: a minimal-desktop user without plugins-bad gets
+the stderr line from the media preview until the next release (the check's three arms are the
+measurement). The desktop shape verified on this box answers `fakevideosink` from the system
+stack; the gap is the bare-container check and minimal desktops only. The local box's deployed
+AppImage stays at 0.9.6 — the ritual carries no local deployment; the next app round rebuilds.
