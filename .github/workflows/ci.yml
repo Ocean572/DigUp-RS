@@ -1,8 +1,10 @@
 # Builds and tests the engine on every pull request and push to main: the Rust workspace
 # (crates/ → digup + digup-server) in the Ubuntu 22.04 container the packages are built in,
-# plus the Windows/Linux shell's Rust tests. The model files aren't fetched, so the
-# model-dependent tests skip themselves by design (they print the reason); everything else
-# runs, and the workspace suite is the engine's gate. Also by hand: `gh workflow run ci.yml`.
+# the same suite on the Windows and macOS legs (the platforms PR #58 and #56 made suite-
+# clean — their vendor recipes are the packages/payload jobs' proven seedings), plus the
+# Windows/Linux shell's Rust tests. The model files aren't fetched, so the model-dependent
+# tests skip themselves by design (they print the reason); everything else runs, and the
+# workspace suite is the engine's gate on every platform. Also by hand: `gh workflow run ci.yml`.
 name: CI
 
 on:
@@ -163,3 +165,118 @@ jobs:
         run: cargo test
       - name: Shell input tests
         run: node --test shell/tests/*.test.cjs
+
+  engine-windows:
+    # The engine suite on the Windows leg — the platform PR #58 made buildable, runnable,
+    # and test-passing. The vendor recipe is packages.yml's proven Windows seeding (the
+    # MSYS2 MinGW ffmpeg before the MSVC environment, then build-llama under MSVC); the
+    # suite recipe is the PR's measured note: Windows takes no rpath — the DLLs ride with
+    # the binary — so the llama/pdfium DLLs stage beside the test exes before cargo test.
+    # Model-free suite: the model-pinned tests skip themselves with their printed reason,
+    # the same bar as the Linux engine job. fmt + clippy stay the Linux job's gates.
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ffmpeg
+        with:
+          path: Vendor/ffmpeg
+          key: ffmpeg-windows-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          msystem: MINGW64
+          release: false   # the runner's own MSYS2
+          update: true
+          install: >-
+            make mingw-w64-x86_64-gcc mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-zlib
+      - name: ffmpeg (MSYS2 MinGW — packages.yml's proven seeding)
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: scripts/build-ffmpeg.sh
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/llama
+          key: llama-windows-${{ hashFiles('scripts/build-llama.sh') }}
+      - name: Rust (pinned)
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y -q --profile minimal --default-toolchain 1.99.1
+          rm -f rustup.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-engine-${{ hashFiles('Cargo.lock') }}
+      - name: Vendored libraries
+        shell: bash
+        run: |
+          scripts/fetch-vendor.sh
+          scripts/build-llama.sh
+      - name: Test
+        shell: bash
+        run: |
+          # Windows takes no rpath: the test exe finds the DLLs in its OWN folder, so the
+          # C libraries stage beside the test exes (the PR's measured recipe).
+          mkdir -p target/debug/deps
+          cp Vendor/llama/lib/*.dll target/debug/deps/
+          cp Vendor/pdfium/bin/pdfium.dll target/debug/deps/
+          export PATH="$PWD/Vendor/ffmpeg/bin:$PATH"
+          DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
+            DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            cargo test --workspace --all-targets
+
+  engine-macos:
+    # The engine suite on the macOS leg — the platform #56 made suite-clean. The vendor
+    # recipe is the payload job's (the image carries make/ninja/nasm/pkg-config/zlib, not
+    # meson); single-arch — the fat build is the payload's, not the suite's. The dylibs
+    # ride the loader's env (the engine's own lookup rides DIGUP_BACKENDS; the exes' links
+    # ride DYLD_LIBRARY_PATH). fmt + clippy stay the Linux job's gates.
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build tools (the image carries make/ninja/nasm/pkg-config/zlib, not meson)
+        run: brew install meson
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ffmpeg
+        with:
+          path: Vendor/ffmpeg
+          key: ffmpeg-macos-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/llama
+          key: llama-macos-${{ hashFiles('scripts/build-llama.sh') }}
+      - name: Rust (pinned)
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y -q --profile minimal --default-toolchain 1.99.1
+          rm -f rustup.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-engine-${{ hashFiles('Cargo.lock') }}
+      - name: Vendored libraries
+        run: |
+          scripts/fetch-vendor.sh
+          scripts/build-llama.sh
+      - name: Test
+        run: |
+          export DYLD_LIBRARY_PATH="$PWD/Vendor/llama/lib:$PWD/Vendor/pdfium/lib"
+          DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
+            DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            cargo test --workspace --all-targets
