@@ -78,6 +78,14 @@ fn restore_mtime(path: &Path, mtime: f64) {
         .round()
         .clamp(0.0, 1_999_999_999.0) as u32;
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(sec as u64, nano);
+    // The open's access is the platform's: unix stamps a folder's mtime with
+    // `utimensat`, which needs only the fd (a write-only open of a DIRECTORY is
+    // EISDIR on linux — measured: the two row-check tests below died on it), so
+    // a read open carries it; Windows' `SetFileTime` needs the handle opened with
+    // write access, so that arm keeps `.write(true)`.
+    #[cfg(unix)]
+    let folder = std::fs::File::open(path).expect("open the folder to stamp it");
+    #[cfg(windows)]
     let folder = std::fs::OpenOptions::new()
         .write(true)
         .open(path)
