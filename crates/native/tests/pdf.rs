@@ -1237,3 +1237,174 @@ fn the_min_text_test_counts_graphemes_not_scalars() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// The perceptual render invariants — the pixels the deferral gave up, re-pinned by the
+// facts that do not depend on the host.
+
+/// The blank pages are the one render no font touches: their bytes are host-invariant
+/// (measured identical on the Linux pin box and on macOS — the deferral's own notes carry
+/// the measurement). So the byte-exact pixel pin COMES BACK, on every platform, for exactly
+/// the renders with no host-owned input; `defer_native_pixels` covers the font-touched ones.
+#[test]
+fn the_blank_pages_carry_their_host_invariant_bytes() {
+    let dir = write_fixtures("blankpin");
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).expect("render folder");
+    let (pages, _total, _title) =
+        pdf::pages(&dir.join("blank.pdf"), 1..3, 1, 1400, &out).expect("read blank.pdf");
+    assert_eq!(pages.len(), 2, "pages 2 and 3 of blank.pdf");
+    for page in &pages {
+        let image = page
+            .image_path
+            .as_deref()
+            .expect("a blank page renders a picture");
+        assert_eq!(
+            sha256_of(Path::new(image)),
+            "bb8e8290d67ed002397fdca005627ef044bd470cea3570866e08f2b7a8cb7ca7",
+            "page {} of blank.pdf renders the host-invariant bytes on every platform",
+            page.number
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The text renders' perceptual invariants — what the deferral cannot see: a swapped colour
+/// channel, a blank/inverted render, a collapsed contrast. The bounds are the HOST-INDEPENDENT
+/// facts about a rendered text page (ink density, luminance, contrast, channel neutrality);
+/// the exact pixels stay deferred because the fallback outlines are the host's (the deferral's
+/// own measured reason).
+///
+/// Runs in a FRESH COLD CHILD PROCESS on the suite's own law: the text fixtures name a free
+/// xref slot, so every page renders through PDFium's fallback, whose cache is process-global —
+/// the replay must start cold or the renders depend on sibling tests.
+///
+/// No dHash check rides: an absolute baseline measured on one host is a host-bound pin
+/// wearing a disguise (the font drift the deferral exists for), and a pairwise floor was
+/// measured out — the closest pair sits 1 bit apart on this host, no margin to survive a
+/// host's drift (the numbers below; the core's doc carries the full record).
+///
+/// Tolerance provenance: measured 2026-12-14 on Linux (cold child, this box) — the five
+/// renders (text.pdf p1-3, letters.pdf p1, plain.pdf p1) carry mean luminance 254.6-255.0,
+/// channel spread 0.0-0.4, luminance sd 1.8-8.6, and ink coverage 0.0001-0.0015. These are
+/// SPARSE pages: a few lines of small fallback text on a 1400px sheet, so the ink/sd/luminance
+/// floors are the collapse detectors (a blank render is ink 0 / sd 0; an inverted one sits at
+/// luminance ~0; a solid fill near 1). The dHash pairwise floor was MEASURED OUT: the closest
+/// pair (text.pdf p3 vs plain.pdf p1) sits 1 bit apart on this host — no margin to survive a
+/// host's font drift, and a floor that reddens the first Windows run is noise, not a gate —
+/// so no dHash check rides here at all. The blank/inverted/solid-fill classes stay covered
+/// by the floors; the "identical picture for every page" class has no host-robust detector
+/// in this test's scope and is accepted uncovered (an absurd regression this suite's text
+/// pins would not catch either — noted, not papered over with a flaky floor).
+/// Every bound carries 3-20x margin over the measured value for the host font drift (a
+/// different fallback font changes glyph SHAPES, not ink density or contrast). Update
+/// procedure: re-measure in a cold child on the platform, widen a bound only with the
+/// measured numbers in the PR body.
+#[test]
+fn the_text_renders_carry_their_perceptual_invariants() {
+    let exe = std::env::current_exe().expect("the test binary");
+    let status = std::process::Command::new(exe)
+        .arg("--ignored")
+        .arg("--exact")
+        .arg("the_text_renders_carry_their_perceptual_invariants_core")
+        .arg("--test-threads=1")
+        .status()
+        .expect("the replay child runs");
+    assert!(
+        status.success(),
+        "the cold-process perceptual replay exited nonzero (child output above)"
+    );
+}
+
+#[test]
+#[ignore = "driven by the_text_renders_carry_their_perceptual_invariants in a fresh cold process"]
+fn the_text_renders_carry_their_perceptual_invariants_core() {
+    use digup_native::rgb::RgbImage;
+
+    // The fixtures that render INK (glyph.pdf and letterslong.pdf name broken font refs and
+    // render the blank bytes — the deferral's domain, not the ink invariants').
+    let fixtures = ["text.pdf", "letters.pdf", "plain.pdf"];
+    let dir = write_fixtures("perceptual");
+    for name in fixtures {
+        let out = dir.join("out").join(name);
+        std::fs::create_dir_all(&out).expect("render folder");
+        let (pages, _total, _title) =
+            pdf::pages(&dir.join(name), 0..usize::MAX, 200, 1400, &out).expect("read");
+        let mut rendered = 0usize;
+        for page in pages {
+            let Some(image) = page.image_path else {
+                continue;
+            };
+            let img = RgbImage::load(Path::new(&image))
+                .unwrap_or_else(|| panic!("the rendered page decodes: {image}"));
+            let mut sr = 0f64;
+            let mut sg = 0f64;
+            let mut sb = 0f64;
+            let mut lum = 0f64;
+            let mut lum_sq = 0f64;
+            let mut dark = 0f64;
+            for px in img.pixels.chunks(3) {
+                let (r, g, b) = (px[0] as f64, px[1] as f64, px[2] as f64);
+                sr += r;
+                sg += g;
+                sb += b;
+                let l = 0.299 * r + 0.587 * g + 0.114 * b;
+                lum += l;
+                lum_sq += l * l;
+                if l < 128.0 {
+                    dark += 1.0;
+                }
+            }
+            let n = img.pixels.len() as f64 / 3.0;
+            let (mean_r, mean_g, mean_b) = (sr / n, sg / n, sb / n);
+            let mean_lum = lum / n;
+            let sd = (lum_sq / n - mean_lum * mean_lum).max(0.0).sqrt();
+            let ink = dark / n;
+            println!(
+                "perceptual {name} p{}: {}x{} meanR/G/B {:.1}/{:.1}/{:.1} lum {:.1} sd {:.1} \
+                 ink {:.4} dhash {:016x}",
+                page.number,
+                img.width,
+                img.height,
+                mean_r,
+                mean_g,
+                mean_b,
+                mean_lum,
+                sd,
+                ink,
+                img.average_hash()
+            );
+            // Channel neutrality: the renders are black-on-white — a colour cast from a
+            // wrong transform moves the channel means apart (a pure R/B swap on neutral
+            // grey is invisible to this; the cast classes are not).
+            let spread = mean_r.max(mean_g).max(mean_b) - mean_r.min(mean_g).min(mean_b);
+            assert!(
+                spread <= 8.0,
+                "{name} p{}: the channels spread {spread:.1} — a colour cast",
+                page.number
+            );
+            // Ink coverage: text ink is a minority of the page; blank (≈0) and inverted
+            // (≈1) both leave the band.
+            assert!(
+                (0.00005..=0.05).contains(&ink),
+                "{name} p{}: ink coverage {ink:.4} is outside the text band",
+                page.number
+            );
+            // Luminance: a text page sits between the blank white and the inverted black.
+            assert!(
+                (150.0..=255.0).contains(&mean_lum),
+                "{name} p{}: mean luminance {mean_lum:.1} is outside the text band",
+                page.number
+            );
+            // Contrast: severe blur/flat renders collapse the spread.
+            assert!(
+                sd >= 0.5,
+                "{name} p{}: luminance sd {sd:.1} is collapsed — a blur/flat render",
+                page.number
+            );
+            rendered += 1;
+        }
+        assert!(rendered >= 1, "{name} rendered no picture at all");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
