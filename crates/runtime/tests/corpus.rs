@@ -171,7 +171,10 @@ pub fn generated_repo_files() -> Vec<(&'static str, Vec<u8>)> {
 
 pub fn set_mtime(path: &Path, when: i64) {
     let when = std::time::SystemTime::UNIX_EPOCH
-        + std::time::Duration::new(u64::try_from(when).expect("the corpus stamp is positive"), 0);
+        + std::time::Duration::new(
+            u64::try_from(when).expect("the corpus stamp is positive"),
+            0,
+        );
     let file = std::fs::OpenOptions::new()
         .write(true)
         .open(path)
@@ -305,7 +308,7 @@ pub fn build_index(
         ..::digup_core::options::IndexOptions::default()
     };
     let models = models.clone();
-    let make = move || -> ::digup_runtime::Result<Box<dyn::digup_runtime::Embedder>> {
+    let make = move || -> ::digup_runtime::Result<Box<dyn ::digup_runtime::Embedder>> {
         ::digup_runtime::worker::new_embedder(&models, false, None, None)
     };
     let mut indexer = ::digup_runtime::indexer::Indexer::new(store, options, Box::new(make))

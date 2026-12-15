@@ -74,7 +74,9 @@ fn model_free_indexer(index: PathBuf) -> Indexer {
 /// within the gate's 1e-6 tolerance of the snapshot's ns-precision stamp.
 fn restore_mtime(path: &Path, mtime: f64) {
     let sec = mtime.floor() as i64;
-    let nano = ((mtime - sec as f64) * 1e9).round().clamp(0.0, 1_999_999_999.0) as u32;
+    let nano = ((mtime - sec as f64) * 1e9)
+        .round()
+        .clamp(0.0, 1_999_999_999.0) as u32;
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(sec as u64, nano);
     let folder = std::fs::OpenOptions::new()
         .write(true)

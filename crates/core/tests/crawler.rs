@@ -439,7 +439,9 @@ fn an_explicitly_selected_project_root_is_read_whole_inside_another_root() {
             "package.json is attributed to the project root, order {order:?}"
         );
         assert!(
-            !report.left_out.contains_key(&digup_core::paths::to_slashes(&root.to_string_lossy())),
+            !report
+                .left_out
+                .contains_key(&digup_core::paths::to_slashes(&root.to_string_lossy())),
             "the parent has nothing left out in this tree, order {order:?}"
         );
     }
@@ -469,7 +471,9 @@ fn excluded_folders_apply_inside_a_root() {
     let options = IndexOptions {
         // The options carry the engine's ONE path form (the CLI's `folder_url` rides
         // `standardize`; the native spelling never matches the walked paths).
-        excluded_folders: vec![digup_core::paths::to_slashes(&root.join("b").to_string_lossy())],
+        excluded_folders: vec![digup_core::paths::to_slashes(
+            &root.join("b").to_string_lossy(),
+        )],
         ..IndexOptions::default()
     };
     let report = crawl(&root, &options);

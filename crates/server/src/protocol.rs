@@ -669,11 +669,7 @@ mod protocol_tests {
         // A child that exits at once with a non-zero code: unix rides /bin/sh, Windows
         // rides cmd (the mechanics under test are the exit wake, not the shell).
         #[cfg(windows)]
-        let argv = vec![
-            "cmd".to_string(),
-            "/C".to_string(),
-            "exit 3".to_string(),
-        ];
+        let argv = vec!["cmd".to_string(), "/C".to_string(), "exit 3".to_string()];
         #[cfg(not(windows))]
         let argv = vec![
             "/bin/sh".to_string(),
@@ -681,7 +677,8 @@ mod protocol_tests {
             "exit 3".to_string(),
         ];
         let proc = JsonLinesProcess::new(argv, "quick", Vec::new());
-        proc.start(None, Duration::from_secs(5)).expect("the child spawns");
+        proc.start(None, Duration::from_secs(5))
+            .expect("the child spawns");
         match proc.next_event(Duration::from_secs(5)) {
             Err(ProtocolError::Exited(exited)) => {
                 assert!(

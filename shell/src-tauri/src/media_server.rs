@@ -437,17 +437,15 @@ mod tests {
         // ".." walks out of the root to a real file: the scope gate, not the
         // lookup. The file the walk lands on is the platform's own (the root
         // is a temp folder, so the walk out of it reaches the system folder's
-        // file — /etc/hostname on unix; on Windows "/.." resolves against the
-        // current drive's root, so the walk lands on its hosts file).
+        // file — /etc/hosts on unix, NOT /etc/hostname: the latter is
+        // Linux-only, and a missing target answers 404 where the gate's 403 is
+        // the point (measured on macOS 26); on Windows "/.." resolves against
+        // the current drive's root, so the walk lands on its hosts file).
         #[cfg(windows)]
         let escape = "/../Windows/System32/drivers/etc/hosts";
         #[cfg(not(windows))]
-        let escape = "/../etc/hostname";
-        let (head, _) = get(
-            server.port,
-            &format!("/{}{escape}", server.token),
-            None,
-        );
+        let escape = "/../etc/hosts";
+        let (head, _) = get(server.port, &format!("/{}{escape}", server.token), None);
         assert!(head.contains("403 Forbidden"), "{head}");
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -1177,7 +1177,8 @@ async fn file_response(
             } else {
                 match tokio::fs::File::open(path).await {
                     Ok(file) => Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
-                        file, 1 << 16,
+                        file,
+                        1 << 16,
                     )),
                     Err(_) => {
                         return (
@@ -4177,7 +4178,10 @@ mod tests {
         let baked = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/ui/dist");
         // The separator-aware shape: the manifest dir rides the platform's own separator.
         assert!(
-            baked.to_string_lossy().replace('\\', "/").contains("crates/server"),
+            baked
+                .to_string_lossy()
+                .replace('\\', "/")
+                .contains("crates/server"),
             "the audit-base default names the build tree: {baked:?}"
         );
     }
