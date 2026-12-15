@@ -171,7 +171,16 @@ fn serve(mut stream: TcpStream, token: &str, roots: &[PathBuf]) {
         return respond(&mut stream, "404 Not Found", "text/plain", &[], None, false);
     }
     let decoded = percent_decode(rest);
-    let path = PathBuf::from(format!("/{decoded}"));
+    // unix: the URL's path was trimmed of its leading slash at encode time
+    // (`url_for`), so the request's put it back. Windows: the encoded path is
+    // already absolute ("C:/Users/…"), and a prepended slash would make it
+    // "/C:/Users/…" — a path the system cannot resolve, so every GET would
+    // 404 (measured on the Windows leg: the whole file-serving suite). Only a
+    // path that is not absolute rides the unix shape.
+    let mut path = PathBuf::from(&decoded);
+    if !path.is_absolute() {
+        path = PathBuf::from(format!("/{decoded}"));
+    }
     let canonical = match path.canonicalize() {
         Ok(c) => c,
         Err(_) => return respond(&mut stream, "404 Not Found", "text/plain", &[], None, false),
@@ -425,15 +434,18 @@ mod tests {
     #[test]
     fn a_path_outside_the_roots_is_refused() {
         let (dir, server) = fixture();
-        // ".." walks out of the root to a real file: the scope gate, not the lookup.
-        // /etc/hosts, not /etc/hostname — the latter is Linux-only, and a missing
-        // target answers 404 (the lookup) where the gate's 403 is the point
-        // (measured on macOS 26).
-        let (head, _) = get(
-            server.port,
-            &format!("/{}/../etc/hosts", server.token),
-            None,
-        );
+        // ".." walks out of the root to a real file: the scope gate, not the
+        // lookup. The file the walk lands on is the platform's own (the root
+        // is a temp folder, so the walk out of it reaches the system folder's
+        // file — /etc/hosts on unix, NOT /etc/hostname: the latter is
+        // Linux-only, and a missing target answers 404 where the gate's 403 is
+        // the point (measured on macOS 26); on Windows "/.." resolves against
+        // the current drive's root, so the walk lands on its hosts file).
+        #[cfg(windows)]
+        let escape = "/../Windows/System32/drivers/etc/hosts";
+        #[cfg(not(windows))]
+        let escape = "/../etc/hosts";
+        let (head, _) = get(server.port, &format!("/{}{escape}", server.token), None);
         assert!(head.contains("403 Forbidden"), "{head}");
         std::fs::remove_dir_all(&dir).ok();
     }

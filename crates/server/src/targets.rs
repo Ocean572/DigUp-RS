@@ -425,9 +425,19 @@ fn fold(path: &Path, out: &mut PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    // The two registry tests below are unix-only: the loader's roots ride a
+    // colon-joined blob (`validated` splits on ':', and `load_targets_file` joins
+    // the JSON array the same way) — the format the Python engine's `targets.py`
+    // carries, and a Windows root's drive letter ("C:") is a colon. No registry
+    // source can express a Windows root until the blob format changes, so there
+    // is no Windows shape to pin here (measured on the Windows leg: the file
+    // form's "C:/srv/web" loads as roots ["C", "/srv/web"], and "C" fails the
+    // absolute-path gate). Application targets stay unix until then.
+
     /// #196 (2026-11-25): `targets.json` carries each target's OWN skip lists, and
     /// a registration written without them loads as none (the byte-parity shape).
     #[test]
+    #[cfg(not(windows))]
     fn targets_file_rows_carry_their_skip_lists() {
         let dir = std::env::temp_dir().join("digup-targets-skips");
         let _ = std::fs::remove_dir_all(&dir);
@@ -455,6 +465,7 @@ mod tests {
     /// (env carries roots/index only — a recreation must not drop registration facts).
     /// Pinned single-threaded: env is process-global.
     #[test]
+    #[cfg(not(windows))]
     fn env_override_of_a_name_keeps_the_registered_skip_lists() {
         let dir = std::env::temp_dir().join("digup-targets-env");
         let _ = std::fs::remove_dir_all(&dir);

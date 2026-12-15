@@ -431,7 +431,10 @@ fn the_fallback_page_count_sees_the_tail_window() {
     );
 }
 
+// The scripted `#!/bin/sh` probe stands in for ffprobe — a program shape only unix
+// executes (the pin's own note below: the pin is unix-shaped, the gate box is Linux).
 #[test]
+#[cfg(unix)]
 fn a_probe_that_fails_after_printing_counts_as_zero() {
     // F12: Swift's `FFmpeg.run` throws on a non-zero terminationStatus AFTER
     // reading stdout (Media+Portable.swift:49-51), `try?` swallows it, and the
@@ -444,17 +447,8 @@ fn a_probe_that_fails_after_printing_counts_as_zero() {
     let root = temp_tree("probe-fail");
     let script = root.join("ffprobe");
     std::fs::write(&script, "#!/bin/sh\nprintf '123.4\n'\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows: the shell script needs no exec bit; .sh is not a program, so
-        // the pin runs it through cmd-visible shims - the pin is unix-shaped and
-        // the Windows runner skips it (the gate box is Linux).
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     let fake = script.to_string_lossy().into_owned();
     assert_eq!(estimator::duration_with(&fake, "any.mp4"), 0.0);
     // A zero exit that prints the number still measures it (the same script,

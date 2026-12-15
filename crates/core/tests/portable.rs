@@ -71,33 +71,46 @@ fn registered_roots_store_relative_rows_and_answer_absolute() {
 }
 
 /// The assembly edge: the POSIX root anchor carries its own slash (no double slash), the
-/// Windows drive-root gets the slash inserted between (`"C:" + "/" + rel`).
+/// Windows drive-root gets the slash inserted between (`"C:" + "/" + rel`). Each root pins
+/// in its OWN store: on Windows the "/" anchor's realpath spelling IS the current drive's
+/// root (`canonicalize("/")`), whose bound would collide with the drive-root anchor's —
+/// the two shapes never share a store on that platform (measured: the drive row anchored
+/// at "/" and hit UNIQUE(anchor, path)). On unix both shapes are inert and pin apart the
+/// same way.
 #[test]
 fn root_anchor_assemblies_carry_one_slash() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = open(tmp.path(), digup_core::MAIN_FILE);
+    let posix = tempfile::tempdir().unwrap();
+    let store = open(posix.path(), digup_core::MAIN_FILE);
     store.ensure_anchor("/").unwrap();
-    store.ensure_anchor("C:").unwrap();
-    let a = store.insert(&cand("/x.png", FileKind::Image)).unwrap();
-    let b = store.insert(&cand("C:/x.png", FileKind::Image)).unwrap();
-    // The covering rule quotes `/` under a listed root (v6 law), so the lookup rides a
-    // filtered `pending` over the two ids — exact, no scope games.
-    let by_id: std::collections::HashSet<i64> = [a, b].into_iter().collect();
+    store.insert(&cand("/x.png", FileKind::Image)).unwrap();
     let paths: Vec<String> = store
-        .pending(None, Some(&by_id))
+        .pending(None, None)
         .unwrap()
         .into_iter()
         .map(|r| r.path)
         .collect();
-    assert_eq!(paths.len(), 2);
-    let joined = paths.join("\n");
+    assert_eq!(paths.len(), 1);
     assert!(
-        joined.contains("/x.png") && !joined.contains("//x.png"),
-        "the POSIX root anchor assembles /x.png — not //x.png: {joined}"
+        paths[0] == "/x.png",
+        "the POSIX root anchor assembles /x.png — not //x.png: {:?}",
+        paths
     );
+
+    let drive = tempfile::tempdir().unwrap();
+    let store = open(drive.path(), digup_core::MAIN_FILE);
+    store.ensure_anchor("C:").unwrap();
+    store.insert(&cand("C:/x.png", FileKind::Image)).unwrap();
+    let paths: Vec<String> = store
+        .pending(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(paths.len(), 1);
     assert!(
-        joined.contains("C:/x.png"),
-        "the drive-root anchor assembles C:/x.png — not C:x.png: {joined}"
+        paths[0] == "C:/x.png",
+        "the drive-root anchor assembles C:/x.png — not C:x.png: {:?}",
+        paths
     );
 }
 
@@ -271,6 +284,7 @@ fn root_level_files_get_the_prefix_bucket_and_scope_sees_them() {
 /// the split key), answers assemble the registered spelling, and `files_under` reaches
 /// them from BOTH spellings (the `/var`↔`/private/var` rule, v7 shape).
 #[test]
+#[cfg(unix)]
 fn a_symlinked_root_stores_rows_for_the_walk_spelling_and_answers_the_registered_one() {
     let tmp = tempfile::tempdir().unwrap();
     // The fixture's "realpath" must be the TRUE one: on macOS the tempdir sits
@@ -727,6 +741,7 @@ fn migration_heals_tampered_counters_before_stamping() {
 /// root) splits on the realpath bound, anchors at the REGISTERED spelling, and answers the
 /// registered form.
 #[test]
+#[cfg(unix)]
 fn migration_splits_a_walk_spelling_row_at_the_registered_root() {
     let tmp = tempfile::tempdir().unwrap();
     // Same rule as the rel-space test above: the fixture's rows must spell the WALK

@@ -348,7 +348,8 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(to_slashes(r"C:\Users\a\b.txt"), "C:/Users/a/b.txt");
             assert_eq!(standardize(r"C:\Users\a\.\b.txt"), "C:/Users/a/b.txt");
-            assert_eq!(standardize("C:\\a\\b//c/./d/../e"), "C:/a/b/d/e");
+            // `c/./d/../e`: the dot is a no-op and `d/..` cancels `d`, so the walk lands on `c/e`.
+            assert_eq!(standardize("C:\\a\\b//c/./d/../e"), "C:/a/b/c/e");
             // Verbatim and UNC roots carry no dot-segments to clean: slash form, untouched.
             assert_eq!(standardize(r"\\?\C:\a\b"), "//?/C:/a/b");
             assert_eq!(standardize(r"\\server\share\x"), "//server/share/x");

@@ -338,6 +338,26 @@ fn decode_frame_grid(
     Ok(names)
 }
 
+/// Delete a dropped frame, best-effort — the `try?` shape the Swift relay carries. On
+/// Windows a file ffmpeg has just written can be held a moment by the AV scanner or the
+/// search indexer (`ERROR_ACCESS_DENIED` / a sharing violation) even though no DigUp
+/// handle is open, and the drop would silently leave the file behind (measured on the
+/// Windows leg: one dropped keyframe of twenty stayed in the folder, flaking the
+/// sampler's "drops are deletions" pin). The success path is a single `remove_file`
+/// (no sleep, no cost); only a refused delete retries, a short bounded window that
+/// lets the scan finish. A file that stays refused is left — the delete is best-effort
+/// and the indexer wipes the whole scratch folder regardless.
+fn drop_frame(path: &Path) {
+    for attempt in 0..5 {
+        if std::fs::remove_file(path).is_ok() {
+            return;
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
 /// `VideoExtractor.keyframes` (`Media+Portable.swift:137-176`): sample a frame every
 /// `interval` seconds through ffmpeg (`fps=…:round=up` gives each slot the last frame at or
 /// before it) and keep one per shot — a frame whose 8×8 average hash is within 4 bits of the
@@ -369,14 +389,14 @@ pub fn keyframes(
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(start < duration) {
             // fps can fill a slot past the end.
-            let _ = std::fs::remove_file(&path);
+            drop_frame(&path);
             continue;
         }
         if let Some(image) = RgbImage::load(&path) {
             let hash = image.average_hash();
             if let Some(last) = last_hash {
                 if (hash ^ last).count_ones() <= 4 {
-                    let _ = std::fs::remove_file(&path);
+                    drop_frame(&path);
                     continue;
                 }
             }
@@ -459,7 +479,7 @@ pub fn sample_moments(
         }
     }
     for path in &stale {
-        let _ = std::fs::remove_file(path);
+        drop_frame(path);
     }
     let mut frames: Vec<MediaPiece> = keeps
         .iter()

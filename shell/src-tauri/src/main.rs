@@ -3605,6 +3605,9 @@ mod crash_class_tests {
 #[cfg(test)]
 mod models_folder_law_tests {
     use super::default_models_folder;
+    // Only the unix arm names a PathBuf (the XDG_DATA_HOME pin); on Windows the import
+    // would ride unused (the warning the first Windows leg measured).
+    #[cfg(all(unix, not(target_os = "macos")))]
     use std::path::PathBuf;
 
     /// The engine's own models folder — `ModelFiles::installed()` = `application_support()/Models`

@@ -172,10 +172,15 @@ fn install_pinned_vectors(index: &Path, tag: &str, root: &str) -> (usize, usize,
         };
         let rel = path.strip_prefix("C/").unwrap_or(path);
         let full = Path::new(root).join(rel);
-        // The store spells paths with the host's separators; the dump carries the vendoring
-        // machine's. Both spellings are offered (they are the same string on Linux and macOS).
+        // The store keeps the engine's ONE path form — slashes (`to_slashes`, the identity on
+        // unix); the dump carries the vendoring machine's. The host spelling and its separator
+        // flip are offered for hosts that spell rows natively (they are the same string on
+        // Linux and macOS); on Windows neither native spelling reaches the store's slash rows
+        // (measured: 0 of the vendored rows matched the store's 240), so the engine's own
+        // conversion rides as the third offer.
         let host = full.to_string_lossy().to_string();
         let slashed = host.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let engine = ::digup_core::paths::to_slashes(&host);
         // v7 (#195): the row key is (anchor, rel). Match the path through the anchors —
         // both the registered spelling and the realpath spelling (the same dual-spelling law
         // `files_under` rides), so the vendored dump's host spelling reaches the row.
@@ -189,7 +194,10 @@ fn install_pinned_vectors(index: &Path, tag: &str, root: &str) -> (usize, usize,
                 |row| row.get::<_, i64>(0),
             )
         };
-        let file_id = match host_is(&host).or_else(|_| host_is(&slashed)) {
+        let file_id = match host_is(&host)
+            .or_else(|_| host_is(&slashed))
+            .or_else(|_| host_is(&engine))
+        {
             Ok(id) => id,
             Err(_) => {
                 unmatched += 1;
@@ -467,7 +475,12 @@ fn canonicalize_hits(value: &mut Value, root: &str) -> usize {
     // "tmp .tmpfnrE2I corpus repo «billing» payments" — same row, same content; the
     // pinned side carries the ANSWER_ROOT token, "fixtures suite-corpus repo
     // «billing» payments", after the 2026-11-15 de-scratch rewrite).
-    let root_tokens: Vec<&str> = root
+    // The excerpt carries the engine's ONE path form (slashes) tokenized on `/` and `_`;
+    // the root rides the host's separators, so the token split rides the slash form too
+    // (the identity on unix — measured on the Windows leg: s343's name excerpt kept the
+    // whole native root as ONE token and differed from the pinned `C …`).
+    let slashed_root = ::digup_core::paths::to_slashes(root);
+    let root_tokens: Vec<&str> = slashed_root
         .split(['/', '_'])
         .filter(|token| !token.is_empty())
         .collect();
@@ -543,6 +556,27 @@ fn canonicalize_hits(value: &mut Value, root: &str) -> usize {
         );
     }
     dated
+}
+
+#[cfg(test)]
+mod canonicalize_root_tests {
+    /// The Windows spelling gap in the name excerpt's root tokens: the excerpt carries the
+    /// engine's slash form, the root rides backslashes — the split must ride the slash form
+    /// too (the unix arm is the identity; both spellings are the same string there).
+    #[test]
+    #[cfg(windows)]
+    fn the_slash_excerpt_meets_the_native_root() {
+        let mut value = serde_json::json!({"hits": [{
+            "path": "C:/tmp/corp/repo/billing/payments/retry.py",
+            "segment": "name",
+            "excerpt": "C: tmp corp repo «billing» payments"
+        }]});
+        super::canonicalize_hits(&mut value, r"C:\tmp\corp");
+        assert_eq!(
+            value["hits"][0]["excerpt"],
+            serde_json::json!("C repo «billing» payments")
+        );
+    }
 }
 
 /// The engine's noise floor for floats: 2 ulps of f64.
@@ -904,12 +938,22 @@ fn search_answers_match_the_engine() {
         // NUMBERS must line up per answer (the hit sets themselves still compare exactly).
         let (pinned_frames, pinned_ends) = drop_sampler_answer_fields(&mut a);
         let (rust_frames, rust_ends) = drop_sampler_answer_fields(&mut b);
-        assert_eq!(
-            (pinned_frames, pinned_ends),
-            (rust_frames, rust_ends),
-            "⑩c {id}: the frame-count facts the sampler decides must line up in number \
-             (pinned {pinned_frames} counts + {pinned_ends} stretches, rust {rust_frames} + {rust_ends})"
-        );
+        // Collected like the field diffs, not panicked: the suite's own law — stopping at the
+        // first scenario costs another half-hour run to learn about the next one (measured on
+        // the Windows leg: s339's bar fired first and the run died before reporting the rest).
+        if (pinned_frames, pinned_ends) != (rust_frames, rust_ends) {
+            let cut = |v: &Value| {
+                let text = serde_json::to_string(v).expect("answer JSON");
+                text.chars().take(900).collect::<String>()
+            };
+            failures.push(format!(
+                "{id} {}\n swift={}\n rust={}\n frame bar: pinned {pinned_frames} counts + \
+                 {pinned_ends} stretches, rust {rust_frames} + {rust_ends}",
+                sc["fn"],
+                cut(&a),
+                cut(&b)
+            ));
+        }
         if rust_frames > 0 {
             println!(
                 "⑩c {id}: {rust_frames} frame counts and {rust_ends} frame stretches rode out of \

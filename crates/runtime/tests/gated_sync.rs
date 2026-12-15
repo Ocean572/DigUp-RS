@@ -69,27 +69,30 @@ fn model_free_indexer(index: PathBuf) -> Indexer {
     Indexer::new(store, IndexOptions::default(), Box::new(make)).expect("the indexer")
 }
 
-/// Restore a folder's mtime with `utimes(2)`: µs resolution, so the restored pair
-/// lands within the gate's 1e-6 tolerance of the snapshot's ns-precision stamp.
+/// Restore a folder's mtime with `File::set_modified` (utimes on unix, SetFileTime on
+/// Windows): `SystemTime` carries ns and NTFS keeps 100 ns, so the restored stamp lands
+/// within the gate's 1e-6 tolerance of the snapshot's ns-precision stamp.
 fn restore_mtime(path: &Path, mtime: f64) {
     let sec = mtime.floor() as i64;
-    let usec = ((mtime - sec as f64) * 1e6).floor().clamp(0.0, 999_999.0) as i64;
-    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
-    // tv_usec's width is the platform's: i64 on Linux, i32 on macOS — `as _`
-    // lets each field's own type decide (measured: hardcoded i64 fails to
-    // compile on macOS 26).
-    let times = [
-        libc::timeval {
-            tv_sec: sec,
-            tv_usec: usec as _,
-        },
-        libc::timeval {
-            tv_sec: sec,
-            tv_usec: usec as _,
-        },
-    ];
-    let rc = unsafe { libc::utimes(c.as_ptr(), times.as_ptr()) };
-    assert_eq!(rc, 0, "utimes restores the folder's mtime");
+    let nano = ((mtime - sec as f64) * 1e9)
+        .round()
+        .clamp(0.0, 1_999_999_999.0) as u32;
+    let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::new(sec as u64, nano);
+    // The open's access is the platform's: unix stamps a folder's mtime with
+    // `utimensat`, which needs only the fd (a write-only open of a DIRECTORY is
+    // EISDIR on linux — measured: the two row-check tests below died on it), so
+    // a read open carries it; Windows' `SetFileTime` needs the handle opened with
+    // write access, so that arm keeps `.write(true)`.
+    #[cfg(unix)]
+    let folder = std::fs::File::open(path).expect("open the folder to stamp it");
+    #[cfg(windows)]
+    let folder = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open the folder to stamp it");
+    folder
+        .set_modified(when)
+        .expect("set_modified restores the folder's mtime");
 }
 
 #[test]
