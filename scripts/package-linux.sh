@@ -124,6 +124,18 @@ fi
 if [[ -f $gst_plugins/libgstdeinterlace.so ]]; then
   plugins+=(deinterlace)
 fi
+# debugutilsbad: WebKit's media pipeline asks for fakevideosink, its offscreen video
+# sink (measured 2026-12-15 on the linux-check gate: all three distro arms died on
+# "GStreamer element fakevideosink not found" once the v1.0.0 media path — the loopback
+# HTTP server — actually primed the pipeline; v0.9.6's asset:// src never left
+# networkState 2, so the check passed without it. The panel itself answered
+# (loaded:true) — the check's missing-plugin grep is fatal by design, and a desktop's
+# system plugins never reach the bundle: the AppRun hook pins GST_PLUGIN_PATH to the
+# bundle). Conditional like the other bad plugins: a build host without plugins-bad
+# ships as before. LGPL — the same class the bundle already carries.
+if [[ -f $gst_plugins/libgstdebugutilsbad.so ]]; then
+  plugins+=(debugutilsbad)
+fi
 for plugin in "${plugins[@]}"; do
   cp "$gst_plugins/libgst$plugin.so" "$gstreamer/"
 done
@@ -143,8 +155,11 @@ if [[ -f /usr/lib/$(uname -m)-linux-gnu/libgstcodecparsers-1.0.so.0 ]]; then
   cp -L /usr/lib/$(uname -m)-linux-gnu/libgstcodecparsers-1.0.so.0 "$gstreamer/"
 fi
 # Their packages' copyright files go in beside the ones linuxdeploy brings for the libraries.
+# plugins-bad rides the list for the bad plugins the bundle carries (openh264, faad,
+# videoparsersbad, deinterlace, debugutilsbad) — its copyright file covers them all; the
+# build job installs the package unconditionally, so the file is always there.
 docs=
-for package in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl gstreamer1.0-alsa; do
+for package in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gl gstreamer1.0-alsa; do
   docs+="${docs:+,}\"/usr/share/doc/$package/copyright\":\"/usr/share/doc/$package/copyright\""
 done
 # Packages of an earlier build (another version) would be taken for this one's.
