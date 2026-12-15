@@ -18,7 +18,7 @@ exclude = ["shell/src-tauri"]
 # the rest are scaffold stubs so the workspace builds end to end.
 
 [workspace.package]
-version = "0.9.6"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
