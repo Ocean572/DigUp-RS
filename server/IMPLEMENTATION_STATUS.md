@@ -3921,3 +3921,50 @@ the stderr line from the media preview until the next release (the check's three
 measurement). The desktop shape verified on this box answers `fakevideosink` from the system
 stack; the gap is the bare-container check and minimal desktops only. The local box's deployed
 AppImage stays at 0.9.6 — the ritual carries no local deployment; the next app round rebuilds.
+
+## v1.0.0 re-cut at the green tip (2026-12-15, user-directed)
+
+The first v1.0.0 tag (`212a3e6`) sat three commits behind main when the release was checked
+against the tip: `6504178` (the feeds bot), `6d21af0` (the #64 debugutilsbad packaging fix) and
+`ca430a1` (the status record above). The user chose to **re-cut** so the shipped artifacts carry
+the plugin fix instead of deferring it: delete the tag and release, re-tag at the green tip,
+re-ship. Release title: the user's own — **"DigUp v1.0.0 — First official release"**.
+
+**Precondition green at `ca430a1`**: CI run 49555026038 attempt 2 success (the macOS
+acquisition cancellation rerun) + Server run 49555026127 `server` + `publish` success — ghcr
+`:latest`/`:latest-cuda` advanced to the stamp tip.
+
+**The re-cut**: old tag + published release (10 assets, pre-#64) deleted; the user's draft
+release (same stale assets) deleted by id; `v1.0.0` re-tagged at `ca430a1` (object `00c8212`,
+peel == tip) and pushed; release published with the user's title.
+
+**Rust release chain 49589845891 green**: gates, contract suite (Rust payload), all four payload
+tiles, publish attached them (`digup-1.0.0-{linux-x86_64,linux-aarch64,macos-universal,win-x64}`).
+
+**Packages dispatch (the verified raw-JSON shape, `ref` + `inputs.ref` both `v1.0.0`) — run
+49613852969 attempt 1**: linux + windows green; **all three linux-check arms green in-run**
+(ubuntu:22.04, ubuntu:24.04, debian:12) — the #64 fix proven at the tag, the re-cut's purpose
+validated; the **macos job cancelled after 15 min queued with zero steps** — the known hosted
+runner acquisition failure, infra not code; feeds skipped by the `needs:` chain. **Cure**:
+`rerun-failed-jobs` once the Rust-release chain's macos job was no longer queued → attempt 2:
+macos success, the feeds job ran and committed `update feeds: v1.0.0` = `2c9f072` on main. The
+tag build was read from the job log, not assumed: `HEAD is now at ca430a1` +
+`Compiling digup-cli v1.0.0`.
+
+**Attached (11 assets)**: the six raw updater artifacts — `DigUp_1.0.0_x64-setup.exe`
+32,777,630 + `.sig`, `DigUp_1.0.0_amd64.AppImage` 135,698,936 + `.sig`,
+`DigUp_1.0.0_universal.app.tar.gz` 148,685,571 + `.sig` (all rebuilt at the tip; sizes move a
+hair from the first round's) — plus **`DigUp_1.0.0_universal.dmg` 165,594,222 as the first
+human-convenience asset on a release**: the CI has always built the .dmg but it stayed a
+workflow artifact; the user asked for it, so it rides the release beside the updater files (the
+feeds name the updater files, never the dmg).
+
+**Feeds verified**: the six files on main (`latest`, `windows-x86_64`, `linux-x86_64`,
+`macos-aarch64`, `macos-x86_64`, `macos-universal` — there is no `linux-aarch64` feed by design:
+packages.yml builds no linux-aarch64 app) answer 200 at `version 1.0.0`, pub_date
+2026-12-15T19:54:16Z; the macos feed's signature text equals the attached `.sig` file's text;
+the update path is **crypto-valid end to end** — key_id matches the pubkey baked into the app,
+the file signature (blake2b-prehashed ed25519, the minisign-verify 0.3.0 path) and the global
+signature verify against the re-cut artifact, the signed version reads 1.0.0 (signed
+19:52:42Z, the attempt-2 build); every download URL serves (206 on range). The update-button
+window opened by the re-cut closed with the attach.
