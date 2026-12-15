@@ -229,18 +229,24 @@ jobs:
           cp Vendor/llama/lib/*.dll target/debug/deps/
           cp Vendor/pdfium/bin/pdfium.dll target/debug/deps/
           export PATH="$PWD/Vendor/ffmpeg/bin:$PATH"
-          # The hit_cache family rides the suite's documented law: a TIMING pin that fails
-          # under full-suite contention on a loaded box and passes isolated (measured here,
-          # first run of this leg: the 4-vCPU hosted runner's parallel suite compressed the
-          # growth-ratio gap to 2.14x vs 1.45x — 0.69, under the pin's 1.0 margin; the
-          # quiet-box shape is ~2.8x vs ~1.2x). So the family skips the parallel run and
-          # re-runs ISOLATED — the repo's own cure, not an exclusion: the pin still gates.
+          # The wall-clock family rides the suite's documented law: TIMING pins that fail
+          # under full-suite contention on a loaded box and pass isolated. Measured here:
+          # the hit_cache family's growth-ratio gap compressed to 0.69 under the 4-vCPU
+          # runner's parallel suite (quiet-box shape ~2.8x vs ~1.2x, pin's margin 1.0),
+          # and the speed check's measure_* stub sleeps (0.2s tries read as "matched"
+          # only when the sleeps land close — a contended runner's overshoot broke the
+          # 1.15x agreement on the macOS leg, run 2 of PR #61). So the family skips the
+          # parallel run and re-runs ISOLATED — the repo's own cure, not an exclusion:
+          # the pins still gate.
           DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
             DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
-            cargo test --workspace --all-targets -- --skip hit_cache
+            cargo test --workspace --all-targets -- --skip hit_cache --skip measure_
           DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
             DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
             cargo test -p digup-server --bin digup-server -- hit_cache
+          DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
+            DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            cargo test -p digup-services --test speed measure_
 
   engine-macos:
     # The engine suite on the macOS leg — the platform #56 made suite-clean. The vendor
@@ -286,6 +292,16 @@ jobs:
       - name: Test
         run: |
           export DYLD_LIBRARY_PATH="$PWD/Vendor/llama/lib:$PWD/Vendor/pdfium/lib"
+          # The wall-clock family skips the contended parallel run and re-runs ISOLATED —
+          # the suite's documented law (the Windows leg's comment carries the measurements;
+          # this leg's run 2 of PR #61 broke the speed check's measure_* stub-sleep
+          # agreement under the hosted runner's parallel suite, the quiet-box shape passes).
           DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
             DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
-            cargo test --workspace --all-targets
+            cargo test --workspace --all-targets -- --skip hit_cache --skip measure_
+          DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
+            DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            cargo test -p digup-server --bin digup-server -- hit_cache
+          DIGUP_BACKENDS="$PWD/Vendor/llama/lib" DIGUP_FFMPEG="$PWD/Vendor/ffmpeg/bin" \
+            DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            cargo test -p digup-services --test speed measure_
