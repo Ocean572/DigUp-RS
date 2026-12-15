@@ -90,8 +90,18 @@ fn parent_path(path: &str) -> String {
 
 /// All canonical path spellings for `paths` (folders or files), including symlink/realPath
 /// resolutions and git worktree → main repository mappings (`searchTargets`, #178). Every
-/// spelling a scope can arrive as — the given one, the real path, the main repo, its real
-/// path — joins the target list, deduped in first-seen order.
+/// spelling a scope can arrive as — the given one, its standardized (slash-form) spelling,
+/// the real path, the main repo, its real path — joins the target list, deduped in
+/// first-seen order.
+///
+/// The standardized spelling is the engine's ONE stored form (`standardize(to_slashes(...))`
+/// at the row edge): a scope typed with backslashes on Windows must find the rows stored in
+/// slashes. Measured 2026-12-15 on the Windows CI leg: a temp path under the runner's 8.3
+/// short name (`RUNNER~1`) — the raw backslash spelling misses the stored slash rows (a
+/// bytewise compare), and the real path canonicalizes the short name to the long one
+/// (`RUNNERADMINISTRATOR`) and misses those too; only the given spelling in the engine's
+/// stored form matches. On unix `standardize` is lexical-only, so the added spelling is
+/// deduped away for clean paths.
 pub fn search_targets(paths: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for raw in paths {
@@ -103,8 +113,10 @@ pub fn search_targets(paths: &[String]) -> Vec<String> {
         } else {
             raw.clone()
         };
+        let standard = crate::paths::standardize(&trimmed);
         let real = crate::paths::real_path(&trimmed);
         out.push(trimmed.clone());
+        out.push(standard);
         out.push(real.clone());
         for candidate in [trimmed, real] {
             if let Some(main) = worktree_main_path(&candidate) {
@@ -259,6 +271,20 @@ mod tests {
         ));
         assert!(same_path("C:/A/b.txt", "c:/a/B.TXT", true));
         assert!(!same_path("/A/b.txt", "/a/b.txt", false));
+    }
+
+    // The engine's ONE stored form rides the target list: a scope is tried as the rows
+    // store it (`standardize(to_slashes(...))` at the row edge). On unix the standardized
+    // spelling is the lexical cleanup, observable here; the Windows shape (backslash
+    // spelling finds the slash rows under an 8.3 short name) is gated by the Windows CI
+    // leg's read-verb test, measured 2026-12-15.
+    #[test]
+    fn search_targets_carry_the_standardized_spelling() {
+        let targets = search_targets(&["/data//photos/./x".to_string()]);
+        assert!(
+            targets.contains(&"/data/photos/x".to_string()),
+            "the standardized spelling is a target: {targets:?}"
+        );
     }
 
     #[test]
